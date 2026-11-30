@@ -115,6 +115,22 @@ class AddNodeTests(NetworkWorkspaceTest):
         )
         self.assertTrue(node_id.startswith("n-"))
 
+    def test_non_json_props_are_rejected_without_write(self):
+        # P3-1：datetime 等不可序列化对象 → 结构化错误，且不落半截文件
+        from datetime import datetime
+
+        before = self.session.network_path.read_bytes()
+        with self.assertRaises(NetworkValidationError) as ctx:
+            self.add("source", "坏 props", props={"when": datetime(2026, 11, 30, 1, 2, 3)})
+        self.assertIn("JSON", str(ctx.exception))
+        self.assertEqual(self.session.network_path.read_bytes(), before)
+
+    def test_nan_props_are_rejected(self):
+        before = self.session.network_path.read_bytes()
+        with self.assertRaises(NetworkValidationError):
+            self.add("source", "NaN", props={"score": float("nan")})
+        self.assertEqual(self.session.network_path.read_bytes(), before)
+
 
 class LinkTests(NetworkWorkspaceTest):
     def setUp(self) -> None:
@@ -224,11 +240,13 @@ class ForkTests(NetworkWorkspaceTest):
         self.assertEqual(
             node["forked_from"],
             {
+                "project_id": "p-20261130-demo",
                 "network_id": "net-20261130-demo",
                 "session_id": "ses-20261130-demo",
                 "node_id": "n-src",
             },
         )
+        self.assertEqual(payload["source"]["project_id"], "p-20261130-demo")
         self.assertEqual(payload["source"]["session_id"], "ses-20261130-demo")
         self.assertEqual(payload["source"]["node_id"], "n-src")
 
@@ -272,6 +290,62 @@ class ForkTests(NetworkWorkspaceTest):
             model.load_network(self.target)
         self.assertTrue(network_path.is_file())
         self.assertEqual(payload["node"]["forked_from"]["node_id"], "n-src")
+
+
+class ForkCoordinatesTests(NetworkWorkspaceTest):
+    """P2-1 终修：跨项目 fork 的来源坐标与同 session 判重（按物理 root）。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.init_network()  # 目标：项目 A 的 ses-20261130-demo
+        self.other_project = self.new_project(title="Other Project", slug="other")
+        _payload, self.other_session = self.new_session_in(
+            self.other_project, title="Demo Session", slug="demo"
+        )
+        # 同一 Space 两个项目可以有同名 session_id（唯一性只在项目内）
+        self.assertEqual(self.other_session.session_id, self.session.session_id)
+        self.assertNotEqual(self.other_project.project_id, self.session.project_ref.project_id)
+        ops.init_network(self.other_session, created_at=FIXED_TS)
+        self.source_node = ops.add_node(
+            self.other_session, type="source", label="来自 B 项目", created_at=FIXED_TS
+        )["node"]["node_id"]
+
+    def test_fork_across_projects_with_same_session_id(self):
+        payload = ops.fork(
+            self.session, self.other_session, self.source_node, forked_at=FIXED_TS
+        )
+        node = payload["node"]
+        self.assertEqual(node["forked_from"]["project_id"], "p-20261130-other")
+        self.assertEqual(node["forked_from"]["session_id"], "ses-20261130-demo")
+        self.assertEqual(node["forked_from"]["network_id"], "net-20261130-demo")
+        self.assertEqual(node["forked_from"]["node_id"], self.source_node)
+        self.assertEqual(payload["source"]["project_id"], "p-20261130-other")
+        # 两个同 id 网络各自独立：目标多一个节点，源不变
+        self.assertEqual(len(self.read_network()["nodes"]), 1)
+        self.assertEqual(len(self.read_network(self.other_session)["nodes"]), 1)
+        # 来源坐标可唯一定位：project_id + session_id 能还原源网络路径（目录层次为证）
+        self.assertEqual(
+            self.other_session.network_path.parts[-4:],
+            ("p-20261130-other", "ses-20261130-demo", "files", "network.json"),
+        )
+
+    def test_fork_requires_source_project_coordinate(self):
+        # 源 session 解析不出所属项目 → fork 拒绝并说明（forked_from.project_id 必需）
+        from study_arca import refs
+
+        bare = refs.SessionRef(self.other_session.session_id, root_dir=self.other_session.root)
+        with self.assertRaises(NetworkOpError) as ctx:
+            ops.fork(self.session, bare, self.source_node)
+        self.assertIn("project", str(ctx.exception))
+
+    def test_same_session_detection_is_by_physical_root(self):
+        # 同一物理 root 换一种 SessionRef 构造（无 project_ref）仍要拒
+        from study_arca import refs
+
+        same_root = refs.SessionRef(self.session.session_id, root_dir=self.session.root)
+        with self.assertRaises(NetworkOpError) as ctx:
+            ops.fork(self.session, same_root, self.source_node)
+        self.assertIn("同一个 session", str(ctx.exception))
 
 
 class ManagedWriteTests(NetworkWorkspaceTest):

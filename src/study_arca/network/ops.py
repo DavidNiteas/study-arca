@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import copy
+import os
 from typing import Any, Mapping, Sequence
 
 from ..refs import SessionRef, network_id_for_session
@@ -198,6 +199,15 @@ def retract(
     )
 
 
+def _resolved_root(session: SessionRef) -> str:
+    """session 的物理根（归一化比较用；解析失败退化为字符串路径）。"""
+
+    try:
+        return os.path.normcase(os.path.realpath(str(session.root)))
+    except OSError:  # pragma: no cover - 极端路径错误
+        return os.path.normcase(str(session.root))
+
+
 def fork(
     target: SessionRef,
     source: SessionRef,
@@ -208,18 +218,28 @@ def fork(
     """把源 session 网络里的一个节点复制进目标 session 网络（**只读源网络**）。
 
     - 复制 `type` / `label` / `props` / `refs`，保留原 `created_at`；
-    - 强制写 `forked_from`（source_network_id + source_session_id + source_node_id）
-      与 `forked_at`——跨 session 引用的唯一合法通道是 fork，来源必须可追溯；
+    - 强制写 `forked_from`（**source_project_id** + source_network_id + source_session_id
+      + source_node_id）与 `forked_at`——跨 session 引用的唯一合法通道是 fork；
+      `session_id` 只在项目内唯一（同一 Space 的两个项目可有同名 session），故来源
+      坐标必须带 `project_id` 才能唯一定位（P2.3 终修 P2-1）；
     - 目标网络里生成全新 `node_id`（本地命名空间独立，来源靠 `forked_from`）；
+    - 同 session 判重按**解析出的物理 root**（同根才拒），不按 session_id 字符串；
     - 已撤回的源节点拒绝复制（撤回内容不再向外传播）。
     """
 
     target = _require_session(target, "target")
     source = _require_session(source, "source")
-    if target.session_id == source.session_id:
+    if _resolved_root(target) == _resolved_root(source):
         raise NetworkOpError(
-            f"fork 的源与目标是同一个 session：{source.session_id}（同网络内请直接 add_node）"
+            f"fork 的源与目标是同一个 session（同根 {source.root}）："
+            f"{source.session_id}（同网络内请直接 add_node）"
         )
+    if source.project_ref is None:
+        raise NetworkOpError(
+            f"源 session 缺少所属项目，无法确定 fork 来源项目坐标：{source.session_id}"
+            "（forked_from.project_id 必需，跨项目引用要能唯一定位来源）"
+        )
+    source_project_id = source.project_ref.project_id
     source_network = model.load_network(source)
     source_node = next(
         (item for item in source_network["nodes"] if item["node_id"] == node_id), None
@@ -243,6 +263,7 @@ def fork(
         node_id=model.new_node_id(existing),
         created_at=source_node["created_at"],
         forked_from={
+            "project_id": source_project_id,
             "network_id": source_network["network_id"],
             "session_id": source_network["session_id"],
             "node_id": source_node["node_id"],
@@ -256,6 +277,7 @@ def fork(
         network,
         node=node,
         source={
+            "project_id": source_project_id,
             "session_id": source.session_id,
             "network_id": source_network["network_id"],
             "node_id": source_node["node_id"],

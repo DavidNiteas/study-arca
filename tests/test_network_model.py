@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import unittest
+from datetime import datetime
 
 from network_support import NetworkWorkspaceTest
 
@@ -214,11 +215,26 @@ class NodeValidationTests(unittest.TestCase):
     def test_fork_provenance_pair_is_required_and_typed(self):
         self.assertIn(
             "forked_pair_incomplete",
-            error_codes(network(nodes=[node("n-a", forked_from={"network_id": "net-20261130-x", "session_id": "ses-20261130-x", "node_id": "n-x"})])),
+            error_codes(
+                network(
+                    nodes=[
+                        node(
+                            "n-a",
+                            forked_from={
+                                "project_id": "p-20261130-other",
+                                "network_id": "net-20261130-x",
+                                "session_id": "ses-20261130-x",
+                                "node_id": "n-x",
+                            },
+                        )
+                    ]
+                )
+            ),
         )
         forked = node(
             "n-a",
             forked_from={
+                "project_id": "p-20261130-other",
                 "network_id": "net-20261130-other",
                 "session_id": "ses-20261130-other",
                 "node_id": "n-src",
@@ -233,7 +249,31 @@ class NodeValidationTests(unittest.TestCase):
                     nodes=[
                         node(
                             "n-a",
-                            forked_from={"network_id": "bad", "session_id": "ses-20261130-other", "node_id": "n-src"},
+                            forked_from={
+                                "project_id": "p-20261130-other",
+                                "network_id": "bad",
+                                "session_id": "ses-20261130-other",
+                                "node_id": "n-src",
+                            },
+                            forked_at=TS,
+                        )
+                    ]
+                )
+            ),
+        )
+        self.assertIn(
+            "forked_from_project_invalid",
+            error_codes(
+                network(
+                    nodes=[
+                        node(
+                            "n-a",
+                            forked_from={
+                                "project_id": "not-a-project",
+                                "network_id": "net-20261130-other",
+                                "session_id": "ses-20261130-other",
+                                "node_id": "n-src",
+                            },
                             forked_at=TS,
                         )
                     ]
@@ -244,10 +284,40 @@ class NodeValidationTests(unittest.TestCase):
             "forked_from_missing_field",
             error_codes(
                 network(
-                    nodes=[node("n-a", forked_from={"network_id": "net-20261130-other"}, forked_at=TS)]
+                    nodes=[
+                        node(
+                            "n-a",
+                            forked_from={
+                                "network_id": "net-20261130-other",
+                                "session_id": "ses-20261130-other",
+                                "node_id": "n-src",
+                            },
+                            forked_at=TS,
+                        )
+                    ]
                 )
             ),
         )
+
+    def test_forked_from_requires_project_id(self):
+        # P2-1 护栏：三字段（无 project_id）的旧形状必须拒载
+        data = network(
+            nodes=[
+                node(
+                    "n-a",
+                    forked_from={
+                        "network_id": "net-20261130-other",
+                        "session_id": "ses-20261130-other",
+                        "node_id": "n-src",
+                    },
+                    forked_at=TS,
+                )
+            ]
+        )
+        codes = error_codes(data)
+        self.assertIn("forked_from_missing_field", codes)
+        with self.assertRaises(NetworkValidationError):
+            model.validate_network(data)
 
 
 class EdgeAndDagTests(unittest.TestCase):
@@ -338,6 +408,49 @@ class EdgeAndDagTests(unittest.TestCase):
         self.assertIsNone(model.basis_cycle(edges))
 
 
+class SerializationGuardTests(unittest.TestCase):
+    """P3-1：序列化护栏（不可序列化对象 / NaN 都是结构化错误，不是裸 TypeError）。"""
+
+    def test_unserializable_props_is_structured_error(self):
+        data = network(nodes=[node("n-a", props={"when": datetime(2026, 11, 30, 1, 2, 3)})])
+        with self.assertRaises(NetworkValidationError) as ctx:
+            model.network_bytes(data)
+        self.assertIn("JSON", str(ctx.exception))
+        self.assertNotIsInstance(ctx.exception, TypeError)
+
+    def test_nan_and_infinity_are_rejected(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(bad=bad):
+                data = network(nodes=[node("n-a", props={"score": bad})])
+                with self.assertRaises(NetworkValidationError):
+                    model.network_bytes(data)
+
+    def test_json_native_props_serialize(self):
+        data = network(
+            nodes=[node("n-a", props={"score": 0.5, "tags": ["x"], "nested": {"k": None}})]
+        )
+        payload = model.network_bytes(data)
+        self.assertIn(b"score", payload)
+        self.assertEqual(json.loads(payload.decode("utf-8"))["nodes"][0]["props"]["score"], 0.5)
+
+    def test_new_node_deep_copies_props_and_refs(self):
+        # P3-3：与 fork 对齐，调用方后续改原对象不污染已构造节点
+        props = {"nested": {"k": ["v"]}}
+        refs = [{"kind": "url", "value": "https://example.com"}]
+        built = model.new_node(
+            type="source",
+            label="深拷贝",
+            props=props,
+            refs=refs,
+            node_id="n-a",
+            created_at=TS,
+        )
+        props["nested"]["k"].append("mutated")
+        refs[0]["value"] = "https://changed"
+        self.assertEqual(built["props"], {"nested": {"k": ["v"]}})
+        self.assertEqual(built["refs"], [{"kind": "url", "value": "https://example.com"}])
+
+
 class LoadNetworkTests(NetworkWorkspaceTest):
     """读文件层面的拒载：缺文件 / 坏 JSON / 与所在 session 不符。"""
 
@@ -363,6 +476,26 @@ class LoadNetworkTests(NetworkWorkspaceTest):
         loaded = model.load_network(self.session)
         loaded["nodes"].append(node("n-z"))
         self.assertEqual(model.load_network(self.session)["nodes"], [])
+
+    def test_loaded_three_field_forked_from_is_rejected(self):
+        # P2-1 护栏：旧形状（无 project_id）落盘后载入必须拒
+        self.init_network()
+        network = self.read_network()
+        network["nodes"].append(
+            node(
+                "n-a",
+                forked_from={
+                    "network_id": "net-20261130-other",
+                    "session_id": "ses-20261130-other",
+                    "node_id": "n-src",
+                },
+                forked_at=TS,
+            )
+        )
+        self.write_network(network)
+        with self.assertRaises(NetworkValidationError) as ctx:
+            model.load_network(self.session)
+        self.assertIn("project_id", str(ctx.exception))
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from dataclasses import dataclass
@@ -57,8 +58,11 @@ EDGE_REQUIRED_KEYS = frozenset({"edge_id", "rel", "from", "to", "created_at"})
 EDGE_OPTIONAL_KEYS = frozenset({"note"})
 EDGE_KEYS = EDGE_REQUIRED_KEYS | EDGE_OPTIONAL_KEYS
 
-#: `forked_from` 的键：来源网络 + 来源 session + 来源节点（跨 session 复制的可追溯凭证）
-FORKED_FROM_KEYS = frozenset({"network_id", "session_id", "node_id"})
+#: `forked_from` 的键：来源项目 + 来源网络 + 来源 session + 来源节点。
+#: 四字段缺一不可（P2.3 终修 P2-1）：session_id 只在项目内唯一（同一 Space 的两个项目
+#: 可以有同名 session），故跨项目定位来源必须有 `project_id`；不做 schema 版本 bump，
+#: 0.x 阶段直接改形状（偏离登记见施工报告）。
+FORKED_FROM_KEYS = frozenset({"project_id", "network_id", "session_id", "node_id"})
 
 #: 节点 id：`n-<slug>`；缺省由 :func:`new_node_id` 生成 `n-<16 位 hex>`
 NODE_ID_RE = re.compile(r"^n-[a-z0-9][a-z0-9-]{0,63}$")
@@ -293,6 +297,15 @@ def node_issues(node: Any, path: str = "node") -> list[Issue]:
                     "forked_from_missing_field",
                     f"forked_from 缺字段：{sorted(missing)}",
                     f"{path}.forked_from",
+                )
+            source_project = forked_from.get("project_id")
+            if not isinstance(source_project, str) or not refs_mod.PROJECT_ID_RE.match(source_project):
+                push(
+                    SEVERITY_ERROR,
+                    "forked_from_project_invalid",
+                    f"forked_from.project_id 形态非法：{source_project!r}"
+                    "（跨项目定位来源必需，session_id 只在项目内唯一）",
+                    f"{path}.forked_from.project_id",
                 )
             source_network = forked_from.get("network_id")
             if not isinstance(source_network, str) or not NETWORK_ID_RE.match(source_network):
@@ -643,12 +656,13 @@ def new_node(
         "node_id": node_id or new_node_id(),
         "type": type,
         "label": label,
-        "props": dict(props or {}),
-        "refs": [dict(item) for item in (refs or [])],
+        # P3-3：与 fork 对齐——props/refs 深拷贝，调用方后续改原对象不污染已入网节点
+        "props": copy.deepcopy(dict(props or {})),
+        "refs": copy.deepcopy([dict(item) for item in (refs or [])]),
         "created_at": created_at or now_iso(),
     }
     if forked_from is not None:
-        node["forked_from"] = dict(forked_from)
+        node["forked_from"] = copy.deepcopy(dict(forked_from))
         node["forked_at"] = forked_at or now_iso()
     issues = node_issues(node, "node")
     if issues:
@@ -701,10 +715,21 @@ def new_network(session_id: str, *, created_at: str | None = None) -> dict[str, 
 
 
 def network_bytes(data: Mapping[str, Any]) -> bytes:
-    """落盘字节（UTF-8、缩进 2、尾随换行；sha256 由写入方算）。"""
+    """落盘字节（UTF-8、缩进 2、尾随换行；sha256 由写入方算）。
+
+    P3-1 序列化护栏：`props` 只接受 JSON 值——`datetime` 等对象、NaN/Infinity 都在这里
+    转成结构化 :class:`NetworkValidationError`（而不是裸 TypeError / 写出 `NaN` 非法 JSON）。
+    """
 
     validate_network(data)
-    return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    try:
+        text = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise NetworkValidationError(
+            "network.json 无法序列化为 JSON："
+            f"{exc}（props 只接受 JSON 值；datetime 等对象请先转字符串，NaN/Infinity 不接受）"
+        ) from exc
+    return (text + "\n").encode("utf-8")
 
 
 def read_network_text(session: SessionRef) -> str:

@@ -151,6 +151,7 @@ class TraceForkCliTests(NetworkCliTest):
         )
         self.assertEqual(payload["status"], "committed")
         node = payload["node"]
+        self.assertEqual(node["forked_from"]["project_id"], "p-20261130-demo")
         self.assertEqual(node["forked_from"]["node_id"], self.source)
         self.assertEqual(node["forked_from"]["session_id"], "ses-20261130-demo")
         self.assertEqual(node["forked_from"]["network_id"], "net-20261130-demo")

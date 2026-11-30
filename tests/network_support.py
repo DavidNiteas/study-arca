@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 from session_support import SessionWorkspaceTest
@@ -16,6 +17,8 @@ from study_arca.network import ops as network_ops
 
 #: 测试里统一用的时间戳（与 SessionWorkspaceTest.FIXED_DATE 同日）
 FIXED_TS = "2026-11-30T00:00:00+00:00"
+#: 与 SessionWorkspaceTest 相同的固定日期（project_id / session_id 可断言）
+FIXED_DATE = datetime(2026, 11, 30)
 
 
 class NetworkWorkspaceTest(SessionWorkspaceTest):
@@ -34,6 +37,46 @@ class NetworkWorkspaceTest(SessionWorkspaceTest):
     def new_session(self, *, title: str, slug: str):
         payload = self.instantiate(template_id="stl-demo", title=title, slug=slug)
         return payload, self.session_ref(payload)
+
+    def new_project(self, *, title: str = "Other Project", slug: str = "other"):
+        """同一 Space 里再建一个项目（P2-1：session_id 只在项目内唯一）。"""
+
+        from study_arca import arca as arca_ops
+        from study_arca import refs
+
+        payload = arca_ops.new_project(
+            self.space_root, title=title, slug=slug, date=FIXED_DATE
+        )
+        project = refs.resolve_project(str(self.space_root / payload["project_id"]))
+        return project
+
+    def register_in(self, project) -> None:
+        """在另一个项目里注册测试模板（项目级模板目录互不相通）。"""
+
+        from session_support import template_data
+
+        from study_arca.session import registry as registry_mod
+        from study_arca.session import template as template_mod
+
+        registry_mod.TemplateRegistry(project=project).register(
+            template_mod.parse_template(template_data())
+        )
+
+    def new_session_in(self, project, *, title: str, slug: str):
+        """在指定项目里实例化 session（跨项目同名 session_id 场景用）。"""
+
+        from study_arca import refs
+        from study_arca.session import instantiate as instantiate_mod
+
+        self.register_in(project)
+        payload = instantiate_mod.instantiate(
+            project,
+            template_id="stl-demo",
+            title=title,
+            slug=slug,
+            date=FIXED_DATE,
+        )
+        return payload, refs.SessionRef(payload["session_id"], project, Path(payload["session_ref"]))
 
     # -- network ------------------------------------------------------------
 

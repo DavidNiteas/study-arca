@@ -12,6 +12,9 @@
 
 **开放矛盾不是错误**：`contradiction` 边是「未消解张力」的显式登记，lint 单列报告、
 不判失败（01 §2.9.2：网络是推理网络，承载的是正在使用的矛盾，而不是精确知识图谱）。
+
+**status 三态**：`ok`（结构成立且引用解析完成）/ `degraded`（结构成立但引用解析被跳过，
+报告带 `refs_unchecked` warning；退码仍 0）/ `invalid`（结构不成立，退码 1）。
 """
 
 from __future__ import annotations
@@ -177,6 +180,12 @@ def lint_network(session: SessionRef) -> dict[str, Any]:
     if not nodes:
         report["infos"].append("[empty_network] 网络为空（尚无推理操作）")
 
-    report["warnings"].extend(_ref_warnings(session, nodes))
-    report["status"] = "ok"
+    ref_warnings = _ref_warnings(session, nodes)
+    report["warnings"].extend(ref_warnings)
+    # P3-2：引用解析被跳过时不是「完全体检通过」——降为 degraded（退码不变，仍 0）
+    report["status"] = (
+        "degraded"
+        if any(item.startswith("[refs_unchecked]") for item in ref_warnings)
+        else "ok"
+    )
     return report

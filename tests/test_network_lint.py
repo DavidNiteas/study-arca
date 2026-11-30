@@ -203,7 +203,9 @@ class LintRefTests(NetworkWorkspaceTest):
         standalone = refs.SessionRef(self.session.session_id, root_dir=self.session.root)
         self.assertIsNone(standalone.project_ref)
         report = lint.lint_network(standalone)
-        self.assertEqual(report["status"], "ok")
+        # P3-2：引用解析被跳过 → degraded（不是 ok，也不是 invalid）
+        self.assertEqual(report["status"], "degraded")
+        self.assertEqual(report["errors"], [])
         self.assertTrue(any("refs_unchecked" in item for item in report["warnings"]))
 
 
