@@ -1,0 +1,653 @@
+"""ACL：arca 业务层引用对象（refs）与发现链。
+
+设计权威：`_dev/ark-refoundation/01-目标与设计.md` §2.2（五层词汇 / arca 四规则 /
+发现链 / 身份双轨）。本模块只做**引用对象的值语义 + 解析**，不做文件系统写入；
+写入动作在 :mod:`study_arca.arca`（arca/space/project 业务操作 = wiki 操作的组合）。
+
+三级发现链（§2.2）：
+
+1. **显式参数**：调用方直接给出目录路径；
+2. **arca 短名**：Space 短名 → 本机缓存 `~/.config/study-arca/spaces.json`（可重建，
+   非权威）或祖先 arca 的 `arca.json` members；
+3. **祖先标记**：自起始目录向上先找 `.wiki/space.json`（Space 根），后找 `arca.json`
+   （arca 根）。两者都没有即解析失败。
+
+身份双轨（§2.2）：`space_id` / PageId 归 wiki 底层管，本层只读不造；`project_id`
+（`p-YYYYMMDD-slug`）与 `arca_id`（`arca_<name>`）归 arca 业务层管。
+
+**本批范围（P2.1）**：三种引用对象全部定义并能校验；Session/Network 的**解析**留到
+P2.2/P2.3 落地（`SessionRef`/`NetworkRef` 目前只做值类型 + id 形态校验，不解析落盘物）。
+Session/Network 的 id 形态是**临时口径**（P2.2/P2.3 定稿后收窄），见模块常量注释。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping
+
+__all__ = [
+    "ARCA_ID_RE",
+    "ARCA_META_NAME",
+    "ARCA_SCHEMA",
+    "PROJECT_ID_RE",
+    "PROJECT_RECORD_NAME",
+    "PROJECT_SCHEMA",
+    "SPACES_CACHE_SCHEMA",
+    "SHORT_NAME_RE",
+    "SPACE_META_REL",
+    "ArcaRef",
+    "NetworkRef",
+    "ProjectRef",
+    "RefError",
+    "SessionRef",
+    "SpaceMember",
+    "SpaceRef",
+    "default_spaces_cache_path",
+    "find_ancestor_arca",
+    "find_ancestor_project",
+    "find_ancestor_space",
+    "load_spaces_cache",
+    "normalize_short_name",
+    "parse_arca_id",
+    "parse_project_id",
+    "read_arca_meta",
+    "read_project_record",
+    "register_space_in_cache",
+    "resolve_arca",
+    "resolve_project",
+    "resolve_space",
+    "save_spaces_cache",
+    "space_id_at",
+    "slugify",
+]
+
+#: arca 容器标记文件名（§2.2：显式创建，无隐式根）
+ARCA_META_NAME = "arca.json"
+#: arca.json 的 schema
+ARCA_SCHEMA = "sa.arca/1"
+#: Space 标记目录与文件名（wiki 契约 `wiki-space/v2`）
+SPACE_META_REL = Path(".wiki") / "space.json"
+#: 项目记录文件名与 schema（§2.2：Project = Page 子树 + record.json）
+PROJECT_RECORD_NAME = "record.json"
+PROJECT_SCHEMA = "sa.project/1"
+#: 本机短名缓存（可重建，非权威，§2.2 arca 规则 3）
+SPACES_CACHE_SCHEMA = "sa.spaces-cache/1"
+
+#: `arca_id` 形态：`arca_` + 小写 slug（学 wiki P1.6 的 space_id 前缀手法）
+ARCA_ID_RE = re.compile(r"^arca_[a-z0-9][a-z0-9-]{0,63}$")
+#: `project_id` 形态（§2.2 身份双轨：业务 ID，arca 管）
+PROJECT_ID_RE = re.compile(r"^p-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")
+#: Space 短名形态（arca.json members 的键；文件系统友好的小写 slug）
+SHORT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+#: `space_id` 形态（wiki 契约：`space_` + 安全后缀；本层只校验不自造）
+_SPACE_ID_RE = re.compile(r"^space_[A-Za-z0-9_-]+$")
+#: Session/Network id 的**临时**形态（P2.2/P2.3 定稿后收窄；见模块 docstring）
+SESSION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+#: 非 ASCII 名字转 slug 失败时的稳定短哈希兜底长度（与 wiki `_space_id_for` 同法）
+_FALLBACK_HASH_CHARS = 8
+
+
+class RefError(ValueError):
+    """引用对象非法或发现链解析失败（值层错误，不表示文件系统故障）。"""
+
+
+# ---------------------------------------------------------------------------
+# 值对象
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SpaceMember:
+    """arca.json members 的一条登记：短名 + 相对 arca 根的路径（§2.2 arca 规则 3/4）。"""
+
+    name: str
+    path: str
+
+    def __post_init__(self) -> None:
+        _require_short_name(self.name)
+        if not self.path:
+            raise RefError("Space 成员 path 不能为空")
+        candidate = Path(self.path)
+        if (
+            candidate.is_absolute()
+            or candidate.drive
+            or self.path.startswith(("/", "\\"))
+        ):
+            raise RefError(f"Space 成员 path 必须是相对 arca 根的路径：{self.path!r}")
+        if ".." in candidate.parts:
+            raise RefError(f"Space 成员 path 不得越出 arca 根：{self.path!r}")
+
+    def to_dict(self) -> dict[str, str]:
+        return {"name": self.name, "path": self.path}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "SpaceMember":
+        if not isinstance(data, Mapping):
+            raise RefError(f"Space 成员必须是对象：{data!r}")
+        return cls(name=_text(data.get("name"), "name"), path=_text(data.get("path"), "path"))
+
+
+@dataclass(frozen=True)
+class ArcaRef:
+    """arca 根容器（目录 + `arca.json`）。纯容器，不承载内容页（§2.2）。"""
+
+    root: Path
+    arca_id: str
+    name: str
+    members: tuple[SpaceMember, ...] = field(default=())
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "root", _as_path(self.root, "arca root"))
+        _require_arca_id(self.arca_id)
+        if not str(self.name or "").strip():
+            raise RefError("arca name 不能为空")
+        seen: set[str] = set()
+        for member in self.members:
+            if not isinstance(member, SpaceMember):
+                raise RefError(f"members 必须是 SpaceMember：{member!r}")
+            if member.name in seen:
+                raise RefError(f"arca 成员短名重复：{member.name!r}")
+            seen.add(member.name)
+
+    def member(self, name: str) -> SpaceMember | None:
+        for member in self.members:
+            if member.name == name:
+                return member
+        return None
+
+    def member_path(self, name: str) -> Path:
+        member = self.member(name)
+        if member is None:
+            known = ", ".join(member.name for member in self.members) or "（无）"
+            raise RefError(f"arca 没有名为 {name!r} 的 Space；已登记：{known}")
+        return self.root / member.path
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": ARCA_SCHEMA,
+            "arca_id": self.arca_id,
+            "name": self.name,
+            "members": [member.to_dict() for member in self.members],
+        }
+
+
+@dataclass(frozen=True)
+class SpaceRef:
+    """Space 引用：根目录（挂载点）+ 可选 `space_id`（只读自 `.wiki/space.json`）。"""
+
+    root: Path
+    space_id: str | None = None
+    short_name: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "root", _as_path(self.root, "space root"))
+        if self.space_id is not None and not _SPACE_ID_RE.match(self.space_id):
+            raise RefError(f"space_id 形态非法：{self.space_id!r}（应为 space_<后缀>）")
+        if self.short_name is not None:
+            _require_short_name(self.short_name)
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"space_ref": str(self.root)}
+        if self.space_id is not None:
+            payload["space_id"] = self.space_id
+        if self.short_name is not None:
+            payload["short_name"] = self.short_name
+        return payload
+
+
+@dataclass(frozen=True)
+class ProjectRef:
+    """Project 引用：所属 Space + 业务 ID（`p-YYYYMMDD-slug`，§2.2 身份双轨）。"""
+
+    space_ref: SpaceRef
+    project_id: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.space_ref, SpaceRef):
+            raise RefError(f"space_ref 必须是 SpaceRef：{self.space_ref!r}")
+        _require_project_id(self.project_id)
+
+    @property
+    def root(self) -> Path:
+        """项目目录的约定位置：`<space>/<project_id>/`（record.json 在其中）。"""
+
+        return self.space_ref.root / self.project_id
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "project_id": self.project_id,
+            "space": self.space_ref.to_dict(),
+            "root": str(self.root),
+        }
+
+
+@dataclass(frozen=True)
+class SessionRef:
+    """Session 引用（值类型 + id 校验；解析落 P2.2）。
+
+    P2.1 只保证「能构造、能拒绝非法 id」，不承诺 Session 已落盘。
+    """
+
+    session_id: str
+    project_ref: ProjectRef | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.session_id, str) or not SESSION_ID_RE.match(self.session_id):
+            raise RefError(
+                f"session_id 形态非法：{self.session_id!r}（临时口径：小写 slug，P2.2 定稿后收窄）"
+            )
+        if self.project_ref is not None and not isinstance(self.project_ref, ProjectRef):
+            raise RefError(f"project_ref 必须是 ProjectRef：{self.project_ref!r}")
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"session_id": self.session_id}
+        if self.project_ref is not None:
+            payload["project"] = self.project_ref.to_dict()
+        return payload
+
+
+@dataclass(frozen=True)
+class NetworkRef:
+    """推理网络引用（值类型 + id 校验；解析落 P2.3）。
+
+    Network 住在某个 Session 的 Page 组内（§2.9.2），故可选挂 session_ref。
+    """
+
+    network_id: str
+    session_ref: SessionRef | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.network_id, str) or not SESSION_ID_RE.match(self.network_id):
+            raise RefError(
+                f"network_id 形态非法：{self.network_id!r}（临时口径：小写 slug，P2.3 定稿后收窄）"
+            )
+        if self.session_ref is not None and not isinstance(self.session_ref, SessionRef):
+            raise RefError(f"session_ref 必须是 SessionRef：{self.session_ref!r}")
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"network_id": self.network_id}
+        if self.session_ref is not None:
+            payload["session"] = self.session_ref.to_dict()
+        return payload
+
+
+# ---------------------------------------------------------------------------
+# 校验与规范化
+# ---------------------------------------------------------------------------
+
+
+def _text(value: Any, field_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise RefError(f"{field_name} 必须是非空字符串：{value!r}")
+    return value.strip()
+
+
+def _as_path(value: Any, field_name: str) -> Path:
+    if isinstance(value, Path):
+        return value
+    if isinstance(value, str) and value.strip():
+        return Path(value)
+    raise RefError(f"{field_name} 必须是路径：{value!r}")
+
+
+def _require_arca_id(value: str) -> str:
+    if not isinstance(value, str) or not ARCA_ID_RE.match(value):
+        raise RefError(f"arca_id 形态非法：{value!r}（应为 arca_<小写 slug>）")
+    return value
+
+
+def _require_project_id(value: str) -> str:
+    if not isinstance(value, str) or not PROJECT_ID_RE.match(value):
+        raise RefError(f"project_id 形态非法：{value!r}（应为 p-YYYYMMDD-<slug>）")
+    return value
+
+
+def _require_short_name(value: str) -> str:
+    if not isinstance(value, str) or not SHORT_NAME_RE.match(value):
+        raise RefError(f"Space 短名非法：{value!r}（应为小写 slug，[a-z0-9-]，≤64）")
+    return value
+
+
+def parse_arca_id(name: str) -> str:
+    """名字 → `arca_id`：已带 `arca_` 前缀保留原样，否则补前缀后 slug 规范化。"""
+
+    raw = _text(name, "name")
+    if raw.startswith("arca_"):
+        candidate = raw
+    else:
+        slug = slugify(raw)
+        candidate = f"arca_{slug}"
+    return _require_arca_id(candidate)
+
+
+def parse_project_id(value: str) -> str:
+    """校验并返回 `project_id`（调用方自己给全 ID 时用；生成走 arca.ProjectPlan）。"""
+
+    return _require_project_id(_text(value, "project_id"))
+
+
+def normalize_short_name(value: str) -> str:
+    """Space 短名规范化：slug 化后过 `[a-z0-9-]` 校验。"""
+
+    return _require_short_name(slugify(_text(value, "name")))
+
+
+def slugify(value: str) -> str:
+    """ASCII slug；非 ASCII 名字退化为稳定短哈希（与 wiki P1.6 同法，避免随机名）。"""
+
+    lowered = value.strip().lower()
+    cleaned = re.sub(r"[^a-z0-9]+", "-", lowered).strip("-")
+    if cleaned:
+        return cleaned
+    import hashlib
+
+    return "s" + hashlib.sha256(value.encode("utf-8")).hexdigest()[:_FALLBACK_HASH_CHARS]
+
+
+# ---------------------------------------------------------------------------
+# 落盘标记的读写（只读，写入动作在 study_arca.arca）
+# ---------------------------------------------------------------------------
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RefError(f"无法读取 JSON：{path}（{exc}）") from exc
+
+
+def read_arca_meta(root: Path) -> ArcaRef:
+    """读 `<root>/arca.json` 为 :class:`ArcaRef`（校验 schema 与成员登记）。"""
+
+    root = _as_path(root, "arca root")
+    meta_path = root / ARCA_META_NAME
+    if not meta_path.is_file():
+        raise RefError(f"不是 arca：缺少 {ARCA_META_NAME}（{root}）")
+    data = _read_json(meta_path)
+    if not isinstance(data, Mapping):
+        raise RefError(f"{meta_path} 必须是 JSON 对象")
+    if data.get("schema") != ARCA_SCHEMA:
+        raise RefError(f"{meta_path} schema 必须是 {ARCA_SCHEMA}，实际 {data.get('schema')!r}")
+    members = data.get("members")
+    if not isinstance(members, list):
+        raise RefError(f"{meta_path} members 必须是数组")
+    return ArcaRef(
+        root=root,
+        arca_id=_text(data.get("arca_id"), "arca_id"),
+        name=_text(data.get("name"), "name"),
+        members=tuple(SpaceMember.from_dict(item) for item in members),
+    )
+
+
+def read_project_record(root: Path) -> dict[str, Any]:
+    """读项目目录的 `record.json`（校验 schema；只读，不改写）。"""
+
+    root = _as_path(root, "project root")
+    record_path = root / PROJECT_RECORD_NAME
+    if not record_path.is_file():
+        raise RefError(f"不是项目：缺少 {PROJECT_RECORD_NAME}（{root}）")
+    data = _read_json(record_path)
+    if not isinstance(data, Mapping):
+        raise RefError(f"{record_path} 必须是 JSON 对象")
+    if data.get("schema") != PROJECT_SCHEMA:
+        raise RefError(f"{record_path} schema 必须是 {PROJECT_SCHEMA}，实际 {data.get('schema')!r}")
+    return dict(data)
+
+
+def space_id_at(root: Path) -> str | None:
+    meta_path = root / SPACE_META_REL
+    if not meta_path.is_file():
+        return None
+    try:
+        data = _read_json(meta_path)
+    except RefError:
+        return None
+    if not isinstance(data, Mapping):
+        return None
+    space_id = data.get("space_id")
+    if isinstance(space_id, str) and _SPACE_ID_RE.match(space_id):
+        return space_id
+    return None
+
+
+def _space_ref_at(root: Path, *, short_name: str | None = None) -> SpaceRef:
+    if not (root / SPACE_META_REL).is_file():
+        raise RefError(f"不是 Space：缺少 {SPACE_META_REL.as_posix()}（{root}）")
+    return SpaceRef(root=root, space_id=space_id_at(root), short_name=short_name)
+
+
+# ---------------------------------------------------------------------------
+# 本机短名缓存（可重建缓存，非权威，§2.2 arca 规则 3）
+# ---------------------------------------------------------------------------
+
+
+def default_spaces_cache_path() -> Path:
+    """`~/.config/study-arca/spaces.json`（可用环境变量覆盖以便测试）。"""
+
+    import os
+
+    override = os.environ.get("SA_SPACES_CACHE")
+    if override:
+        return Path(override)
+    return Path.home() / ".config" / "study-arca" / "spaces.json"
+
+
+def load_spaces_cache(path: Path | None = None) -> dict[str, str]:
+    """读短名 → 绝对路径缓存；文件缺失/损坏都视为空缓存（可重建，不报错）。"""
+
+    target = path or default_spaces_cache_path()
+    if not target.is_file():
+        return {}
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, Mapping):
+        return {}
+    spaces = data.get("spaces")
+    if not isinstance(spaces, Mapping):
+        return {}
+    return {
+        str(name): str(value)
+        for name, value in spaces.items()
+        if isinstance(name, str) and isinstance(value, str)
+    }
+
+
+def save_spaces_cache(spaces: Mapping[str, str], path: Path | None = None) -> Path:
+    """整文件重写短名缓存（缓存可重建，故不做原子写）。"""
+
+    target = path or default_spaces_cache_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema": SPACES_CACHE_SCHEMA,
+        "spaces": dict(sorted(spaces.items())),
+    }
+    target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return target
+
+
+def register_space_in_cache(
+    short_name: str,
+    root: Path,
+    *,
+    path: Path | None = None,
+) -> Path:
+    """登记（或刷新）一条短名 → 路径，返回缓存文件路径。"""
+
+    name = _require_short_name(short_name)
+    spaces = load_spaces_cache(path)
+    spaces[name] = str(_as_path(root, "space root"))
+    return save_spaces_cache(spaces, path)
+
+
+# ---------------------------------------------------------------------------
+# 发现链
+# ---------------------------------------------------------------------------
+
+
+def _ancestors(start: Path) -> list[Path]:
+    current = start.resolve()
+    chain = [current]
+    chain.extend(current.parents)
+    return chain
+
+
+def find_ancestor_space(start: Path | None = None) -> SpaceRef | None:
+    """自 start 向上找最近带 `.wiki/space.json` 的目录（发现链第 3 级前半）。"""
+
+    start = _as_path(start or Path.cwd(), "start")
+    for candidate in _ancestors(start):
+        if (candidate / SPACE_META_REL).is_file():
+            return SpaceRef(root=candidate, space_id=space_id_at(candidate))
+    return None
+
+
+def find_ancestor_arca(start: Path | None = None) -> ArcaRef | None:
+    """自 start 向上找最近带 `arca.json` 的目录（发现链第 3 级后半）。"""
+
+    start = _as_path(start or Path.cwd(), "start")
+    for candidate in _ancestors(start):
+        if (candidate / ARCA_META_NAME).is_file():
+            return read_arca_meta(candidate)
+    return None
+
+
+def find_ancestor_project(start: Path | None = None) -> ProjectRef | None:
+    """自 start 向上找最近带 `record.json` 的项目目录，再用祖先 Space 组引用。"""
+
+    start = _as_path(start or Path.cwd(), "start")
+    for candidate in _ancestors(start):
+        if not (candidate / PROJECT_RECORD_NAME).is_file():
+            continue
+        record = read_project_record(candidate)
+        project_id = _require_project_id(_text(record.get("project_id"), "project_id"))
+        space = find_ancestor_space(candidate)
+        if space is None:
+            raise RefError(f"项目 {project_id} 不在任何 Space 内（{candidate}）")
+        return ProjectRef(space_ref=space, project_id=project_id)
+    return None
+
+
+def resolve_arca(ref: str | Path | None = None, *, start: Path | None = None) -> ArcaRef:
+    """arca 解析：显式路径 > 祖先 `arca.json`。"""
+
+    if ref is not None:
+        root = _as_path(ref, "arca ref")
+        if not root.is_dir():
+            raise RefError(f"arca 目录不存在：{root}")
+        return read_arca_meta(root)
+    found = find_ancestor_arca(start)
+    if found is not None:
+        return found
+    raise RefError("找不到 arca：请显式给出 arca 目录，或在 arca 内执行（祖先 arca.json）")
+
+
+def resolve_space(
+    ref: str | Path | None = None,
+    *,
+    start: Path | None = None,
+    cache_path: Path | None = None,
+) -> SpaceRef:
+    """Space 解析：显式路径/短名 > arca 短名（缓存/成员）> 祖先标记。"""
+
+    if ref is not None:
+        text = str(ref)
+        candidate = Path(text)
+        if candidate.is_dir() or _looks_like_path(text):
+            if not candidate.is_dir():
+                raise RefError(f"Space 目录不存在：{candidate}")
+            return _space_ref_at(candidate)
+        return _space_from_short_name(text, start=start, cache_path=cache_path)
+
+    found = find_ancestor_space(start)
+    if found is not None:
+        return found
+    arca = find_ancestor_arca(start)
+    if arca is not None:
+        # arca 根不是 Space；退回 arca 的 home Space（§2.2：init 默认建 home）
+        home = arca.member("home")
+        if home is not None:
+            return _space_ref_at(arca.root / home.path, short_name="home")
+        known = ", ".join(member.name for member in arca.members) or "（无）"
+        raise RefError(f"当前位于 arca（{arca.arca_id}）但不在任何 Space 内；已登记 Space：{known}")
+    raise RefError("找不到 Space：请显式给出 Space 路径/短名，或在 Space 内执行")
+
+
+def _looks_like_path(text: str) -> bool:
+    return any(sep in text for sep in ("/", "\\")) or Path(text).is_absolute() or text in (".", "..")
+
+
+def _space_from_short_name(
+    name: str,
+    *,
+    start: Path | None,
+    cache_path: Path | None,
+) -> SpaceRef:
+    """短名 → Space：先查本机缓存，再查祖先 arca 的 members（两者都要求是有效 Space）。"""
+
+    short_name = _require_short_name(name)
+    cached = load_spaces_cache(cache_path).get(short_name)
+    if cached:
+        root = Path(cached)
+        if (root / SPACE_META_REL).is_file():
+            return _space_ref_at(root, short_name=short_name)
+    arca = find_ancestor_arca(start)
+    if arca is not None:
+        member = arca.member(short_name)
+        if member is not None:
+            return _space_ref_at(arca.root / member.path, short_name=short_name)
+    raise RefError(
+        f"短名 {short_name!r} 无法解析为 Space：本机缓存与祖先 arca members 均无有效登记"
+    )
+
+
+def resolve_project(
+    ref: str | Path | None = None,
+    *,
+    space: SpaceRef | str | Path | None = None,
+    start: Path | None = None,
+    cache_path: Path | None = None,
+) -> ProjectRef:
+    """Project 解析：显式项目目录/`project_id` > 祖先 `record.json`。
+
+    给 `project_id` 时必须能确定所属 Space（显式 `space` 或祖先 Space）。
+    """
+
+    space_ref = (
+        resolve_space(space, start=start, cache_path=cache_path)
+        if space is not None
+        else None
+    )
+
+    if ref is None:
+        found = find_ancestor_project(start)
+        if found is not None:
+            return found
+        raise RefError("找不到项目：请显式给出项目目录/ID，或在项目目录内执行")
+
+    text = str(ref)
+    candidate = Path(text)
+    if candidate.is_dir() or _looks_like_path(text):
+        if not candidate.is_dir():
+            raise RefError(f"项目目录不存在：{candidate}")
+        record = read_project_record(candidate)
+        project_id = _require_project_id(_text(record.get("project_id"), "project_id"))
+        enclosing = find_ancestor_space(candidate)
+        if enclosing is None:
+            raise RefError(f"项目 {project_id} 不在任何 Space 内（{candidate}）")
+        return ProjectRef(space_ref=enclosing, project_id=project_id)
+
+    project_id = parse_project_id(text)
+    if space_ref is None:
+        space_ref = find_ancestor_space(start)
+    if space_ref is None:
+        raise RefError(f"按 ID 解析项目需要所属 Space：{project_id}（显式给 space 或在 Space 内执行）")
+    root = space_ref.root / project_id
+    if not (root / PROJECT_RECORD_NAME).is_file():
+        raise RefError(f"项目不存在：{root}")
+    return ProjectRef(space_ref=space_ref, project_id=project_id)
