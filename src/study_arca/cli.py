@@ -6,22 +6,19 @@ import argparse
 import json
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 from . import __version__
+from .refs import RefError
 from .evidence import lint_project
 from .docx_render import DOCX_AVAILABLE, RenderDependencyError, render_docx
 from .dialect import dialect_status, import_dialect, init_user_dialect, promote_dialect
 from .pack import pack_release
 from .program import (
-    attach_node,
-    bundle_program,
     check_program,
-    clone_program,
-    init_program,
     program_index,
     program_status,
-    set_distribution,
 )
 from .render import build_document, render_html, write_document
 from .synthesis import (
@@ -59,6 +56,54 @@ from .workspace import (
 )
 
 
+#: 无等价新命令的旧入口（01 §2.8 二分策略：**调用即报错 + 弃用说明，不静默转发**）。
+#: 权威清单 = `research/v0-inventory.md` §1.18「废弃合并」的 8 个叶子。
+DEPRECATED_NO_EQUIVALENT = {
+    "program init": (
+        "Program 的独立物理形态已消解：根容器改用显式 `sa arca init <dir>`（01 §2.2 arca 规则 1）"
+        "；本入口不转发。"
+    ),
+    "program attach": (
+        "Space 归属改由显式成员制登记：`sa space create <arca_ref> --name <short-name>` 写 arca.json members"
+        "；git submodule 挂载退役，本入口不转发。"
+    ),
+    "program set-distribution": (
+        "发布舱（local/cloneable）已随 Program 形态退役，发布链改走 wheel+skill（P5.3）"
+        "；无等价动作，本入口不转发。"
+    ),
+    "program clone": (
+        "clone/submodule 传输退役，跨机器分发由发布链承担（P5.3）；无等价命令，本入口不转发。"
+    ),
+    "program bundle": (
+        "bundle 迁移包由导出/发布链替代（P5.3）；无等价命令，本入口不转发。"
+    ),
+    "report archive": (
+        "报告冷归档被『快照 + GC + 导出』取代（P2.4 归档）：版本闭合点改用快照原语，"
+        "开发源清理不再单设命令；本入口不转发。"
+    ),
+    "report archive --verify": (
+        "开发归档校验随 `report archive` 一并退役（快照链校验由快照原语/`aw verify` 承担，P2.4）"
+        "；本入口不转发。"
+    ),
+    "render pptx": (
+        "PPT 渲染由 deck 链承担：`sa deck build`（DeckPlan/RenderLayout → 原生 PPTX）；本入口不转发。"
+    ),
+}
+
+
+def _reject_deprecated(entry: str) -> int:
+    """废弃入口的硬失败：打印指引到 stderr，返回退出码 1（拒绝，不是用法错误）。"""
+
+    print(f"[ERROR] `{entry}` 已废弃：{DEPRECATED_NO_EQUIVALENT[entry]}", file=sys.stderr)
+    return 1
+
+
+def _emit(payload) -> None:
+    """新 CLI 的统一输出：**单行 JSON**（机器可读，全命令一致）。"""
+
+    print(json.dumps(payload, ensure_ascii=False))
+
+
 def _print_report(report, as_json: bool = False) -> None:
     if as_json:
         print(json.dumps(
@@ -80,38 +125,96 @@ def _print_report(report, as_json: bool = False) -> None:
 
 
 def cmd_new(args) -> int:
-    from .project import resolve_workspace_root
-    from .program import attach_node
+    """`sa new` 兼容别名（01 §2.8 有等价类）：弃用提示 + 语义转发到 `sa project new`。"""
 
-    selection = resolve_workspace_root(root=args.root, program=args.program)
-    if selection.warning:
-        print(f"[WARN] {selection.warning}")
-    print(f"工作区根：{selection.path}  ({selection.source})")
-    dest = new_project(
-        args.slug,
-        args.title,
-        selection.path,
-        args.date,
-        workflow=args.workflow,
-        workspace_type=args.workspace_type,
+    from . import arca as arca_ops
+
+    print(
+        "[DEPRECATED] `sa new` 已废弃：请改用 `sa project new <space_ref> --title ...`（1.1 移除）",
+        file=sys.stderr,
     )
-    if selection.program is not None:
-        attach_node(selection.program, dest)
-    print(f"已创建：{dest}")
-    print(f"工作区类型：{args.workspace_type}")
-    print(f"独立仓库：{'已初始化' if (dest / '.git').exists() else '未初始化（检查 git）'}")
-    print("\n下一步：")
-    if args.workspace_type == "research" and args.workflow == "cycle":
-        print("  1. 填 brief/brief.md，按 docs/09 登记研究约定，再建立问题与轮次")
-        print(f'     python scripts/sa.py cycle status "{dest}"')
-    elif args.workspace_type == "synthesis":
-        print("  1. 填 brief/brief.md 和 brief/provided/manifest.json，再登记工作对象")
-        print(f'     python scripts/sa.py work new "{dest}" --title ... --goal ...')
-    else:
-        print(f"  1. 填 {dest / 'brief' / 'brief.md'} 与 _dev/01-目标与设计.md（G0）")
-    print(f"  2. 采集后建信封：python scripts/sa.py source \"{dest}\" --title ...")
-    print(f"  3. 校验：python scripts/sa.py lint \"{dest}\"")
+    if args.program:
+        raise ProjectError(
+            "`sa new --program` 语义已消解：Program 物理形态退役（01 §2.2/§2.8）；"
+            "建 arca/Space 用 `sa arca init` / `sa space create`，再在 Space 内执行 `sa project new`"
+        )
+    if args.root and not (Path(args.root) / ".wiki" / "space.json").is_file():
+        raise ProjectError(
+            f"`sa new --root` 只接受 Space 目录（需 .wiki/space.json）：{args.root}；"
+            "建 arca/Space 用 `sa arca init` / `sa space create`"
+        )
+    if args.workspace_type != "research" or args.workflow != "cycle":
+        print(
+            "[WARN] --type/--workflow 已无意义（kind 退役，模板选择归 P3）；本次已忽略",
+            file=sys.stderr,
+        )
+    date = datetime.strptime(args.date, "%Y-%m-%d") if args.date else None
+    try:
+        payload = arca_ops.new_project(
+            args.root,
+            title=(args.title or args.slug),
+            slug=args.slug,
+            date=date,
+        )
+    except (arca_ops.ArcaError, RefError) as exc:
+        raise ProjectError(str(exc)) from exc
+    _emit(payload)
     return 0
+
+
+def cmd_arca(args) -> int:
+    """`sa arca init`：显式创建 arca（目录 + arca.json + 默认 home Space）。"""
+
+    from . import arca as arca_ops
+
+    if args.action != "init":
+        raise ProjectError(f"未知 arca 操作：{args.action}")
+    try:
+        payload = arca_ops.init_arca(args.directory, name=args.name, force=args.force)
+    except (arca_ops.ArcaError, RefError) as exc:
+        raise ProjectError(str(exc)) from exc
+    _emit(payload)
+    return 0
+
+
+def cmd_space(args) -> int:
+    """`sa space create`：建 Space（wiki `init_space`）+ arca members + 本机短名缓存。"""
+
+    from . import arca as arca_ops
+
+    if args.action != "create":
+        raise ProjectError(f"未知 space 操作：{args.action}")
+    if not args.name:
+        raise ProjectError("space create 需要 --name <短名>")
+    try:
+        payload = arca_ops.create_space(
+            args.arca_ref, name=args.name, path=args.path, force=args.force
+        )
+    except (arca_ops.ArcaError, RefError) as exc:
+        raise ProjectError(str(exc)) from exc
+    _emit(payload)
+    return 0
+
+
+def cmd_project(args) -> int:
+    """`sa project new|list`：项目 = 最小根页 + record.json（sa.project/1）。"""
+
+    from . import arca as arca_ops
+
+    try:
+        if args.action == "new":
+            if not args.title:
+                raise ProjectError("project new 需要 --title")
+            payload = arca_ops.new_project(args.space_ref, title=args.title, slug=args.slug)
+        elif args.action == "list":
+            payload = arca_ops.list_projects(args.space_ref)
+        else:
+            raise ProjectError(f"未知 project 操作：{args.action}")
+    except (arca_ops.ArcaError, RefError) as exc:
+        raise ProjectError(str(exc)) from exc
+    _emit(payload)
+    return 0
+
 
 
 def cmd_pack(args) -> int:
@@ -288,24 +391,14 @@ def cmd_input(args) -> int:
 
 
 def cmd_program(args) -> int:
-    if args.action == "init":
-        if not args.id or not args.title:
-            raise ProjectError("program init 需要 --id 和 --title")
-        path = init_program(
-            args.path,
-            args.id,
-            args.title,
-            git=not args.no_git,
-            allow_existing=args.allow_existing,
-        )
-        print(f"已创建 program：{path}")
-        return 0
-    if args.action == "attach":
-        if not args.source:
-            raise ProjectError("program attach 需要 source")
-        path = attach_node(args.path, args.source, args.node_path)
-        print(f"已挂载子节点：{path}")
-        return 0
+    if args.action in {
+        "init",
+        "attach",
+        "set-distribution",
+        "clone",
+        "bundle",
+    }:
+        return _reject_deprecated(f"program {args.action}")
     if args.action == "status":
         status = program_status(args.path)
         print(json.dumps(status, ensure_ascii=False, indent=2) if args.json else
@@ -319,12 +412,6 @@ def cmd_program(args) -> int:
             print(f"[WARN ] {message}")
         print(f"program check：{len(errors)} error / {len(warnings)} warn")
         return 1 if errors else 0
-    if args.action == "set-distribution":
-        if not args.distribution:
-            raise ProjectError("program set-distribution 需要 local 或 cloneable")
-        meta = set_distribution(args.path, args.distribution)
-        print(f"program distribution：{meta['distribution']}")
-        return 0
     if args.action == "index":
         data = program_index(args.path)
         text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
@@ -335,18 +422,6 @@ def cmd_program(args) -> int:
             print(f"已生成 program 索引：{output}")
         else:
             print(text, end="")
-        return 0
-    if args.action == "clone":
-        if not args.source:
-            raise ProjectError("program clone 需要 source 和 destination")
-        destination = clone_program(args.path, args.source)
-        print(f"已克隆 program：{destination}")
-        return 0
-    if args.action == "bundle":
-        if not args.output:
-            raise ProjectError("program bundle 需要 --output")
-        output = bundle_program(args.path, args.output, force=args.force)
-        print(f"已生成 program 迁移包：{output}")
         return 0
     raise ProjectError(f"未知 program 操作：{args.action}")
 
@@ -556,7 +631,6 @@ def cmd_research_ir(args) -> int:
 
 
 def cmd_report(args) -> int:
-    from .report_archive import create_report_archive, verify_report_archive
     from .reporting import (
         build_report_document,
         build_report_output,
@@ -565,6 +639,10 @@ def cmd_report(args) -> int:
         report_status,
         validate_report,
     )
+
+    if args.action == "archive":
+        entry = "report archive --verify" if args.verify else "report archive"
+        return _reject_deprecated(entry)
 
     project = Path(args.project).resolve()
     if args.action == "init":
@@ -591,52 +669,6 @@ def cmd_report(args) -> int:
         return 0
     if not args.id:
         raise ProjectError(f"report {args.action} 需要 --id")
-    if args.action == "archive":
-        if not args.before:
-            raise ProjectError("report archive 需要 --before，例如 --before v1.0")
-        if args.verify:
-            if args.apply or args.keep_source or args.force:
-                raise ProjectError("--verify 不能与 --apply/--keep-source/--force 同时使用")
-            result = verify_report_archive(project, args.id, args.before)
-            if args.json:
-                print(json.dumps(result, ensure_ascii=False, indent=2))
-            else:
-                print(f"归档校验通过：{result['archive']['path']}")
-                print(f"归档 SHA-256：{result['archive']['sha256']}")
-            return 0
-        result = create_report_archive(
-            project,
-            args.id,
-            args.before,
-            preview_retention=args.preview_retention,
-            apply=args.apply,
-            keep_source=args.keep_source,
-            force=args.force,
-        )
-        if args.json:
-            print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-        elif not args.apply:
-            totals = result["totals"]
-            print(
-                f"归档计划：{len(result['versions'])} 个版本，"
-                f"{totals['artifact_files']} 个旧产物，"
-                f"{totals['preview_directories']} 个旧预览目录"
-            )
-            print(
-                f"保留 {totals['retained_files']} 个文件 / "
-                f"{totals['retained_bytes']} bytes；"
-                f"省略 {totals['omitted_files']} 个派生预览文件 / "
-                f"{totals['omitted_bytes']} bytes"
-            )
-            print("当前为计划模式；确认后加 --apply 才会创建归档并清理源文件")
-        else:
-            print(f"已创建归档：{result['archive']['path']}")
-            print(f"归档 SHA-256：{result['archive']['sha256']}")
-            if args.keep_source:
-                print("源文件已保留")
-            else:
-                print("旧版产物与预览目录已清理；当前版本和发布目录未改动")
-        return 0
     if args.action == "validate":
         errors = validate_report(project, args.id)
         for error in errors:
@@ -836,6 +868,8 @@ def cmd_report_output(args, output_format: str) -> int:
 
 def cmd_render(args) -> int:
     project = Path(args.project)
+    if args.action == "pptx":
+        return _reject_deprecated("render pptx")
     if args.action == "build":
         try:
             document = build_document(project, Path(args.from_file) if args.from_file else None)
@@ -1210,15 +1244,37 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"sa {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    new = sub.add_parser("new", help="新建工作区")
+    new = sub.add_parser("new", help="[弃用] 新建工作区（转发到 project new）")
     new.add_argument("slug")
     new.add_argument("--title", default=None)
-    new.add_argument("--root", default=None, help="底层工作区容器；未提供 --program 时也可自动发现 Program")
-    new.add_argument("--program", default=None, help="Program 根目录；Workspace 将创建到其 nodes/ 并挂载")
+    new.add_argument("--root", default=None, help="Space 目录（需 .wiki/space.json）；省略则自祖先发现")
+    new.add_argument("--program", default=None, help="[已消解] Program 根；本参数调用即报错")
     new.add_argument("--date", default=None, help="YYYY-MM-DD，默认今天")
     new.add_argument("--type", dest="workspace_type", choices=sorted(WORKSPACE_TYPES), default="research")
     new.add_argument("--workflow", choices=["cycle", "legacy"], default="cycle")
     new.set_defaults(func=cmd_new)
+
+    arca = sub.add_parser("arca", help="arca 根容器：显式创建（目录 + arca.json + home Space）")
+    arca.add_argument("action", choices=["init"])
+    arca.add_argument("directory")
+    arca.add_argument("--name", default=None, help="arca 名字（缺省取目录名；arca_id = arca_<slug>）")
+    arca.add_argument("--force", action="store_true", help="目录已有内容时仍初始化（不改写 arca_id）")
+    arca.set_defaults(func=cmd_arca)
+
+    space = sub.add_parser("space", help="Space 生命周期：create 建目录并登记 arca 成员")
+    space.add_argument("action", choices=["create"])
+    space.add_argument("arca_ref", help="arca 目录（省略不了的显式参数；短名解析落在后续批次）")
+    space.add_argument("--name", default=None, help="Space 短名（小写 slug）")
+    space.add_argument("--path", default=None, help="Space 落点（缺省 <arca>/<短名>，须在 arca 根内）")
+    space.add_argument("--force", action="store_true", help="目标目录已有内容时仍初始化 Space")
+    space.set_defaults(func=cmd_space)
+
+    project = sub.add_parser("project", help="项目：new 建最小根页 + record.json，list 列出")
+    project.add_argument("action", choices=["new", "list"])
+    project.add_argument("space_ref", nargs="?", default=None, help="Space 目录或短名；省略则自祖先发现")
+    project.add_argument("--title", default=None)
+    project.add_argument("--slug", default=None, help="project_id 的 slug（缺省由标题派生）")
+    project.set_defaults(func=cmd_project)
 
     work = sub.add_parser("work", help="工作区本地工单")
     work.add_argument("action", choices=["new", "list", "status"])

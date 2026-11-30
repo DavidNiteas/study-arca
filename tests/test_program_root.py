@@ -76,26 +76,8 @@ class ProgramRootTests(unittest.TestCase):
         self.assertEqual(selected.source, "legacy-product-program")
         self.assertIn("建议迁移", selected.warning)
 
-    def test_new_cli_creates_and_attaches_workspace_to_program(self):
-        program = init_program(self.root / "program", "prog-demo", "Demo")
-        exit_code = main([
-            "new",
-            "child",
-            "--title",
-            "Child",
-            "--type",
-            "research",
-            "--workflow",
-            "cycle",
-            "--program",
-            str(program),
-        ])
-        self.assertEqual(exit_code, 0)
-        project_name = "p-" + __import__("datetime").date.today().strftime("%Y%m%d") + "-child"
-        project = program / "nodes" / project_name
-        self.assertTrue((project / "project.json").is_file())
-        submodules = (program / ".gitmodules").read_text(encoding="utf-8")
-        self.assertIn("nodes/", submodules)
+    # `sa new` 的 CLI 语义已迁移（P2.1：转发到 `sa project new`），
+    # 转发/弃用行为测试在 tests/test_arca_cli.py::LegacyEntryTests。
 
 
 if __name__ == "__main__":

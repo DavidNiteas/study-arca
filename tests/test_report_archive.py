@@ -3,7 +3,7 @@ import json
 import tempfile
 import unittest
 import zipfile
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr
 from io import StringIO
 
 from study_arca.cli import main
@@ -152,9 +152,12 @@ class ReportArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ProjectError, "SHA-256"):
             verify_report_archive(self.project, self.report_id, "v1.0")
 
-    def test_cli_plan_mode_does_not_remove_sources(self):
-        stdout = StringIO()
-        with redirect_stdout(stdout):
+    def test_cli_archive_entry_is_deprecated(self):
+        """P2.1：`report archive` 无等价新命令 → 调用即报错（01 §2.8），不静默转发。"""
+
+        stderr = StringIO()
+        source = self.root / "artifacts" / "rpt-0001-technical-v0.1.pptx"
+        with redirect_stderr(stderr):
             code = main([
                 "report",
                 "archive",
@@ -164,9 +167,14 @@ class ReportArchiveTests(unittest.TestCase):
                 "--before",
                 "v1.0",
             ])
-        self.assertEqual(code, 0)
-        self.assertIn("计划模式", stdout.getvalue())
-        self.assertTrue((self.root / "artifacts" / "rpt-0001-technical-v0.1.pptx").is_file())
+        self.assertEqual(code, 1)
+        message = stderr.getvalue()
+        self.assertIn("已废弃", message)
+        self.assertIn("report archive", message)
+        self.assertTrue(source.is_file(), "弃用入口不得产生副作用（不清理源）")
+        self.assertEqual(
+            list((self.project / "archive").rglob("*-development.manifest.json")), []
+        )
 
 
 if __name__ == "__main__":
