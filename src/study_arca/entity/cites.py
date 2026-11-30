@@ -1,11 +1,16 @@
-"""跨级引用（`cites[]`）的存在性检查与构造辅助（P2.5 任务③）。
+"""跨级引用（`cites[]`）的方向/存在性检查与构造辅助（P2.5 任务③）。
 
 设计权威：01 §2.9.3 四级同构 + 02 P2.5 ③（book→chapter→section→session **单向**）。
 
-**单向性是 schema 级事实**：引用只写在本级卡上（叙事级卡的 `cites[]`），下级卡的白名单
-里根本没有反向字段（写 `cited_by` 之类会被卡校验拒绝），不需要下级配合，也不存在
-「反向引用」这种状态。本模块只负责**存在性**（结构合法性在
-:func:`study_arca.entity.card.validate_cites`）——卡校验是纯函数，不能读文件系统。
+**两层不变量**：
+
+1. **方向（严格向下链）**：section→{session}、chapter→{section,session}、
+   book→{chapter,section,session}——允许目标取自宿主常量 `allowed_cite_kinds`，
+   同级/向上/被引（book）一律拒绝。结构校验在
+   :func:`study_arca.entity.card.validate_cites`（纯函数）。
+2. **单向性**：引用只写在本级卡上（叙事级卡的 `cites[]`），下级卡白名单里根本没有
+   反向字段（写 `cited_by` 之类会被卡校验拒绝），不需要下级配合。
+3. **存在性**：本模块负责（卡校验不能读文件系统）。
 
 跨项目引用：条目可带 `project_id`（A18 允许叙事实体引用跨项目 session）。缺省 = 本项目；
 带别的 `project_id` 时在**同一 Space** 下按 `project_id/entity_id` 定位。
@@ -13,14 +18,21 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .. import refs
 from ..refs import ProjectRef
-from .card import validate_cites
+from .card import kind_spec_for_schema, validate_cites
 from .errors import NarrativeError
-from .kinds import CITE_TARGET_KINDS
+from .kinds import KINDS, SESSION, EntityKind
+
+
+def _host_kind(card: Mapping[str, Any], host_kind: EntityKind | str | None) -> EntityKind:
+    if isinstance(host_kind, EntityKind):
+        return host_kind
+    if isinstance(host_kind, str):
+        return KINDS[host_kind]
+    return kind_spec_for_schema(card.get("schema"))
 
 
 def _exists(
@@ -39,51 +51,62 @@ def _exists(
     return (other / entity_id / "files" / refs.ENTITY_CARD_FILES[kind]).is_file()
 
 
-def check(card: Mapping[str, Any], project_ref: ProjectRef | None) -> list[str]:
-    """返回 `cites` 的存在性问题清单（空 = 全部可解析）。只诊断，不抛异常。"""
+def check(
+    card: Mapping[str, Any],
+    project_ref: ProjectRef | None,
+    host_kind: EntityKind | str | None = None,
+) -> list[str]:
+    """返回 `cites` 的方向/存在性问题清单（空 = 全部成立）。只诊断，不抛异常。"""
 
     entries = card.get("cites")
     if not entries:
         return []
     if project_ref is None:
         return ["[refs_unchecked] 实体无所属项目，跳过 cites 存在性检查（无法定位 Space/项目）"]
+    kind = _host_kind(card, host_kind)
     issues: list[str] = []
     for index, entry in enumerate(entries):
-        kind = entry.get("kind")
+        target_kind = entry.get("kind")
         entity_id = entry.get("id")
         project_id = entry.get("project_id")
-        if kind not in CITE_TARGET_KINDS:
-            issues.append(f"cites[{index}] 种类非法：{kind!r}")
+        if target_kind not in kind.allowed_cite_kinds:
+            issues.append(
+                f"cites[{index}] 不能指向 {target_kind!r}："
+                f"{kind.name} 只允许 {'/'.join(kind.allowed_cite_kinds)}（严格向下链）"
+            )
             continue
-        if not _exists(kind, entity_id, project_ref, project_id):
+        if not _exists(target_kind, entity_id, project_ref, project_id):
             where = project_id or project_ref.project_id
             issues.append(
-                f"cites[{index}] 指向的 {kind} 不存在：{entity_id}（项目 {where}）"
+                f"cites[{index}] 指向的 {target_kind} 不存在：{entity_id}（项目 {where}）"
                 "——跨级引用只能指向真实存在的下级实体，且不持有反向引用"
             )
     return issues
 
 
 def normalize(
-    project: ProjectRef, cites: Sequence[Mapping[str, Any]] | None
+    project: ProjectRef,
+    cites: Sequence[Mapping[str, Any]] | None,
+    host_kind: EntityKind | str = SESSION,
 ) -> list[dict[str, Any]]:
-    """校验并归一 `--cite` 条目（结构 + 存在性；指向不存在实体即拒）。"""
+    """校验并归一 `--cite` 条目（方向 + 结构 + 存在性；不成立即拒）。"""
 
     if not cites:
         return []
+    kind = _host_kind({}, host_kind)
     entries = [dict(entry) for entry in cites]
-    validate_cites(entries)
-    issues = check({"cites": entries}, project)
+    validate_cites(entries, kind)
+    issues = check({"cites": entries, "schema": kind.card_schema}, project, kind)
     blocking = [item for item in issues if not item.startswith("[refs_unchecked]")]
     if blocking:
         raise NarrativeError(
-            "跨级引用不成立（cites 指向的下级实体必须存在）：\n- " + "\n- ".join(blocking)
+            "跨级引用不成立（方向/存在性校验失败）：\n- " + "\n- ".join(blocking)
         )
     return entries
 
 
 def parse_specs(specs: Sequence[str] | None) -> list[dict[str, Any]]:
-    """把 CLI 的 `kind:id[:project_id]` 文本解析成 cites 条目（未做存在性检查）。"""
+    """把 CLI 的 `kind:id[:project_id]` 文本解析成 cites 条目（未做方向/存在性检查）。"""
 
     entries: list[dict[str, Any]] = []
     for raw in specs or ():

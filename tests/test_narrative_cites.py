@@ -20,7 +20,7 @@ from narrative_support import NarrativeWorkspaceTest
 from study_arca import refs
 from study_arca.entity import card as entity_card
 from study_arca.entity import kinds
-from study_arca.entity.errors import CardError, NarrativeError
+from study_arca.entity.errors import CardError, NarrativeError, SessionError
 
 
 def _parts() -> dict:
@@ -127,6 +127,75 @@ class CrossLevelCitationTests(NarrativeWorkspaceTest):
         self.assertEqual(lower["cites"], [])
         self.assertNotIn("cited_by", lower)
         self.assertEqual(len(book["card"]["cites"]), 1)
+
+
+class CiteRankTests(NarrativeWorkspaceTest):
+    """P2-1 终修：严格向下链（section→{session}、chapter→{section,session}、
+    book→{chapter,section,session}）；同级/向上/被引一律拒。"""
+
+    def test_section_cites_chapter_is_rejected(self):
+        chapter = self.new_entity("chapter", title="章", slug="chap")
+        with self.assertRaises(SessionError) as caught:
+            self.new_entity(
+                "section",
+                title="向上引",
+                slug="up",
+                cites=[{"kind": "chapter", "id": chapter["entity_id"]}],
+            )
+        self.assertIn("chapter", str(caught.exception))
+        self.assertEqual(list(self.project_root.glob("sec-20261130-up")), [], "拒绝前不得落盘")
+
+    def test_section_cites_section_is_rejected(self):
+        other = self.new_entity("section", title="他节", slug="other")
+        with self.assertRaises(SessionError) as caught:
+            self.new_entity(
+                "section",
+                title="同级引",
+                slug="peer",
+                cites=[{"kind": "section", "id": other["entity_id"]}],
+            )
+        self.assertIn("严格单向", str(caught.exception))
+
+    def test_chapter_cites_chapter_is_rejected(self):
+        other = self.new_entity("chapter", title="他章", slug="och")
+        with self.assertRaises(SessionError):
+            self.new_entity(
+                "chapter",
+                title="同级章",
+                slug="pch",
+                cites=[{"kind": "chapter", "id": other["entity_id"]}],
+            )
+
+    def test_chapter_cites_section_is_accepted(self):
+        section = self.new_entity("section", title="下级节", slug="low")
+        chapter = self.new_entity(
+            "chapter",
+            title="正常章",
+            slug="ok",
+            cites=[{"kind": "section", "id": section["entity_id"]}],
+        )
+        self.assertEqual(chapter["card"]["cites"][0]["kind"], "section")
+        self.assertEqual(self.show(self.entity_ref(chapter))["cites_issues"], [])
+
+    def test_book_cites_full_downward_chain(self):
+        session = self.new_session(title="底会话", slug="chain")
+        section = self.new_entity("section", title="中节", slug="chain")
+        chapter = self.new_entity("chapter", title="上章", slug="chain")
+        book = self.new_entity(
+            "book",
+            title="全书",
+            slug="chain",
+            cites=[
+                {"kind": "chapter", "id": chapter["entity_id"]},
+                {"kind": "section", "id": section["entity_id"]},
+                {"kind": "session", "id": session["session_id"]},
+            ],
+        )
+        self.assertEqual(
+            [entry["kind"] for entry in book["card"]["cites"]],
+            ["chapter", "section", "session"],
+        )
+        self.assertEqual(self.show(self.entity_ref(book))["cites_issues"], [])
 
 
 if __name__ == "__main__":

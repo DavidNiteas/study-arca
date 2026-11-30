@@ -142,10 +142,16 @@ import `session.template`（模板机器未搬，见 D-4）——这是本批的
 
 锚点：全量 476 项测试（P2.2–P2.4 既有 435 项全绿）。
 
-### D-6 顺手修 `arca.py` `create_space` 丢 `created_at`（P3-4 偶发失败）
+### D-6 顺手修 `arca.py` `create_space` 丢 `created_at`（P2.1 初审 P3-4 时序缺陷，偶发失败）
 
 `create_space` 重建 `ArcaRef` 时未传 `created_at`，导致同一秒边界外 `created_at` 被刷新，
 `test_arca_meta_tracks_created_and_updated` 偶发失败。补一行 `created_at=arca.created_at`。
+
+出处与编号核对（终修 P3-6）：该缺陷属 **P2.1 初审 P3-4 时序缺陷**（`created_at` 首建后
+不变 / `updated_at` 随写入刷新）。核对 `_dev/03` P2.1 行：backlog 段只登记了
+「P3-7..10→P5.1/P3.2，P2-3 文档残留→P6.1」，**未登记本项**——03 的补登记由经理侧完成
+（本仓无权改 `_dev/`）。`arca.py` `_write_arca_meta` docstring 的标签已同步为
+「P2.1 初审 P3-4 时序缺陷」。
 
 理由：与本批无关但会阻塞批尾 `build.py all`；修复严格保持原语义（首建后不变），
 不属行为变更。

@@ -323,7 +323,7 @@ def cmd_narrative(args) -> int:
                 raise ProjectError(f"{kind} new 需要 --title")
             project = refs_mod.resolve_project(args.target)
             cite_entries = narrative_cites.normalize(
-                project, narrative_cites.parse_specs(args.cite)
+                project, narrative_cites.parse_specs(args.cite), host_kind=kind
             )
             payload = narrative_instantiate(
                 project,

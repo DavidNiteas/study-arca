@@ -211,7 +211,7 @@ def instantiate(
         # 存在性检查（结构校验在卡层；这里需要项目上下文）——指向不存在实体即拒
         from . import cites as cites_mod
 
-        cites = cites_mod.normalize(project, cites)
+        cites = cites_mod.normalize(project, cites, host_kind=kind)
 
     from ..session.registry import TemplateRegistry
 

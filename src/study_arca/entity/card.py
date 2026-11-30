@@ -33,7 +33,6 @@ from .errors import CardError
 from .kinds import (
     ABSTRACT_PART,
     ARCHIVE_PART,
-    CITE_TARGET_KINDS,
     SESSION,
     EntityKind,
 )
@@ -216,13 +215,16 @@ def _validate_lifecycle_inputs(inputs: Any) -> None:
             _require_timestamp(value, f"lifecycle_inputs.{key}")
 
 
-def validate_cites(cites: Any) -> None:
-    """校验 `cites[]` 的**结构**（存在性/单向性属业务校验，见 :mod:`study_arca.entity.cites`）。
+def validate_cites(cites: Any, host_kind: EntityKind = SESSION) -> None:
+    """校验 `cites[]` 的**结构 + 方向**（存在性属业务校验，见 :mod:`study_arca.entity.cites`）。
 
-    条目形如 `{kind: session|section|chapter, id, project_id?, note?}`——只能指向**下级**
-    （book→chapter→section→session 单向），`book` 本身不能作为条目目标。
+    条目形如 `{kind: <下级种类>, id, project_id?, note?}`——**严格向下链**
+    （book→chapter→section→session）：section 只能引 session，chapter 只能引
+    section/session，book 可引 chapter/section/session；`book` 本身不可被引。
+    允许目标取自宿主常量的 `allowed_cite_kinds`（单一事实源）。
     """
 
+    allowed = host_kind.allowed_cite_kinds
     if not isinstance(cites, (list, tuple)):
         raise CardError(f"cites 必须是数组：{cites!r}")
     for index, entry in enumerate(cites):
@@ -235,10 +237,11 @@ def validate_cites(cites: Any) -> None:
                 f"（白名单：{sorted(_CITE_KEYS)}；单向引用只写本级卡，不存在反向字段）"
             )
         kind = entry.get("kind")
-        if kind not in CITE_TARGET_KINDS:
+        if kind not in allowed:
             raise CardError(
-                f"cites[{index}].kind 必须是 {'/'.join(CITE_TARGET_KINDS)} 之一：{kind!r}"
-                "（跨级引用单向：只能指向下级实体，book 不可被引）"
+                f"cites[{index}].kind 必须是 {host_kind.name} 的下级之一 "
+                f"{'/'.join(allowed) or '（无）'}：{kind!r}"
+                "（跨级引用严格单向：book→chapter→section→session，同级/向上/被引均拒绝）"
             )
         value = entry.get("id")
         if not isinstance(value, str) or not refs.entity_id_re(kind).match(value):
@@ -299,7 +302,7 @@ def validate_card(data: Any, kind: EntityKind = SESSION) -> None:
     if kind.supports_parent:
         _validate_parent(data.get("parent"))
     if kind.supports_cites:
-        validate_cites(data.get("cites"))
+        validate_cites(data.get("cites"), kind)
 
     parts = data.get("parts")
     if not isinstance(parts, Mapping):

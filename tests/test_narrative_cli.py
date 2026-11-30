@@ -225,6 +225,44 @@ class NarrativeEntityCliTests(NarrativeCliCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.single_json(out)["status"], "ok")
 
+    def test_section_cite_chapter_exits_2(self):
+        """P2-1 终修：初审原探针——section --cite chapter:… 必须退码 2 且不落盘。"""
+
+        self.register_narrative("section")
+        self.register_narrative("chapter")
+        chapter = self.run_ok(
+            [
+                "chapter",
+                "new",
+                str(self.project_root),
+                "--template",
+                "ntl-chapter",
+                "--title",
+                "章",
+                "--slug",
+                "upper",
+            ]
+        )
+        code, out, err = self.run_cli(
+            [
+                "section",
+                "new",
+                str(self.project_root),
+                "--template",
+                "ntl-section",
+                "--title",
+                "向上引",
+                "--slug",
+                "up",
+                "--cite",
+                f"chapter:{chapter['entity_id']}",
+            ]
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("chapter", err)
+        self.assertEqual(list(self.project_root.glob("sec-*-up")), [])
+
     def test_kind_mismatch_is_rejected(self):
         self.register_template(template_data())
         self.register_narrative("section")

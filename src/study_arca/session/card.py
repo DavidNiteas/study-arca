@@ -9,21 +9,22 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from ..entity import card as _card
-from ..entity.kinds import SESSION
-from ..refs import SESSION_CARD_SCHEMA
+from ..entity.kinds import (
+    ABSTRACT_PART,
+    ARCHIVE_PART,
+    SESSION,
+    SESSION_BODY_PARTS as BODY_PARTS,
+    SESSION_SKELETON_PARTS as SKELETON_PARTS,
+)
 from .errors import CardError
 
-#: 卡的 schema 标量（与 `refs.SESSION_CARD_SCHEMA` 同一事实源）
-SCHEMA = SESSION_CARD_SCHEMA
+#: 卡的 schema 标量（与实体常量同源：`arca.session/1`）
+SCHEMA = SESSION.card_schema
 #: 卡的文件名（落在 session 根页的 `files/` 下，File 权威）
 CARD_FILENAME = SESSION.card_filename
 
-#: 骨架四部分（模板必须覆盖；01 §2.9.1 摘要 + 正文三部分）
-ABSTRACT_PART = "abstract"
-BODY_PARTS = ("body.goal", "body.progress", "body.conclusions")
-SKELETON_PARTS = (ABSTRACT_PART,) + BODY_PARTS
-#: 归档部分（骨架的第三段；索引结构本批就有，切片本体 P2.4 落）
-ARCHIVE_PART = "archive"
+#: 骨架四部分（模板必须覆盖；01 §2.9.1 摘要 + 正文三部分）——单一事实源在 entity.kinds
+#: （`ABSTRACT_PART`/`BODY_PARTS`/`SKELETON_PARTS`/`ARCHIVE_PART` 均为再导出）
 
 CARD_REQUIRED_KEYS = _card.required_keys(SESSION)
 CARD_OPTIONAL_KEYS = _card.optional_keys(SESSION)

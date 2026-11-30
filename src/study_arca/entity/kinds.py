@@ -50,6 +50,9 @@ class EntityKind:
     supports_parent: bool = False
     #: 是否带跨级引用字段 `cites`（叙事级特有，01 §2.9.3 单向引用）
     supports_cites: bool = False
+    #: 本级 `cites` 允许指向的**下级**种类（严格向下链：book→chapter→section→session；
+    #: section→{session}、chapter→{section,session}、book→{chapter,section,session}）
+    allowed_cite_kinds: tuple[str, ...] = ()
 
     @property
     def is_narrative(self) -> bool:
@@ -79,6 +82,7 @@ SECTION = EntityKind(
     skeleton_parts=NARRATIVE_SKELETON_PARTS,
     label="Section",
     supports_cites=True,
+    allowed_cite_kinds=("session",),
 )
 CHAPTER = EntityKind(
     name="chapter",
@@ -89,6 +93,7 @@ CHAPTER = EntityKind(
     skeleton_parts=NARRATIVE_SKELETON_PARTS,
     label="Chapter",
     supports_cites=True,
+    allowed_cite_kinds=("section", "session"),
 )
 BOOK = EntityKind(
     name="book",
@@ -99,6 +104,7 @@ BOOK = EntityKind(
     skeleton_parts=NARRATIVE_SKELETON_PARTS,
     label="Book",
     supports_cites=True,
+    allowed_cite_kinds=("chapter", "section", "session"),
 )
 
 #: 四级（name → 常量）
@@ -110,8 +116,6 @@ KINDS: dict[str, EntityKind] = {
 }
 #: 叙事三级
 NARRATIVE_KINDS: tuple[EntityKind, ...] = (SECTION, CHAPTER, BOOK)
-#: 跨级引用的**允许目标**种类（book→chapter→section→session 单向；book 本身不可被引）
-CITE_TARGET_KINDS: tuple[str, ...] = ("session", "section", "chapter")
 
 
 def kind_for_name(name: str) -> EntityKind:

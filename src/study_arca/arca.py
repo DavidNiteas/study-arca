@@ -82,7 +82,10 @@ def _visible_entries(root: Path) -> list[str]:
 
 
 def _write_arca_meta(arca: ArcaRef) -> Path:
-    """整文件重写 `arca.json`：保留首次创建时间，刷新 `updated_at`（字段语义诚实，P3-4）。"""
+    """整文件重写 `arca.json`：保留首次创建时间，刷新 `updated_at`。
+
+    出处：P2.1 初审 P3-4 时序缺陷（`created_at` 首建后不变 / `updated_at` 随写入刷新）。
+    """
 
     path = arca.root / ARCA_META_NAME
     payload = arca.to_dict()
