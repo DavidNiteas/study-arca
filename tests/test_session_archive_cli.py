@@ -198,6 +198,41 @@ class SessionCiteCliTests(ArchiveCliTestCase):
         self.assertEqual(code, 2)
         self.assertIn("切片不存在", err)
 
+    def test_cite_self_reference_exit_code_2(self):
+        """P2-1（终修）：CLI 路径同样硬拒自引（退码 2 + 说明引用语义）。"""
+
+        self.network_with_conclusion(self.source)
+        self.run_ok(["session", "archive", str(self.session_dir)])
+        code, out, err = self.run_cli(
+            [
+                "session", "cite", str(self.session_dir),
+                "--from", str(self.session_dir),
+                "--version", "v1",
+            ]
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(out.strip(), "")
+        self.assertIn("同一个 session", err)
+        self.assertIn("他人", err)
+
+
+class SessionVersionsDegradeCliTests(ArchiveCliTestCase):
+    def test_versions_reports_invalid_slice_and_keeps_rc_zero(self):
+        """P3-1：坏切片降级为 `invalid` + stderr [WARN]，命令仍然成功（退码 0）。"""
+
+        self.network_with_conclusion(self.source)
+        self.run_ok(["session", "archive", str(self.session_dir), "--note", "v1"])
+        self.run_ok(["session", "archive", str(self.session_dir), "--note", "v2"])
+        self.source.archive_slice_path("v2").write_text("{坏掉", encoding="utf-8")
+
+        code, out, err = self.run_cli(["session", "versions", str(self.session_dir)])
+        self.assertEqual(code, 0, err)
+        report = self.single_json(out)
+        self.assertEqual([row["version"] for row in report["rows"]], ["v1", "v2"])
+        self.assertEqual([item["version"] for item in report["invalid"]], ["v2"])
+        self.assertFalse(report["consistent"])
+        self.assertIn("[WARN]", err)
+
 
 if __name__ == "__main__":
     unittest.main()

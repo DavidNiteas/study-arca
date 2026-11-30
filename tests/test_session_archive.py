@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 
 from network_support import FIXED_TS, NetworkWorkspaceTest
@@ -184,6 +186,27 @@ class VersionChainTests(ArchiveSeedTest):
         self.assertEqual(report["orphan_slices"], ["v5"])
         self.assertFalse(report["consistent"])
 
+    def test_versions_degrades_on_corrupt_slice(self):
+        """P3-1：单个坏切片不中断版本链报告——进 `invalid` + stderr [WARN]，其余照列。"""
+
+        self.publish(note="v1")
+        self.publish(note="v2")
+        self.session.archive_slice_path("v2").write_text("{不是 JSON", encoding="utf-8")
+
+        err = StringIO()
+        with redirect_stderr(err):
+            report = archive_mod.versions(self.session)
+
+        self.assertEqual([row["version"] for row in report["rows"]], ["v1", "v2"])
+        self.assertIn("nodes", report["rows"][0], "好版本照常给摘要")
+        self.assertIn("invalid", report["rows"][1])
+        self.assertNotIn("nodes", report["rows"][1], "坏版本只列索引，不编造摘要")
+        self.assertEqual([item["version"] for item in report["invalid"]], ["v2"])
+        self.assertIn("JSON", report["invalid"][0]["error"])
+        self.assertFalse(report["consistent"])
+        self.assertIn("[WARN]", err.getvalue())
+        self.assertIn("v2", err.getvalue())
+
 
 class PartialArchiveTests(ArchiveSeedTest):
     def test_partial_slice_only_contains_selected_part_plus_basis_closure(self):
@@ -219,6 +242,23 @@ class PartialArchiveTests(ArchiveSeedTest):
         with self.assertRaises(ArchiveError) as caught:
             self.publish(parts=["body.nope"])
         self.assertIn("没有 part", str(caught.exception))
+
+    def test_partial_archive_with_no_selected_nodes_warns(self):
+        """P3-3：网络在但选中 0 节点 → stderr [WARN]（区别于网络缺失的合法空切片）。"""
+
+        err = StringIO()
+        with redirect_stderr(err):
+            result = self.publish(parts=["abstract"])
+        self.assertEqual(result["nodes"], 0)
+        self.assertTrue(result["network_present"])
+        self.assertIn("[WARN]", err.getvalue())
+        self.assertIn("选中 0 个节点", err.getvalue())
+        # 仍然发布成功且生命周期不动（告警不是拒绝）
+        self.assertEqual(self.card()["archive"]["current"], "v1")
+        self.assertIsNone(self.card()["lifecycle_inputs"]["archived_at"])
+        data = self.slice_json("v1")
+        self.assertTrue(data["network"]["present"])
+        self.assertEqual(data["nodes"], [])
 
 
 class SnapshotTests(ArchiveSeedTest):
@@ -305,6 +345,30 @@ class CitationTests(ArchiveSeedTest):
         self.assertEqual(result["source_node_ids"], [self.conclusion])
         self.assertEqual(result["edges"], 0)
         self.assertEqual(result["skipped_edges"], 2)
+
+    def test_cite_self_reference_is_rejected(self):
+        """P2-1（终修）：target == source session 的引用硬拒（引用语义是「读他人切片」）。"""
+
+        self.publish(note="v1")
+        before = self.session.network_path.read_bytes()
+        with self.assertRaises(ArchiveError) as caught:
+            archive_mod.cite(self.session, refs.ArchiveRef(self.session, "v1"))
+        message = str(caught.exception)
+        self.assertIn("同一个 session", message)
+        self.assertIn("他人", message, "错误信息必须说明引用语义（读他人归档切片）")
+        self.assertEqual(
+            self.session.network_path.read_bytes(), before, "拒绝发生在任何写入之前"
+        )
+
+    def test_cite_self_reference_rejected_by_identity_too(self):
+        """同项目同 session_id 的两个 SessionRef 也算自引（不只看物理根相等）。"""
+
+        self.publish(note="v1")
+        shadow = refs.SessionRef(
+            self.session.session_id, self.project, self.session.root
+        )
+        with self.assertRaises(ArchiveError):
+            archive_mod.cite(shadow, refs.ArchiveRef(self.session, "v1"))
 
     def test_cite_duplicate_same_version_rejected(self):
         self.publish()

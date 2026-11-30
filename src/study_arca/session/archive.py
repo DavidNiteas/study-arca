@@ -33,7 +33,9 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
+import sys
 from typing import Any, Mapping, Sequence
 
 from .. import refs
@@ -432,6 +434,15 @@ def publish(
 
     network = _load_network_or_none(session)
     nodes, edges, closure = _select(network, card, selected_parts)
+    if selected_parts is not None and network is not None and not nodes:
+        # P3-3：与「网络缺失的合法空切片」区分——这是「网络在、但选中 part 没有节点」，
+        # 切片仍会发布（正文快照是交付面），但没有节点可被 cite，必须如实提示。
+        print(
+            f"[WARN] 部分归档 {list(selected_parts)} 选中 0 个节点"
+            f"（网络 {network['network_id']} 存在，但没有节点以 props.part 或 refs 归属这些 part）；"
+            "切片只含正文子树快照，引用方将无可 cite 的节点",
+            file=sys.stderr,
+        )
     stamp = created_at or card_mod.now_iso()
 
     _model, page_paths = _substrate.load_model(space)
@@ -524,7 +535,12 @@ def publish(
 
 
 def versions(session: SessionRef) -> dict[str, Any]:
-    """归档版本链（只读）：卡索引 + 每版覆盖范围 + 切片是否在盘上。"""
+    """归档版本链（只读）：卡索引 + 每版覆盖范围 + 切片是否在盘上。
+
+    **坏切片降级**（终修 P3-1）：单个版本切片损坏/被篡改**不中断**整份报告——该版本进
+    `invalid` 列表（带错误信息）并 stderr `[WARN]`，其余版本照常列出。完整性报告最该
+    降级：一个坏切片不该让整个版本链看不见（对齐 `session list` 的坏卡惯例）。
+    """
 
     session = _require_session(session)
     card = card_mod.load_card(session)
@@ -534,6 +550,7 @@ def versions(session: SessionRef) -> dict[str, Any]:
     on_disk = list_slice_versions(session)
 
     rows: list[dict[str, Any]] = []
+    invalid: list[dict[str, str]] = []
     for version in declared:
         path = session.archive_slice_path(version)
         row: dict[str, Any] = {
@@ -544,17 +561,26 @@ def versions(session: SessionRef) -> dict[str, Any]:
             "present": path.is_file(),
         }
         if path.is_file():
-            data = read_slice(session, version)
-            row.update(
-                {
-                    "created_at": data["created_at"],
-                    "note": data["note"],
-                    "nodes": len(data["nodes"]),
-                    "edges": len(data["edges"]),
-                    "snapshot_id": data["snapshot_id"],
-                    "template_sha256": data["template"]["sha256"],
-                }
-            )
+            try:
+                data = read_slice(session, version)
+            except ArchiveError as exc:
+                print(
+                    f"[WARN] 归档切片不可用，版本 {version} 只列索引不列摘要：{path}（{exc}）",
+                    file=sys.stderr,
+                )
+                invalid.append({"version": version, "path": str(path), "error": str(exc)})
+                row["invalid"] = str(exc)
+            else:
+                row.update(
+                    {
+                        "created_at": data["created_at"],
+                        "note": data["note"],
+                        "nodes": len(data["nodes"]),
+                        "edges": len(data["edges"]),
+                        "snapshot_id": data["snapshot_id"],
+                        "template_sha256": data["template"]["sha256"],
+                    }
+                )
         rows.append(row)
 
     missing = [version for version in declared if version not in on_disk]
@@ -567,7 +593,8 @@ def versions(session: SessionRef) -> dict[str, Any]:
         "rows": rows,
         "missing_slices": missing,
         "orphan_slices": orphan,
-        "consistent": not missing and not orphan,
+        "invalid": invalid,
+        "consistent": not missing and not orphan and not invalid,
     }
 
 
@@ -627,6 +654,31 @@ def _drift_report(
     return report
 
 
+def _resolved_root(session: SessionRef) -> str:
+    """session 的物理根（归一化比较用；解析失败退化为字符串路径）。
+
+    与 `network.ops` 的 fork 判重同法：**同根**才是同一个 session，session_id 字符串
+    不足以判定（不同项目可以有同名 session）。
+    """
+
+    try:
+        return os.path.normcase(os.path.realpath(str(session.root)))
+    except OSError:  # pragma: no cover - 极端路径错误
+        return os.path.normcase(str(session.root))
+
+
+def _is_self_citation(target: SessionRef, source: SessionRef) -> bool:
+    """target 与源是不是同一个 session：物理同根，或（项目 + session_id）同身份。"""
+
+    if _resolved_root(target) == _resolved_root(source):
+        return True
+    if target.session_id != source.session_id:
+        return False
+    if target.project_ref is None or source.project_ref is None:
+        return False
+    return target.project_ref.project_id == source.project_ref.project_id
+
+
 def cite(
     target: SessionRef,
     source: ArchiveRef,
@@ -643,12 +695,23 @@ def cite(
     - 内容 = 切片里的冻结副本；
     - 来源坐标 = `forked_from` 四字段（project_id/network_id/session_id/node_id）+ 可选
       `archive_version`（P2.4 为「引了哪个版本」增补的可选键，老网络缺它照常合法）；
-    - 源节点后来被修改/撤回/删除 → 只进 `drift` 报告，不阻断、不回退已 fork 的内容。
+    - 源节点后来被修改/撤回/删除 → 只进 `drift` 报告，不阻断、不回退已 fork 的内容；
+    - **源与目标必须是两个不同 session**（引用 = 读他人的切片；自引硬拒，见 P2-1）。
     """
 
     target = _require_session(target, "target")
     if not isinstance(source, ArchiveRef):
         raise ArchiveError(f"source 必须是 ArchiveRef：{source!r}")
+    # P2-1（终修）：引用 = 读**他人**归档切片（01 §2.9.1 发布者/引用者解耦的直接推论）。
+    # 自引没有合法用例（比对自己前后变化应打新快照/发新版本），且 network 无删节点原语 →
+    # 复制进自己的网络不可逆，故硬拒而不是告警（对齐「重复引用/切片属他 session/撤回外传」）。
+    if _is_self_citation(target, source.session_ref):
+        raise ArchiveError(
+            f"cite 的源与目标是同一个 session（{source.session_ref.session_id}）："
+            "引用语义是「读他人的归档切片」——自己引自己只会把同一批节点复制进自己的网络"
+            "（forked_from 指向自身，network 无删节点原语，污染不可逆）；"
+            "比对自己版本前后变化请用 `sa session versions` 或再发一个新版本"
+        )
     data = read_slice(source.session_ref, source.version)
     source_session = source.session_ref
     source_session_id = data["session_id"]
