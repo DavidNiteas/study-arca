@@ -76,3 +76,84 @@ P2.3 的 `forked_from` 四字段（`project_id/network_id/session_id/node_id`）
 由经理转记或迁移到工单体系。
 
 理由：遵守「不碰 `_dev/`」红线；偏离事实属实现侧，随源码仓走比随工单走更不易丢失。
+
+## P2.5 叙事元类最小框架（2026-11-30）
+
+### D-1 叙事实体落点 = 项目根页下的一级实体（与 session 同层）
+
+任务书建议口径，实施确认：`<project>/<sec-…|ch-…|bk-…>/`，不是任何 session 的子树。
+叙事级卡**没有 `parent` 字段**（不支持嵌套持有）——四级同构的是「摘要 + 正文 + 归档 +
+迷你网络」，不含 session 特有的嵌套持有语义。
+
+理由：叙事实体引用跨项目 session（A18 允许），不属于任何单个 session 的子树；
+与既有目录扫描兼容（`iter_entity_dirs` 按本级卡文件名识别，session 扫描不误伤叙事目录，
+项目枚举只认 `record.json`）。
+
+锚点：`tests/test_narrative_entity.py::NarrativeInstantiateTests`、
+`tests/test_refs.py`（`iter_session_dirs` 行为不变）。
+
+### D-2 网络/切片宿主字段沿用 `session_id` 名，值域放宽到四级
+
+`network.json` 与 `arca.archive/1` 的宿主字段名仍叫 `session_id`（P2.3/P2.4 公开面不破），
+**语义 = 宿主实体 id**，值域放宽为 `ses-/sec-/ch-/bk-`；切片另加**可选** `entity_kind`
+（缺省 = session，老切片照常可读）。`network_id` 派生统一走
+`refs.network_id_for_entity`（`network_id_for_session` 保留为窄化别名）。
+
+理由：改名会破坏 P2.3/P2.4 已闭合的 schema 与所有既有网络/切片；0.x 阶段以「字段名不变 +
+值域加法」达成四级复用，代价是字段名与语义不完全对齐（如实登记）。
+
+锚点：`tests/test_narrative_archive.py`、`tests/test_narrative_network.py`、
+`tests/test_network_model.py`（既有断言全绿）。
+
+### D-3 叙事级网络节点复用 `structured` 类型 + `refs.kind=section/chapter/book`
+
+P2.3 的节点类型是**闭集**（`base` 三类 + `logic` 三类），本批**不扩类型集**（避免已闭合
+校验面变化）；叙事级节点用 `type=structured`（结构化对象）+ `refs` 指向下级实体。
+`refs.kind` 做加法：新增 `section` / `chapter` / `book`（老网络不受影响）。
+
+理由：节点语义由 `refs.kind` 精确表达（「节点=下级实体引用」），类型集保持 P2.3 定稿；
+若未来业务需要独立类型，属 P3.0 统一模板层/业务类型学的范围。
+
+锚点：`tests/test_narrative_network.py::MiniNetworkTests`、
+`tests/test_network_model.py::test_node_types_are_closed_set`（未改动）。
+
+### D-4 模板机器留在 `session` 包，用 `entity_kind` 声明级别
+
+P2.2 的模板机器（`session/template.py` + `session/registry.py`）仍是唯一实现；新增
+可选字段 `entity_kind`（`session`|`section`|`chapter`|`book`，缺省 session）。模板 id
+前缀：`stl-` = session 族，`ntl-` = 叙事族（三级共用，级别由 `entity_kind` 声明）。
+骨架最小集按级别取：session 四部分；叙事级 = `abstract` + `body`（**归档可选**）。
+
+理由：模板机器 P2.2 已闭合且与注册表耦合，搬迁会扩散改动面；P3.0「统一模板层」再迁移。
+前缀只区分元类族，避免三种前缀互串（book 误用 section 模板由 `entity_kind` 拦下）。
+
+锚点：`tests/test_narrative_entity.py::NarrativeTemplateSkeletonTests`、
+`tests/test_session_template.py`（session 骨架断言全绿）。
+
+### D-5 行为引擎上提到 `entity` 包，`session/*` 变门面（公开面不变）
+
+通用卡引擎/生命周期/实例化/归档/查询上提到 `study_arca/entity/`；`study_arca/session/*`
+保留 P2.2–P2.4 公开面（逐名再导出，含 `_part_dirname`/`_substrate`/`_drift_report` 等
+内部名），`study_arca/narrative/*` 是叙事级绑定门面。`entity.instantiate` 为取模板而
+import `session.template`（模板机器未搬，见 D-4）——这是本批的临时分层取向。
+
+理由：四级卡/生命周期/归档只允许一份实现（任务书「一个通用实体卡实现 + 四个类型常量」）；
+不移动 P2.2/P2.4 代码位置可把回归面压到测试可覆盖的最小范围。
+
+锚点：全量 476 项测试（P2.2–P2.4 既有 435 项全绿）。
+
+### D-6 顺手修 `arca.py` `create_space` 丢 `created_at`（P3-4 偶发失败）
+
+`create_space` 重建 `ArcaRef` 时未传 `created_at`，导致同一秒边界外 `created_at` 被刷新，
+`test_arca_meta_tracks_created_and_updated` 偶发失败。补一行 `created_at=arca.created_at`。
+
+理由：与本批无关但会阻塞批尾 `build.py all`；修复严格保持原语义（首建后不变），
+不属行为变更。
+
+锚点：`tests/test_arca_cli.py::ArcaRefinementTests::test_arca_meta_tracks_created_and_updated`。
+
+### D-7 提交分块按文件边界（同 P2.4 D-6 口径）
+
+任务书建议 ①②③ 三块；实际按「文件在哪个主题里首次必要」分块（entity/narrative 核心 →
+CLI → 测试 → 偏离登记），保证每个 commit 可独立构建/测试。
+
