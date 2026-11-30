@@ -80,11 +80,29 @@ class RefValueTests(unittest.TestCase):
                     SessionRef(session_id=bad)
                 with self.assertRaises(RefError):
                     NetworkRef(network_id=bad)
+        # P2.2 收窄：session_id 必须是 ses-YYYYMMDD-<小写 slug>
+        for bad in ("s-001", "ses-2026-demo", "ses-20261130-Demo"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(RefError):
+                    SessionRef(session_id=bad)
         space = SpaceRef(root=Path("/tmp/space"))
         project = ProjectRef(space_ref=space, project_id="p-20261130-demo")
-        session = SessionRef(session_id="s-001", project_ref=project)
+        session = SessionRef(session_id="ses-20261130-demo", project_ref=project)
         network = NetworkRef(network_id="network.main", session_ref=session)
         self.assertEqual(network.session_ref.project_ref.project_id, "p-20261130-demo")
+        self.assertEqual(session.root, Path("/tmp/space/p-20261130-demo/ses-20261130-demo"))
+        self.assertEqual(
+            session.card_path,
+            Path("/tmp/space/p-20261130-demo/ses-20261130-demo/files/session.json"),
+        )
+
+    def test_session_ref_can_carry_explicit_root(self):
+        with self.assertRaises(RefError):
+            SessionRef(session_id="ses-20261130-demo").root
+        explicit = SessionRef(
+            session_id="ses-20261130-demo", root_dir=Path("/tmp/nested/ses-20261130-demo")
+        )
+        self.assertEqual(explicit.root, Path("/tmp/nested/ses-20261130-demo"))
 
 
 class SpacesCacheTests(unittest.TestCase):

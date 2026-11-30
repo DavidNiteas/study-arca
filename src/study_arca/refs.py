@@ -15,9 +15,10 @@
 身份双轨（§2.2）：`space_id` / PageId 归 wiki 底层管，本层只读不造；`project_id`
 （`p-YYYYMMDD-slug`）与 `arca_id`（`arca_<name>`）归 arca 业务层管。
 
-**本批范围（P2.1）**：三种引用对象全部定义并能校验；Session/Network 的**解析**留到
-P2.2/P2.3 落地（`SessionRef`/`NetworkRef` 目前只做值类型 + id 形态校验，不解析落盘物）。
-Session/Network 的 id 形态是**临时口径**（P2.2/P2.3 定稿后收窄），见模块常量注释。
+**Session 定稿（P2.2）**：`session_id` 收窄为 `ses-YYYYMMDD-<slug>`（与 `project_id`
+`p-YYYYMMDD-slug` 同一可读前缀风格，见 01 §2.2 身份双轨），`SessionRef` 具备落点
+（显式目录或 `project_ref` + id）并能经发现链解析。Network 的 id 形态仍是临时口径
+（P2.3 定稿后收窄），见模块常量注释。
 """
 
 from __future__ import annotations
@@ -32,12 +33,17 @@ __all__ = [
     "ARCA_ID_RE",
     "ARCA_META_NAME",
     "ARCA_SCHEMA",
+    "NETWORK_ID_RE",
     "PROJECT_ID_RE",
     "PROJECT_RECORD_NAME",
     "PROJECT_SCHEMA",
+    "SESSION_CARD_REL",
+    "SESSION_CARD_SCHEMA",
+    "SESSION_ID_RE",
     "SPACES_CACHE_SCHEMA",
     "SHORT_NAME_RE",
     "SPACE_META_REL",
+    "TEMPLATE_ID_RE",
     "ArcaRef",
     "NetworkRef",
     "ProjectRef",
@@ -48,16 +54,20 @@ __all__ = [
     "default_spaces_cache_path",
     "find_ancestor_arca",
     "find_ancestor_project",
+    "find_ancestor_session",
     "find_ancestor_space",
+    "iter_session_dirs",
     "load_spaces_cache",
     "normalize_short_name",
     "parse_arca_id",
     "parse_project_id",
     "read_arca_meta",
     "read_project_record",
+    "read_session_card",
     "register_space_in_cache",
     "resolve_arca",
     "resolve_project",
+    "resolve_session",
     "resolve_space",
     "save_spaces_cache",
     "space_id_at",
@@ -73,6 +83,9 @@ SPACE_META_REL = Path(".wiki") / "space.json"
 #: 项目记录文件名与 schema（§2.2：Project = Page 子树 + record.json）
 PROJECT_RECORD_NAME = "record.json"
 PROJECT_SCHEMA = "sa.project/1"
+#: Session 卡文件名与 schema（P2.2 定稿：卡落 `files/session.json`，File 权威，01 §2.9.3）
+SESSION_CARD_REL = Path("files") / "session.json"
+SESSION_CARD_SCHEMA = "arca.session/1"
 #: 本机短名缓存（可重建，非权威，§2.2 arca 规则 3）
 SPACES_CACHE_SCHEMA = "sa.spaces-cache/1"
 
@@ -84,8 +97,13 @@ PROJECT_ID_RE = re.compile(r"^p-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")
 SHORT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 #: `space_id` 形态（wiki 契约：`space_` + 安全后缀；本层只校验不自造）
 _SPACE_ID_RE = re.compile(r"^space_[A-Za-z0-9_-]+$")
-#: Session/Network id 的**临时**形态（P2.2/P2.3 定稿后收窄；见模块 docstring）
-SESSION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+#: `session_id` 形态（P2.2 定稿）：`ses-YYYYMMDD-<slug>`，与 project_id 同一可读前缀风格；
+#: 同时是 session 根页的物理目录名，故限定为文件系统友好的小写 slug。
+SESSION_ID_RE = re.compile(r"^ses-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")
+#: session-like 模板 id 形态（P2.2）：`stl-<slug>`；与模板文件名 `<id>.<version>.json` 互推。
+TEMPLATE_ID_RE = re.compile(r"^stl-[a-z0-9][a-z0-9-]{0,63}$")
+#: Network id 的**临时**形态（P2.3 定稿后收窄；见模块 docstring）
+NETWORK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 #: 非 ASCII 名字转 slug 失败时的稳定短哈希兜底长度（与 wiki `_space_id_for` 同法）
 _FALLBACK_HASH_CHARS = 8
@@ -228,26 +246,51 @@ class ProjectRef:
 
 @dataclass(frozen=True)
 class SessionRef:
-    """Session 引用（值类型 + id 校验；解析落 P2.2）。
+    """Session 引用：`session_id`（`ses-YYYYMMDD-slug`）+ 所属项目 + 可选显式落点。
 
-    P2.1 只保证「能构造、能拒绝非法 id」，不承诺 Session 已落盘。
+    落点规则（P2.2）：直接持有的 session 住在项目根页子树内，故「项目 + id」不足以
+    推出物理目录——嵌套子 session 的目录在父 session 目录之内。因此 `root_dir` 可显式
+    给出；未给出时按顶层口径取 `<project>/<session_id>/`。
     """
 
     session_id: str
     project_ref: ProjectRef | None = None
+    root_dir: Path | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.session_id, str) or not SESSION_ID_RE.match(self.session_id):
             raise RefError(
-                f"session_id 形态非法：{self.session_id!r}（临时口径：小写 slug，P2.2 定稿后收窄）"
+                f"session_id 形态非法：{self.session_id!r}（应为 ses-YYYYMMDD-<小写 slug>）"
             )
         if self.project_ref is not None and not isinstance(self.project_ref, ProjectRef):
             raise RefError(f"project_ref 必须是 ProjectRef：{self.project_ref!r}")
+        if self.root_dir is not None:
+            object.__setattr__(self, "root_dir", _as_path(self.root_dir, "session root"))
+
+    @property
+    def root(self) -> Path:
+        """session 根页目录（物理目录名 = `session_id`）。"""
+
+        if self.root_dir is not None:
+            return self.root_dir
+        if self.project_ref is not None:
+            return self.project_ref.root / self.session_id
+        raise RefError(
+            f"SessionRef 缺少落点：{self.session_id}（需 project_ref 或 root_dir）"
+        )
+
+    @property
+    def card_path(self) -> Path:
+        """Session 卡的物理位置：`<session>/files/session.json`（File 权威）。"""
+
+        return self.root / SESSION_CARD_REL
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"session_id": self.session_id}
         if self.project_ref is not None:
             payload["project"] = self.project_ref.to_dict()
+        if self.root_dir is not None:
+            payload["root"] = str(self.root_dir)
         return payload
 
 
@@ -262,7 +305,7 @@ class NetworkRef:
     session_ref: SessionRef | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.network_id, str) or not SESSION_ID_RE.match(self.network_id):
+        if not isinstance(self.network_id, str) or not NETWORK_ID_RE.match(self.network_id):
             raise RefError(
                 f"network_id 形态非法：{self.network_id!r}（临时口径：小写 slug，P2.3 定稿后收窄）"
             )
@@ -687,3 +730,126 @@ def resolve_project(
     if not (root / PROJECT_RECORD_NAME).is_file():
         raise RefError(f"项目不存在：{root}")
     return ProjectRef(space_ref=space_ref, project_id=project_id)
+
+
+# ---------------------------------------------------------------------------
+# Session 发现链（P2.2）
+# ---------------------------------------------------------------------------
+
+#: 扫描 session 根目录时跳过的子目录（附属文件区 / 底座标记 / 模板区）
+_SESSION_SCAN_SKIP = frozenset({"files", ".wiki", "templates", "__pycache__", ".git"})
+
+
+def read_session_card(root: Path) -> dict[str, Any]:
+    """读 `<session>/files/session.json`（只读；完整字段校验在 `study_arca.session.card`）。"""
+
+    card_path = root / SESSION_CARD_REL
+    if not card_path.is_file():
+        raise RefError(f"不是 session：缺少 {SESSION_CARD_REL.as_posix()}（{root}）")
+    data = _read_json(card_path)
+    if not isinstance(data, Mapping):
+        raise RefError(f"{card_path} 必须是 JSON 对象")
+    if data.get("schema") != SESSION_CARD_SCHEMA:
+        raise RefError(
+            f"{card_path} schema 必须是 {SESSION_CARD_SCHEMA}，实际 {data.get('schema')!r}"
+        )
+    session_id = data.get("session_id")
+    if not isinstance(session_id, str) or not SESSION_ID_RE.match(session_id):
+        raise RefError(f"{card_path} 的 session_id 形态非法：{session_id!r}")
+    return dict(data)
+
+
+def _session_ref_at(root: Path) -> SessionRef:
+    card = read_session_card(root)
+    return SessionRef(
+        session_id=card["session_id"],
+        project_ref=find_ancestor_project(root),
+        root_dir=root,
+    )
+
+
+def iter_session_dirs(project_root: Path) -> list[Path]:
+    """递归列出项目根页子树下的 session 根目录（含 `files/session.json` 的目录）。
+
+    直接持有的子 session 就住在父 session 目录内（01 §2.9.1 嵌套），故必须递归；
+    附属文件区 `files/`、底座标记 `.wiki/`、模板区 `templates/` 不进入。
+    """
+
+    import os
+
+    found: list[Path] = []
+    if not project_root.is_dir():
+        return found
+    for current, dirnames, _files in os.walk(project_root):
+        dirnames[:] = sorted(
+            name
+            for name in dirnames
+            if name not in _SESSION_SCAN_SKIP and not name.startswith(".")
+        )
+        here = Path(current)
+        if (here / SESSION_CARD_REL).is_file():
+            found.append(here)
+    return found
+
+
+def find_ancestor_session(start: Path | None = None) -> SessionRef | None:
+    """自 start 向上找最近带 `files/session.json` 的目录（session 根页）。"""
+
+    start = _as_path(start or Path.cwd(), "start")
+    for candidate in _ancestors(start):
+        if (candidate / SESSION_CARD_REL).is_file():
+            return _session_ref_at(candidate)
+    return None
+
+
+def resolve_session(
+    ref: str | Path | None = None,
+    *,
+    project: ProjectRef | str | Path | None = None,
+    start: Path | None = None,
+) -> SessionRef:
+    """Session 解析：显式 session 目录 / `session_id`（+ 所属项目）/ 祖先 `files/session.json`。
+
+    按 id 解析时在其项目子树内递归查找（直接持有的子 session 不在项目根下），
+    命中多个即报错（id 在项目内应唯一）。
+    """
+
+    project_ref: ProjectRef | None = None
+    if project is not None:
+        project_ref = (
+            project if isinstance(project, ProjectRef) else resolve_project(project, start=start)
+        )
+
+    if ref is None:
+        found = find_ancestor_session(start)
+        if found is not None:
+            return found
+        raise RefError("找不到 session：请显式给出 session 目录/ID，或在 session 目录内执行")
+
+    text = str(ref)
+    candidate = Path(text)
+    if candidate.is_dir() or _looks_like_path(text):
+        if not candidate.is_dir():
+            raise RefError(f"session 目录不存在：{candidate}")
+        return _session_ref_at(candidate)
+
+    if not SESSION_ID_RE.match(text):
+        raise RefError(f"session_id 形态非法：{text!r}（应为 ses-YYYYMMDD-<小写 slug>）")
+    if project_ref is None:
+        project_ref = find_ancestor_project(start)
+    if project_ref is None:
+        raise RefError(f"按 ID 解析 session 需要所属项目：{text}（显式给项目或在项目内执行）")
+    direct = project_ref.root / text
+    if (direct / SESSION_CARD_REL).is_file():
+        return _session_ref_at(direct)
+    matches = [
+        path
+        for path in iter_session_dirs(project_ref.root)
+        if path.name == text and (path / SESSION_CARD_REL).is_file()
+    ]
+    if not matches:
+        raise RefError(f"session 不存在：{text}（项目 {project_ref.project_id} 内未找到）")
+    if len(matches) > 1:
+        listing = ", ".join(str(path) for path in matches)
+        raise RefError(f"session_id 在项目内重复，无法唯一解析：{text}（{listing}）")
+    return _session_ref_at(matches[0])
