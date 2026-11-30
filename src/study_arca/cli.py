@@ -295,6 +295,89 @@ def cmd_session(args) -> int:
 
 
 
+def cmd_narrative(args) -> int:
+    """`sa section|chapter|book new|list|show|archive|versions|cite`（P2.5 叙事元类）。
+
+    与 session 命令族对称；实现是四级共用的一份（`study_arca.entity.*`），本函数只做
+    kind 绑定与回执组装。输出纪律同 P2.1：成功为**单行 JSON**；语义拒绝走 `ProjectError`
+    （退出码 2）。
+    """
+
+    from . import refs as refs_mod
+    from .entity.errors import SessionError
+    from .network.errors import NetworkError
+    from .narrative import archive as narrative_archive
+    from .narrative import cites as narrative_cites
+    from .narrative import query as narrative_query
+    from .narrative.instantiate import instantiate as narrative_instantiate
+
+    kind = args.entity_kind
+
+    try:
+        if args.action == "new":
+            if not args.template:
+                raise ProjectError(
+                    f"{kind} new 需要 --template <ntl-id>（先定义再使用；叙事级模板前缀 ntl-）"
+                )
+            if not args.title:
+                raise ProjectError(f"{kind} new 需要 --title")
+            project = refs_mod.resolve_project(args.target)
+            cite_entries = narrative_cites.normalize(
+                project, narrative_cites.parse_specs(args.cite)
+            )
+            payload = narrative_instantiate(
+                project,
+                kind=kind,
+                template_id=args.template,
+                title=args.title,
+                slug=args.slug,
+                template_version=args.template_version,
+                cites=cite_entries or None,
+            )
+            payload = {"status": "committed", "command": f"{kind} new", **payload}
+        elif args.action == "list":
+            project = refs_mod.resolve_project(args.target)
+            payload = {
+                "status": "ok",
+                "command": f"{kind} list",
+                **narrative_query.list_entities(project, kind),
+            }
+        elif args.action == "show":
+            entity = refs_mod.resolve_entity(args.target, kind=kind)
+            payload = {
+                "status": "ok",
+                "command": f"{kind} show",
+                **narrative_query.show_entity(entity),
+            }
+        elif args.action == "archive":
+            entity = refs_mod.resolve_entity(args.target, kind=kind)
+            payload = narrative_archive.publish(entity, parts=args.part, note=args.note)
+            payload = {"status": "committed", "command": f"{kind} archive", **payload}
+        elif args.action == "versions":
+            entity = refs_mod.resolve_entity(args.target, kind=kind)
+            payload = narrative_archive.versions(entity)
+            payload = {"status": "ok", "command": f"{kind} versions", **payload}
+        elif args.action == "cite":
+            if not args.source:
+                raise ProjectError(f"{kind} cite 需要 --from <源实体>")
+            if not args.archive_version:
+                raise ProjectError(
+                    f"{kind} cite 需要 --version <vN>（引用具体版本；"
+                    f"源有哪些版本看 `sa <entity> versions`）"
+                )
+            target = refs_mod.resolve_entity(args.target, kind=kind)
+            source_entity = refs_mod.resolve_entity(args.source)
+            source_ref = refs_mod.ArchiveRef(source_entity, args.archive_version)
+            payload = narrative_archive.cite(target, source_ref, args.node)
+            payload = {"status": "committed", "command": f"{kind} cite", **payload}
+        else:  # pragma: no cover - argparse 已限定取值
+            raise ProjectError(f"未知 {kind} 操作：{args.action}")
+    except (SessionError, RefError, NetworkError) as exc:
+        raise ProjectError(str(exc)) from exc
+    _emit(payload)
+    return 0
+
+
 def cmd_network(args) -> int:
     """`sa network init|show|lint|trace|fork`：推理网络（P2.3）。
 
@@ -311,31 +394,31 @@ def cmd_network(args) -> int:
 
     try:
         if args.action == "init":
-            session = refs_mod.resolve_session(args.target)
-            payload = network_ops.init_network(session)
+            entity = refs_mod.resolve_entity(args.target)
+            payload = network_ops.init_network(entity)
             payload = {"status": "committed", "command": "network init", **payload}
         elif args.action == "show":
-            session = refs_mod.resolve_session(args.target)
-            payload = network_view.show_network(session)
+            entity = refs_mod.resolve_entity(args.target)
+            payload = network_view.show_network(entity)
             payload = {"status": "ok", "command": "network show", **payload}
         elif args.action == "lint":
-            session = refs_mod.resolve_session(args.target)
-            report = network_lint.lint_network(session)
+            entity = refs_mod.resolve_entity(args.target)
+            report = network_lint.lint_network(entity)
             _emit({"command": "network lint", **report})
             return 1 if report["errors"] else 0
         elif args.action == "trace":
             if not args.node:
                 raise ProjectError("network trace 需要 --node <node_id>")
-            session = refs_mod.resolve_session(args.target)
-            payload = network_view.trace_network(session, args.node)
+            entity = refs_mod.resolve_entity(args.target)
+            payload = network_view.trace_network(entity, args.node)
             payload = {"status": "ok", "command": "network trace", **payload}
         elif args.action == "fork":
             if not args.source:
-                raise ProjectError("network fork 需要 --from <源 session>")
+                raise ProjectError("network fork 需要 --from <源实体>")
             if not args.node:
                 raise ProjectError("network fork 需要 --node <源网络里的节点 id>")
-            target = refs_mod.resolve_session(args.target)
-            source = refs_mod.resolve_session(args.source)
+            target = refs_mod.resolve_entity(args.target)
+            source = refs_mod.resolve_entity(args.source)
             payload = network_ops.fork(target, source, args.node)
             payload = {"status": "committed", "command": "network fork", **payload}
         else:  # pragma: no cover - argparse 已限定取值
@@ -1491,19 +1574,81 @@ def build_parser() -> argparse.ArgumentParser:
     )
     session.set_defaults(func=cmd_session)
 
+    # P2.5：叙事元类命令族（与 session 对称；三个子命令共用 cmd_narrative）
+    for name in ("section", "chapter", "book"):
+        narrative_cli = sub.add_parser(
+            name,
+            help=(
+                f"{name} 叙事元类实例：new 按模板实例化，list 列出，show 查看，"
+                "archive 发布归档切片，versions 归档版本链，cite 引用他人归档（fork）"
+            ),
+        )
+        narrative_cli.add_argument(
+            "action", choices=["new", "list", "show", "archive", "versions", "cite"]
+        )
+        narrative_cli.add_argument(
+            "target",
+            nargs="?",
+            default=None,
+            help=(
+                "项目目录/ID（new/list）或实体目录/ID（show/archive/versions；"
+                "cite 时为**目标**实体）"
+            ),
+        )
+        narrative_cli.add_argument(
+            "--template", default=None, help="叙事级模板 id（ntl-，必须先注册）"
+        )
+        narrative_cli.add_argument(
+            "--template-version", default=None, help="钉住模板版本（缺省取最高版本）"
+        )
+        narrative_cli.add_argument("--title", default=None)
+        narrative_cli.add_argument(
+            "--slug", default=None, help=f"{name} id 的 slug（缺省由标题派生）"
+        )
+        narrative_cli.add_argument(
+            "--cite",
+            action="append",
+            default=None,
+            help=(
+                "跨级引用下级实体：<kind>:<id>[:<project_id>]（可重复；"
+                "kind ∈ session/section/chapter；单向，指向上层卡）"
+            ),
+        )
+        narrative_cli.add_argument(
+            "--part",
+            action="append",
+            default=None,
+            help="部分归档：只归档该 part（可重复；省略 = 整归档）",
+        )
+        narrative_cli.add_argument("--note", default=None, help="发布者声明：这段内容为什么可以拿去用")
+        narrative_cli.add_argument("--from", dest="source", default=None, help="cite：源实体")
+        narrative_cli.add_argument(
+            "--version", dest="archive_version", default=None, help="cite：引用的归档版本（vN）"
+        )
+        narrative_cli.add_argument(
+            "--node",
+            action="append",
+            default=None,
+            help="cite：只引用切片里的这些节点（可重复；省略 = 全部非撤回节点）",
+        )
+        narrative_cli.set_defaults(func=cmd_narrative, entity_kind=name)
+
     network_cli = sub.add_parser(
         "network",
-        help="推理网络：init 显式创建，show 摘要，lint 校验，trace 依据链回溯，fork 跨 session 复制",
+        help=(
+            "推理网络：init 显式创建，show 摘要，lint 校验，trace 依据链回溯，"
+            "fork 跨实体复制（session 与 section/chapter/book 的迷你网络同一套原语）"
+        ),
     )
     network_cli.add_argument("action", choices=["init", "show", "lint", "trace", "fork"])
     network_cli.add_argument(
         "target",
         nargs="?",
         default=None,
-        help="session 目录/ID（省略则自祖先发现；fork 时为目标 session）",
+        help="实体目录/ID（省略则自祖先发现；fork 时为目标实体）",
     )
     network_cli.add_argument("--node", default=None, help="节点 id（trace / fork 必填）")
-    network_cli.add_argument("--from", dest="source", default=None, help="源 session（fork 必填）")
+    network_cli.add_argument("--from", dest="source", default=None, help="源实体（fork 必填）")
     network_cli.set_defaults(func=cmd_network)
 
     template_cli = sub.add_parser(
