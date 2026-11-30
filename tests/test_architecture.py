@@ -72,6 +72,15 @@ class PackageBoundaryTests(unittest.TestCase):
             if isinstance(node, ast.ImportFrom) and node.module == "subprocess":
                 self.fail("arca.py 不得 import subprocess（禁子进程调 aw CLI）")
 
+    def test_session_package_does_not_spawn_subprocesses(self):
+        # P2.2：session 包同样只经 arca_wiki 公开 API 触达底座
+        offenders = []
+        for path in _python_files(PACKAGE / "session"):
+            for module in _imported_modules(path):
+                if _touched_module(module) == "subprocess":
+                    offenders.append(path.name)
+        self.assertEqual(offenders, [], "session 包不得使用子进程")
+
 
 class RenameResidueTests(unittest.TestCase):
     def test_no_legacy_sa_import_residue(self):

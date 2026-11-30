@@ -218,6 +218,83 @@ def cmd_project(args) -> int:
 
 
 
+def cmd_session(args) -> int:
+    """`sa session new|list|show`：模板 → Page 子树 + 卡（P2.2）。
+
+    输出遵循 P2.1 惯例：成功为**单行 JSON**；语义拒绝走 `ProjectError`（退出码 2）。
+    """
+
+    from . import refs as refs_mod
+    from .session import instantiate as session_instantiate
+    from .session import query as session_query
+    from .session.errors import SessionError
+
+    try:
+        if args.action == "new":
+            if not args.template:
+                raise ProjectError("session new 需要 --template <stl-id>（先定义再使用）")
+            if not args.title:
+                raise ProjectError("session new 需要 --title")
+            project = refs_mod.resolve_project(args.target)
+            payload = session_instantiate.instantiate(
+                project,
+                template_id=args.template,
+                title=args.title,
+                slug=args.slug,
+                template_version=args.template_version,
+            )
+            payload = {"status": "committed", "command": "session new", **payload}
+        elif args.action == "list":
+            project = refs_mod.resolve_project(args.target)
+            payload = {"status": "ok", "command": "session list", **session_query.list_sessions(project)}
+        elif args.action == "show":
+            session = refs_mod.resolve_session(args.target)
+            payload = {"status": "ok", "command": "session show", **session_query.show_session(session)}
+        else:  # pragma: no cover - argparse 已限定取值
+            raise ProjectError(f"未知 session 操作：{args.action}")
+    except (SessionError, RefError) as exc:
+        raise ProjectError(str(exc)) from exc
+    _emit(payload)
+    return 0
+
+
+def cmd_template(args) -> int:
+    """`sa template register|list`：session-like 模板的两级注册表（项目级 / arca 级）。"""
+
+    from . import refs as refs_mod
+    from .session import registry as template_registry
+    from .session import template as template_mod
+    from .session.errors import SessionError
+
+    try:
+        target = Path(str(args.target))
+        if target.is_dir() and (target / refs_mod.ARCA_META_NAME).is_file():
+            registry = template_registry.TemplateRegistry(arca=refs_mod.resolve_arca(target))
+            default_level = "arca"
+        else:
+            registry = template_registry.TemplateRegistry(project=refs_mod.resolve_project(args.target))
+            default_level = "project"
+
+        if args.action == "register":
+            if not args.file:
+                raise ProjectError("template register 需要 --file <模板 JSON>")
+            try:
+                data = json.loads(Path(args.file).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ProjectError(f"模板文件不可读或不是合法 JSON：{args.file}（{exc}）") from exc
+            template = template_mod.parse_template(data)
+            payload = registry.register(
+                template, level=args.level or default_level, force=args.force
+            )
+            payload = {"status": "committed", "command": "template register", **payload}
+        else:
+            payload = {"status": "ok", "command": "template list", **registry.rows()}
+    except (SessionError, RefError) as exc:
+        raise ProjectError(str(exc)) from exc
+    _emit(payload)
+    return 0
+
+
 def cmd_pack(args) -> int:
     output = pack_release(Path(args.project), args.version, force=args.force)
     print(f"已打包：{output}")
@@ -1276,6 +1353,34 @@ def build_parser() -> argparse.ArgumentParser:
     project.add_argument("--title", default=None)
     project.add_argument("--slug", default=None, help="project_id 的 slug（缺省由标题派生）")
     project.set_defaults(func=cmd_project)
+
+    session = sub.add_parser(
+        "session", help="session 元类实例：new 按模板实例化，list 列出，show 查看"
+    )
+    session.add_argument("action", choices=["new", "list", "show"])
+    session.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help="项目目录/ID（new/list）或 session 目录/ID（show）；省略则自祖先发现",
+    )
+    session.add_argument("--template", default=None, help="session-like 模板 id（必须先注册）")
+    session.add_argument("--template-version", default=None, help="钉住模板版本（缺省取最高版本）")
+    session.add_argument("--title", default=None)
+    session.add_argument("--slug", default=None, help="session_id 的 slug（缺省由标题派生）")
+    session.set_defaults(func=cmd_session)
+
+    template_cli = sub.add_parser(
+        "template", help="session-like 模板：register 注册（校验骨架），list 两级合并视图"
+    )
+    template_cli.add_argument("action", choices=["register", "list"])
+    template_cli.add_argument("target", help="项目目录（项目级）或 arca 目录（arca 级）")
+    template_cli.add_argument("--file", default=None, help="模板 JSON 文件（register 必填）")
+    template_cli.add_argument(
+        "--level", choices=["project", "arca"], default=None, help="注册层级（缺省按 target 推断）"
+    )
+    template_cli.add_argument("--force", action="store_true", help="覆盖同 id 同版本的既有模板")
+    template_cli.set_defaults(func=cmd_template)
 
     work = sub.add_parser("work", help="工作区本地工单")
     work.add_argument("action", choices=["new", "list", "status"])
