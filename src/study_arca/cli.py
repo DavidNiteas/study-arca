@@ -17,6 +17,7 @@ from .dialect import dialect_status, import_dialect, init_user_dialect, promote_
 from .pack import pack_release
 from .program import (
     check_program,
+    init_program,
     program_index,
     program_status,
 )
