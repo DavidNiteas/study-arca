@@ -21,6 +21,9 @@
 `network_id` 收窄为 `net-YYYYMMDD-<slug>`，每个 session 至多一个网络（单文件
 `files/network.json`，01 §2.9.2），故 id 由所属 session_id 一一派生
 （:func:`network_id_for_session`），`NetworkRef` 的落点也由 `SessionRef` 推出。
+**Archive 定稿（P2.4）**：归档切片是 `files/archive/vN.json`（不可变版本链），引用坐标是
+:class:`ArchiveRef`（`{session_ref, version}`）——引用的是**具体版本**，不是「最新版本」
+（发布者/引用者解耦，01 §2.9.1）。
 """
 
 from __future__ import annotations
@@ -35,6 +38,9 @@ __all__ = [
     "ARCA_ID_RE",
     "ARCA_META_NAME",
     "ARCA_SCHEMA",
+    "ARCHIVE_DIR_REL",
+    "ARCHIVE_SCHEMA",
+    "ARCHIVE_VERSION_RE",
     "NETWORK_ID_RE",
     "NETWORK_REL",
     "NETWORK_SCHEMA",
@@ -44,10 +50,12 @@ __all__ = [
     "SESSION_CARD_REL",
     "SESSION_CARD_SCHEMA",
     "SESSION_ID_RE",
+    "SIDECAR_ENTRIES",
     "SPACES_CACHE_SCHEMA",
     "SHORT_NAME_RE",
     "SPACE_META_REL",
     "TEMPLATE_ID_RE",
+    "ArchiveRef",
     "ArcaRef",
     "NetworkRef",
     "ProjectRef",
@@ -55,6 +63,7 @@ __all__ = [
     "SessionRef",
     "SpaceMember",
     "SpaceRef",
+    "archive_version_number",
     "default_spaces_cache_path",
     "find_ancestor_arca",
     "find_ancestor_project",
@@ -94,6 +103,16 @@ SESSION_CARD_SCHEMA = "arca.session/1"
 #: 推理网络单文件与 schema（P2.3 定稿：`files/network.json` 在 session 根页内，File 权威）
 NETWORK_REL = Path("files") / "network.json"
 NETWORK_SCHEMA = "arca.network/1"
+#: 归档切片目录与 schema（P2.4 定稿）：`files/archive/vN.json`——切片是**冻结副本**且不可变
+#: （版本链 v1→v2），故落在 `files/` 下而不是在 Page 目录里再开一个 `archive/` 子目录：
+#: 承载层把每个可见子目录都当 Page 扫，`archive/` 会被判 `missing_page_meta` 而整棵
+#: Space 不可用；`files/` 下的子目录被扫描显式跳过（施工报告 §1 偏离登记）。
+ARCHIVE_DIR_REL = Path("files") / "archive"
+ARCHIVE_SCHEMA = "arca.archive/1"
+#: 项目 Page 目录里**允许**的非 Page 侧车条目（P2.4 承接 P2.1 初审 D4）。
+#: 白名单口径：承载层仍会为它们报 `page_dir_unexpected_entry`（观察级 notice，不阻断），
+#: 业务层知道这是预期噪音，并且在检测到**预期外**条目时如实告警。
+SIDECAR_ENTRIES = frozenset({PROJECT_RECORD_NAME, ".templates"})
 #: 本机短名缓存（可重建，非权威，§2.2 arca 规则 3）
 SPACES_CACHE_SCHEMA = "sa.spaces-cache/1"
 
@@ -113,6 +132,8 @@ TEMPLATE_ID_RE = re.compile(r"^stl-[a-z0-9][a-z0-9-]{0,63}$")
 #: `network_id` 形态（P2.3 定稿）：`net-YYYYMMDD-<slug>`，与所属 `session_id` 一一对应
 #: （`ses-` ↔ `net-` 只换前缀；单文件一网络，01 §2.9.2）。
 NETWORK_ID_RE = re.compile(r"^net-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")
+#: 归档切片版本标签形态（P2.4）：`v1`、`v2`…；不可变链，只增不改
+ARCHIVE_VERSION_RE = re.compile(r"^v[1-9][0-9]*$")
 
 #: 非 ASCII 名字转 slug 失败时的稳定短哈希兜底长度（与 wiki `_space_id_for` 同法）
 _FALLBACK_HASH_CHARS = 8
@@ -300,6 +321,19 @@ class SessionRef:
 
         return self.root / NETWORK_REL
 
+    @property
+    def archive_dir(self) -> Path:
+        """归档切片目录：`<session>/files/archive/`（不可变切片链，01 §2.9.1）。"""
+
+        return self.root / ARCHIVE_DIR_REL
+
+    def archive_slice_path(self, version: str) -> Path:
+        """某个归档版本的切片文件：`<session>/files/archive/vN.json`。"""
+
+        if not isinstance(version, str) or not ARCHIVE_VERSION_RE.match(version):
+            raise RefError(f"归档版本形态非法：{version!r}（应为 v1、v2…）")
+        return self.archive_dir / f"{version}.json"
+
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"session_id": self.session_id}
         if self.project_ref is not None:
@@ -345,6 +379,38 @@ class NetworkRef:
         if self.session_ref is not None:
             payload["session"] = self.session_ref.to_dict()
         return payload
+
+
+@dataclass(frozen=True)
+class ArchiveRef:
+    """归档切片引用（P2.4）：`{session_ref, version}`——**引用的是具体版本**。
+
+    设计权威 01 §2.9.1「发布者/引用者解耦」：引用者引用 `vN` 就拿到那一刻的冻结副本，
+    源后续发布 `vN+1` 不影响它（如同 git push/pull 的自觉同步）。故本值类型
+    不持有「最新版本」语义，只持**具体版本**；要最新版本由调用方自行读卡。
+    """
+
+    session_ref: SessionRef
+    version: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.session_ref, SessionRef):
+            raise RefError(f"ArchiveRef.session_ref 必须是 SessionRef：{self.session_ref!r}")
+        if not isinstance(self.version, str) or not ARCHIVE_VERSION_RE.match(self.version):
+            raise RefError(f"ArchiveRef.version 形态非法：{self.version!r}（应为 v1、v2…）")
+
+    @property
+    def slice_path(self) -> Path:
+        """切片文件落点：`<session>/files/archive/vN.json`。"""
+
+        return self.session_ref.archive_slice_path(self.version)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "session": self.session_ref.to_dict(),
+            "version": self.version,
+            "slice_path": str(self.slice_path),
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -420,6 +486,14 @@ def network_id_for_session(session_id: str) -> str:
     if not SESSION_ID_RE.match(sid):
         raise RefError(f"session_id 形态非法：{sid!r}（应为 ses-YYYYMMDD-<小写 slug>）")
     return "net-" + sid[len("ses-"):]
+
+
+def archive_version_number(version: str) -> int:
+    """`vN` → 整数 N（排序/取下一版用；形态非法即 :class:`RefError`）。"""
+
+    if not isinstance(version, str) or not ARCHIVE_VERSION_RE.match(version):
+        raise RefError(f"归档版本形态非法：{version!r}（应为 v1、v2…）")
+    return int(version[1:])
 
 
 def slugify(value: str) -> str:

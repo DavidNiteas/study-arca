@@ -284,3 +284,72 @@ def fork(
             "path": str(source.network_path),
         },
     )
+
+
+def import_nodes(
+    target: SessionRef,
+    *,
+    nodes: Sequence[Mapping[str, Any]],
+    edges: Sequence[Mapping[str, Any]] = (),
+    forked_at: str | None = None,
+) -> dict[str, Any]:
+    """把**外部冻结副本**（归档切片）一次性导入目标网络（P2.4 归档引用通道）。
+
+    与 :func:`fork` 的分工：
+
+    - `fork` 读的是**源 session 的当前网络**（活引用：源已撤回则拒绝）；
+    - `import_nodes` 读的是调用方给的**冻结节点数据**（切片）：内容与来源坐标都由调用方
+      给（`forked_from` 四字段 + 可选 `archive_version`），网络层只做结构合法性与一次
+      落盘——「引哪个版本、要不要跟源」属归档层语义，不属网络层。
+
+    `nodes[i]` 形如 `{type, label, props, refs, created_at, forked_from}`；
+    `edges[j]` 形如 `{rel, from_index, to_index, note?}`，索引指向本次 `nodes`。
+    整批**一次物化**（避免 N 次全量写，P2.3 初审 P3-6 写放大口径）。
+    """
+
+    target = _require_session(target, "target")
+    network = model.load_network(target)
+    existing = [node["node_id"] for node in network["nodes"]]
+    created: list[dict[str, Any]] = []
+    for payload in nodes:
+        node = model.new_node(
+            type=payload["type"],
+            label=payload["label"],
+            props=payload.get("props"),
+            refs=payload.get("refs"),
+            node_id=model.new_node_id(existing),
+            created_at=payload.get("created_at"),
+            forked_from=payload["forked_from"],
+            forked_at=forked_at or model.now_iso(),
+        )
+        existing.append(node["node_id"])
+        created.append(node)
+    new_edges: list[dict[str, Any]] = []
+    edge_ids = [edge["edge_id"] for edge in network["edges"]]
+    for payload in edges:
+        rel = payload["rel"]
+        if rel not in model.EDGE_RELS:
+            raise NetworkOpError(f"rel 必须是 {'/'.join(model.EDGE_RELS)} 之一：{rel!r}")
+        try:
+            from_node = created[int(payload["from_index"])]["node_id"]
+            to_node = created[int(payload["to_index"])]["node_id"]
+        except (IndexError, KeyError, TypeError, ValueError) as exc:
+            raise NetworkOpError(
+                f"导入边的端点索引非法：{payload.get('from_index')!r} → "
+                f"{payload.get('to_index')!r}（本次导入 {len(created)} 个节点）"
+            ) from exc
+        edge = model.new_edge(
+            rel=rel,
+            from_node=from_node,
+            to_node=to_node,
+            note=payload.get("note"),
+            edge_id=model.new_edge_id(edge_ids),
+            created_at=payload.get("created_at"),
+        )
+        edge_ids.append(edge["edge_id"])
+        new_edges.append(edge)
+    network["nodes"].extend(created)
+    network["edges"].extend(new_edges)
+    _save(target, network)
+    return _payload(target, network, nodes=created, edges=new_edges)
+

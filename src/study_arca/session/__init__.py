@@ -11,7 +11,9 @@
 - 模板：元类的数据化具体形（JSON 文档 + 注册表），代码对应
   :mod:`study_arca.session.template` + :mod:`study_arca.session.registry`；
 - 实例：模板的运行时存在（Page 子树 + Session 卡），代码对应
-  :mod:`study_arca.session.instantiate`（模板 → Page 子树）。
+  :mod:`study_arca.session.instantiate`（模板 → Page 子树）；
+- 归档（P2.4）：可演进版本切片（`files/archive/vN.json`，不可变）+ 引用（cite → fork），
+  代码对应 :mod:`study_arca.session.archive`——**发布者/引用者解耦**（01 §2.9.1）。
 
 本包只做 session 领域语义，**不写物理原语**（底座写入经 arca_wiki 公开 API，
 见 :mod:`study_arca.session._substrate`）；收据/协议字段由 CLI 层组装。
@@ -22,20 +24,28 @@ from __future__ import annotations
 from .card import (
     ARCHIVE_PART,
     CARD_KEYS,
+    CARD_OPTIONAL_KEYS,
+    CARD_REQUIRED_KEYS,
     SKELETON_PARTS,
     card_bytes,
     load_card,
     new_card,
+    next_archive_version,
+    with_archive_version,
     write_card,
 )
-from .errors import CardError, SessionError, TemplateError
+from .errors import ArchiveConflict, ArchiveError, CardError, SessionError, TemplateError
 from .lifecycle import LIFECYCLE_VALUES, derive, with_archived, with_resumed, with_suspended
 
 __all__ = [
     "ARCHIVE_PART",
     "CARD_KEYS",
+    "CARD_OPTIONAL_KEYS",
+    "CARD_REQUIRED_KEYS",
     "LIFECYCLE_VALUES",
     "SKELETON_PARTS",
+    "ArchiveConflict",
+    "ArchiveError",
     "CardError",
     "SessionError",
     "TemplateError",
@@ -43,6 +53,8 @@ __all__ = [
     "derive",
     "load_card",
     "new_card",
+    "next_archive_version",
+    "with_archive_version",
     "with_archived",
     "with_resumed",
     "with_suspended",

@@ -29,7 +29,13 @@ from typing import Any, Mapping
 from arca_wiki.core.errors import CommandRejected
 from arca_wiki.core.space import commands as wiki_commands
 
-from ..refs import SESSION_CARD_SCHEMA, SESSION_ID_RE, TEMPLATE_ID_RE, SessionRef
+from ..refs import (
+    SESSION_CARD_SCHEMA,
+    SESSION_ID_RE,
+    TEMPLATE_ID_RE,
+    SessionRef,
+    archive_version_number,
+)
 from . import _substrate
 from .errors import CardError
 
@@ -46,7 +52,9 @@ SKELETON_PARTS = (ABSTRACT_PART,) + BODY_PARTS
 ARCHIVE_PART = "archive"
 
 #: 卡允许的顶层键（白名单；无 kind/style/状态/闭合判据）
-CARD_KEYS = frozenset(
+#: `template_sha256`（P2.4 承接 P2.2 初审 P3-1）是**可选**演进键：0.x 直接加键不 bump
+#: schema，老卡缺它不是错误（读容忍），新卡一律带（`null` = 模板文件已不可及时算不出）。
+CARD_REQUIRED_KEYS = frozenset(
     {
         "schema",
         "session_id",
@@ -60,6 +68,8 @@ CARD_KEYS = frozenset(
         "created_at",
     }
 )
+CARD_OPTIONAL_KEYS = frozenset({"template_sha256"})
+CARD_KEYS = CARD_REQUIRED_KEYS | CARD_OPTIONAL_KEYS
 
 #: part 名形态：骨架四部分 + 归档，或以 `body.*` / `extra.*` 命名的模板扩展 section
 PART_RE = re.compile(r"^(abstract|archive|body\.[a-z0-9][a-z0-9._-]*|extra\.[a-z0-9][a-z0-9._-]*)$")
@@ -69,10 +79,14 @@ PARENT_MODES = ("direct", "reference")
 
 #: 归档切片版本标签（`v1`、`v2`…；不可变链）
 ARCHIVE_VERSION_RE = re.compile(r"^v[1-9][0-9]*$")
+#: `template_sha256` 形态（模板文件内容 sha256；64 位小写 hex）
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 _PART_DESCRIPTOR_KEYS = frozenset({"page_id", "section"})
 _PARENT_KEYS = frozenset({"session_id", "mode"})
-_ARCHIVE_KEYS = frozenset({"current", "versions"})
+#: 归档索引键：`current` / `versions` 必填；`parts`（P2.4）记录每版覆盖范围
+#: （`{vN: null}` = 整归档，`{vN: ["body.conclusions"]}` = 部分归档）
+_ARCHIVE_KEYS = frozenset({"current", "versions", "parts"})
 _LIFECYCLE_KEYS = frozenset({"suspended_at", "archived_at"})
 
 
@@ -144,6 +158,26 @@ def _validate_archive(archive: Any) -> None:
     current = archive.get("current")
     if current is not None and current not in versions:
         raise CardError(f"archive.current 必须是 versions 之一或 null：{current!r}")
+    coverage = archive.get("parts")
+    if coverage is None:
+        return
+    if not isinstance(coverage, Mapping):
+        raise CardError(f"archive.parts 必须是对象（版本 → 覆盖范围）：{coverage!r}")
+    for version, parts in coverage.items():
+        if version not in versions:
+            raise CardError(
+                f"archive.parts 的键必须是 archive.versions 之一：{version!r}"
+                f"（既有：{list(versions)}）"
+            )
+        if parts is None:
+            continue
+        if not isinstance(parts, (list, tuple)):
+            raise CardError(
+                f"archive.parts[{version!r}] 必须是 null（整归档）或 part 名数组：{parts!r}"
+            )
+        for part in parts:
+            if not isinstance(part, str) or not PART_RE.match(part):
+                raise CardError(f"archive.parts[{version!r}] 含非法 part 名：{part!r}")
 
 
 def _validate_lifecycle_inputs(inputs: Any) -> None:
@@ -171,7 +205,7 @@ def validate_card(data: Any) -> None:
             f"Session 卡含非法字段：{sorted(unknown)}（白名单见 CARD_KEYS；"
             "无 kind/style/状态/闭合判据字段）"
         )
-    missing = CARD_KEYS - set(data)
+    missing = CARD_REQUIRED_KEYS - set(data)
     if missing:
         raise CardError(f"Session 卡缺字段：{sorted(missing)}")
     if data.get("schema") != SCHEMA:
@@ -185,6 +219,14 @@ def validate_card(data: Any) -> None:
         raise CardError(f"template_id 形态非法：{template_id!r}（应为 stl-<slug>）")
     _require_text(data.get("template_version"), "template_version")
     _require_text(data.get("title"), "title")
+    template_sha = data.get("template_sha256")
+    if template_sha is not None and (
+        not isinstance(template_sha, str) or not _SHA256_RE.match(template_sha)
+    ):
+        raise CardError(
+            f"template_sha256 必须是 64 位小写 hex 或 null：{template_sha!r}"
+            "（模板文件内容摘要，P2.4 承接 P2.2 初审 P3-1）"
+        )
 
     _validate_parent(data.get("parent"))
 
@@ -215,14 +257,20 @@ def new_card(
     archive: Mapping[str, Any] | None = None,
     lifecycle_inputs: Mapping[str, Any] | None = None,
     created_at: str | None = None,
+    template_sha256: str | None = None,
 ) -> dict[str, Any]:
-    """构造并校验一张新卡（**不含正文**，只有落位索引）。"""
+    """构造并校验一张新卡（**不含正文**，只有落位索引）。
+
+    `template_sha256` 钉住创建时模板文件的内容摘要（P2.4）：同版本 `--force` 覆盖后，
+    既有实例的卡能检出「模板语义已漂移」；算不出时写 `null`（不阻止建卡）。
+    """
 
     card: dict[str, Any] = {
         "schema": SCHEMA,
         "session_id": session_id,
         "template_id": template_id,
         "template_version": template_version,
+        "template_sha256": template_sha256,
         "title": title,
         "parent": dict(parent) if parent is not None else None,
         "parts": {part: dict(descriptor) for part, descriptor in parts.items()},
@@ -243,6 +291,41 @@ def card_bytes(card: Mapping[str, Any]) -> bytes:
 
     validate_card(card)
     return (json.dumps(card, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def next_archive_version(card: Mapping[str, Any]) -> str:
+    """下一个归档版本（`vN+1`；首次为 `v1`）——只读卡索引，不看磁盘。"""
+
+    archive = card.get("archive") or {}
+    versions = archive.get("versions") or []
+    if not versions:
+        return "v1"
+    return f"v{max(archive_version_number(item) for item in versions) + 1}"
+
+
+def with_archive_version(
+    card: Mapping[str, Any], version: str, *, parts: list[str] | None = None
+) -> dict[str, Any]:
+    """在卡上登记一个归档版本（`versions` 追加、`current` 前移、`parts` 记覆盖范围）。
+
+    `parts=None` = 整归档；`parts=["body.conclusions"]` = 部分归档。历史版本一律保留
+    （01 §2.9.1「v2 取代 v1，历史保留」——切片文件本身也不可删改）。
+    """
+
+    updated = dict(card)
+    archive = dict(card.get("archive") or {"current": None, "versions": []})
+    versions = list(archive.get("versions") or [])
+    if version in versions:
+        raise CardError(f"归档版本已在卡索引中：{version}（版本链只增不改）")
+    versions.append(version)
+    archive["versions"] = versions
+    archive["current"] = version
+    coverage = dict(archive.get("parts") or {})
+    coverage[version] = list(parts) if parts else None
+    archive["parts"] = coverage
+    updated["archive"] = archive
+    validate_card(updated)
+    return updated
 
 
 def load_card(session: SessionRef) -> dict[str, Any]:

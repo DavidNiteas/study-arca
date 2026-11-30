@@ -18,3 +18,11 @@ class CardError(SessionError):
 
 class TemplateError(SessionError):
     """session-like 模板（`arca.session-template/1`）不合法、未注册或已存在。"""
+
+
+class ArchiveError(SessionError):
+    """归档操作被拒绝（切片内容、版本链、引用坐标等不成立）。"""
+
+
+class ArchiveConflict(ArchiveError):
+    """切片不可变：同版本二次写被拒（或版本链在并发写入后已前移）。"""

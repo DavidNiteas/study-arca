@@ -63,6 +63,9 @@ EDGE_KEYS = EDGE_REQUIRED_KEYS | EDGE_OPTIONAL_KEYS
 #: 可以有同名 session），故跨项目定位来源必须有 `project_id`；不做 schema 版本 bump，
 #: 0.x 阶段直接改形状（偏离登记见施工报告）。
 FORKED_FROM_KEYS = frozenset({"project_id", "network_id", "session_id", "node_id"})
+#: P2.4 增补的**可选**来源坐标：`archive_version`（`vN`）——从**归档切片** fork 时记录
+#: 「引用了哪个版本」。四字段仍必填；老网络（P2.3 产出、无此键）照常合法。
+FORKED_FROM_OPTIONAL_KEYS = frozenset({"archive_version"})
 
 #: 节点 id：`n-<slug>`；缺省由 :func:`new_node_id` 生成 `n-<16 位 hex>`
 NODE_ID_RE = re.compile(r"^n-[a-z0-9][a-z0-9-]{0,63}$")
@@ -282,7 +285,7 @@ def node_issues(node: Any, path: str = "node") -> list[Issue]:
         if not isinstance(forked_from, Mapping):
             push(SEVERITY_ERROR, "forked_from_invalid", f"forked_from 必须是对象：{forked_from!r}", f"{path}.forked_from")
         else:
-            unknown = set(forked_from) - FORKED_FROM_KEYS
+            unknown = set(forked_from) - (FORKED_FROM_KEYS | FORKED_FROM_OPTIONAL_KEYS)
             if unknown:
                 push(
                     SEVERITY_ERROR,
@@ -330,6 +333,17 @@ def node_issues(node: Any, path: str = "node") -> list[Issue]:
                     "forked_from_node_invalid",
                     f"forked_from.node_id 形态非法：{source_node!r}",
                     f"{path}.forked_from.node_id",
+                )
+            archive_version = forked_from.get("archive_version")
+            if archive_version is not None and (
+                not isinstance(archive_version, str)
+                or not refs_mod.ARCHIVE_VERSION_RE.match(archive_version)
+            ):
+                push(
+                    SEVERITY_ERROR,
+                    "forked_from_archive_version_invalid",
+                    f"forked_from.archive_version 形态非法：{archive_version!r}（应为 v1、v2…）",
+                    f"{path}.forked_from.archive_version",
                 )
         if forked_at is not None and not _is_timestamp(forked_at):
             push(
