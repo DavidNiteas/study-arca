@@ -399,13 +399,49 @@ def list_projects(
     start: Path | None = None,
     cache_path: Path | None = None,
 ) -> dict[str, Any]:
-    """列出 Space 内带 `record.json` 的项目（只读；按 project_id 排序）。"""
+    """列出 Space 内带 `record.json` 的项目（只读；按 project_id 排序）。
+
+    侧车约定（P2.4 承接 P2.1 初审 D4，白名单口径）：
+
+    - **`record.json` 与 `.templates/` 是项目 Page 目录里允许的非 Page 条目**。承载层会为
+      前者报 `page_dir_unexpected_entry`（观察级 notice，不阻断），业务层知道它是预期噪音——
+      本函数如实分类并计数（`notices.expected_sidecar` / `notices.unexpected`），而不是
+      假装看不见或让噪声无界增长；
+    - **快照不含 `record.json`**（它不是 Page 结构对象，语义投影只含 pages/files/relations/
+      aliases）：从快照还原出来的项目目录**没有** record，`project_id` 与 record 由 arca 层
+      受管重建（§2.2 身份双轨：project_id 归 arca 管）——这是显式约定，不是「碰巧没删」；
+    - **删 Page 场景**：record 还在、page.json 已没 → 该目录下次 `load_space` 报
+      `missing_page_meta`（整棵 Space 不可用）。本函数在**不依赖可用模型**的前提下把这种
+      孤儿 record 列出来（`orphans[].kind = record_without_page`），并给出恢复路径；
+      record 指向的 `root_page_id` 不在 Page 树里时同样报告（`root_page_missing`）。
+    """
 
     space = space_ref if isinstance(space_ref, SpaceRef) else refs.resolve_space(
         space_ref, start=start, cache_path=cache_path
     )
     rows: list[dict[str, Any]] = []
+    orphans: list[dict[str, Any]] = []
+    expected_sidecar: list[dict[str, str]] = []
+    unexpected_notices: list[dict[str, str]] = []
+    structure_errors: list[dict[str, str]] = []
+    model = None
     if space.root.is_dir():
+        loaded = wiki_backend.load_space(str(space.root))
+        model = loaded.model
+        for notice in loaded.notices:
+            row = {"code": notice.code, "subject": notice.subject, "message": notice.message}
+            if notice.code == "page_dir_unexpected_entry" and _is_sidecar_subject(notice.subject):
+                expected_sidecar.append(row)
+            else:
+                unexpected_notices.append(row)
+        structure_errors = [
+            {
+                "code": item.code,
+                "message": item.message,
+                "object_id": getattr(item, "object_id", "") or "",
+            }
+            for item in loaded.errors
+        ]
         for entry in sorted(space.root.iterdir(), key=lambda item: item.name):
             record_path = entry / PROJECT_RECORD_NAME
             if not entry.is_dir() or not record_path.is_file():
@@ -419,16 +455,59 @@ def list_projects(
                     file=sys.stderr,
                 )
                 continue
+            root_page_id = record.get("root_page_id")
+            page_present = (entry / "page.json").is_file()
+            root_ok = bool(
+                page_present
+                and model is not None
+                and isinstance(root_page_id, str)
+                and root_page_id in model.pages
+            )
             rows.append(
                 {
                     "project_id": record.get("project_id"),
                     "name": record.get("name"),
-                    "root_page_id": record.get("root_page_id"),
+                    "root_page_id": root_page_id,
                     "created_at": record.get("created_at"),
                     "legacy": bool(record.get("legacy", False)),
                     "project_ref": str(entry),
+                    "page_present": page_present,
+                    "root_page_ok": root_ok,
                 }
             )
+            if not page_present:
+                orphans.append(
+                    {
+                        "kind": "record_without_page",
+                        "path": str(record_path),
+                        "project_dir": str(entry),
+                        "hint": (
+                            "项目 Page 已不存在：删掉该 record.json（项目作废）或恢复 page.json/"
+                            "Page（目录里有非受管条目时承载层会报 missing_page_meta，整棵 Space 不可用）"
+                        ),
+                    }
+                )
+            elif model is not None and not root_ok:
+                orphans.append(
+                    {
+                        "kind": "root_page_missing",
+                        "path": str(record_path),
+                        "project_dir": str(entry),
+                        "root_page_id": root_page_id,
+                        "hint": "record 指向的根页不在 Page 树中：手工改 root_page_id 或重建项目",
+                    }
+                )
+    for orphan in orphans:
+        print(
+            f"[WARN] 孤儿项目记录（{orphan['kind']}）：{orphan['path']}；{orphan['hint']}",
+            file=sys.stderr,
+        )
+    for notice in unexpected_notices:
+        print(
+            f"[WARN] 项目 Page 目录里有预期外的条目（{notice['code']}）："
+            f"{notice['subject']}（侧车白名单：{sorted(refs.SIDECAR_ENTRIES)}）",
+            file=sys.stderr,
+        )
     return {
         "status": "ok",
         "command": "project list",
@@ -436,4 +515,21 @@ def list_projects(
         "space_id": space.space_id,
         "count": len(rows),
         "projects": rows,
+        "orphans": orphans,
+        "sidecar_whitelist": sorted(refs.SIDECAR_ENTRIES),
+        "notices": {
+            "expected_sidecar": expected_sidecar,
+            "unexpected": unexpected_notices,
+        },
+        "structure_errors": structure_errors,
     }
+
+
+def _is_sidecar_subject(subject: str) -> bool:
+    """notice 的 subject 是否指向预期侧车条目（`<项目目录>/record.json` 之类）。"""
+
+    if not subject:
+        return False
+    parts = subject.replace("\\", "/").split("/")
+    return len(parts) >= 2 and parts[-1] in refs.SIDECAR_ENTRIES
+
