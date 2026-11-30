@@ -1,0 +1,444 @@
+"""instantiate：模板 → Page 子树 + 实体卡（四级共用一份实现）。
+
+设计权威：`research/p2-session-design.md` §4.1（Session → Page 组）+ §4.2（承载表）+
+§5.2（先定义再使用、版本化）+ 01 §2.9.3（2026-11-30 四级同构裁定）。
+
+展开规则（`page_policy` 三形态；四级一致）：
+
+| page_policy | 物理形态 | 卡的 part 落位 |
+|---|---|---|
+| `inline` | 写进实体根页 `index.md` 的同名 section（`## <部分名>`） | `{page_id: 根页, section: <part>}` |
+| `own-page` | 实体根页下的独立子页（目录名取 part 末段，如 `goal/`） | `{page_id: 该子页, section: null}` |
+| `sub-pages` | 子页目录容器（占位说明允许的子模板类型；子实体由后续批次创建） | `{page_id: 容器页, section: null}` |
+
+- 每部分生成**说明性占位正文**（如「目标与意图（待填）」+ 模板 description 的指引），
+  不预填业务内容；
+- 实体卡写 `files/<kind>.json`（File 权威）——卡只记落位索引，**不复制正文**；
+- 创建时把模板版本钉进卡（`template_version`）+ 模板文件摘要（`template_sha256`）。
+
+落点（P2.5 施工报告 §2）：叙事级实体与 session 同层，是**项目根页下的一级实体**
+（`<project>/<sec-…>/`）；session 支持嵌套（`parent` 直接持有），叙事级不支持。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import datetime
+from typing import Any, Mapping, Sequence
+
+from arca_wiki.core.errors import CommandRejected
+from arca_wiki.core.identity.ids import mint_id
+from arca_wiki.core.space import commands as wiki_commands
+
+from .. import refs
+from ..refs import EntityRef, ProjectRef, SessionRef
+from ..session import template as template_mod
+from . import _substrate, card as card_mod, kinds
+from .errors import NarrativeError
+from .kinds import ABSTRACT_PART, SESSION, EntityKind
+
+#: 卡作为 File 落在实体根页的 `files/` 下
+CARD_MEDIA_TYPE = "application/json"
+
+
+def _now() -> datetime:
+    return datetime.now()
+
+
+def _slug_from(title: str, slug: str | None, kind: EntityKind = SESSION) -> str:
+    """实体 slug：显式或由标题派生（非 ASCII 退化为稳定短哈希，与 project 同法）。"""
+
+    raw = (slug or "").strip().lower()
+    if not raw:
+        raw = refs.slugify(title)
+    raw = re.sub(r"[^a-z0-9-]+", "-", raw).strip("-")
+    if not raw:
+        raw = refs.slugify(title)
+    if not raw or not re.match(r"^[a-z0-9][a-z0-9-]{0,63}$", raw):
+        raise NarrativeError(
+            f"{kind.name} slug 非法：{raw!r}（应为小写 [a-z0-9-]；用 --slug 指定 ASCII 短名）"
+        )
+    return raw
+
+
+def _part_dirname(part: str, used: set[str]) -> str:
+    """part → 物理目录名（末段安全化；同级重名追加 `-2`）。"""
+
+    base = template_mod.part_dirname(part)
+    candidate = base
+    index = 2
+    while candidate in used:
+        candidate = f"{base}-{index}"
+        index += 1
+    used.add(candidate)
+    return candidate
+
+
+def _guidance(section: template_mod.Section, template: template_mod.Template) -> str:
+    return (section.description or template.description or "").strip()
+
+
+def _inline_block(section: template_mod.Section, template: template_mod.Template) -> str:
+    """`inline` 部分的占位块（根页内的 section）。"""
+
+    block = f"## {section.display_title}（待填）\n"
+    guidance = _guidance(section, template)
+    if guidance:
+        block += f"\n{guidance}\n"
+    return block
+
+
+def _section_placeholder(
+    section: template_mod.Section, template: template_mod.Template, kind: EntityKind
+) -> str:
+    """独立子页/容器页的占位正文（页面标题已在 page.json，正文只放指引）。"""
+
+    lines = [f"（待填）{section.display_title}"]
+    if section.page_policy == "sub-pages":
+        allowed = (
+            f"允许的子模板：`{section.sub_template}`。"
+            if section.sub_template
+            else "子实体类型不限定（父模板未声明 sub_template）。"
+        )
+        lines.append(f"本部分以子 {kind.name} 承载。{allowed}")
+    guidance = _guidance(section, template)
+    if guidance:
+        lines.append(guidance)
+    return "\n\n".join(lines) + "\n"
+
+
+def _root_content(template: template_mod.Template) -> str:
+    """实体根页正文：内联 section 按模板顺序落成 `## <部分名>` 块。"""
+
+    blocks: list[str] = []
+    abstract = template.section(ABSTRACT_PART)
+    if abstract is not None and abstract.page_policy != "inline":
+        blocks.append(f"摘要见子页：{abstract.display_title}。\n")
+    for section in template.sections:
+        if section.page_policy == "inline":
+            blocks.append(_inline_block(section, template))
+    return "\n".join(blocks)
+
+
+def _root_page_id(page_paths: dict[str, str], entity_rel: str, kind: EntityKind) -> str:
+    """按物理落点反查实体根页的 PageId（卡不存根页 id，路径是权威落点）。"""
+
+    for page_id, relative in page_paths.items():
+        if relative == entity_rel:
+            return page_id
+    raise NarrativeError(
+        f"Page 树里没有落点为 {entity_rel!r} 的页面（{kind.name} 根页缺失）"
+    )
+
+
+def _parent_context(
+    project: ProjectRef,
+    parent: SessionRef,
+    template_id: str,
+    registry: Any,
+) -> tuple[dict[str, Any], template_mod.Template, str]:
+    """校验直接持有关联，返回（父卡, 父模板, 子 session 的挂载 PageId）。"""
+
+    parent_card = card_mod.load_card(parent)
+    if parent.project_ref is not None and parent.project_ref.project_id != project.project_id:
+        raise NarrativeError(
+            f"父 session 属于另一个项目（{parent.project_ref.project_id}）：{parent.session_id}"
+        )
+    parent_template = registry.load(
+        parent_card["template_id"], parent_card["template_version"]
+    ).template
+    allowed = parent_template.allowed_child_templates
+    if allowed and template_id not in allowed:
+        raise NarrativeError(
+            f"父模板 {parent_template.template_id}@{parent_template.version} 不允许子模板 "
+            f"{template_id!r}（允许：{', '.join(allowed)}）"
+        )
+    container = ""
+    for section in parent_template.sections:
+        if section.page_policy == "sub-pages" and section.sub_template == template_id:
+            descriptor = parent_card["parts"].get(section.part)
+            if descriptor is not None:
+                container = descriptor["page_id"]
+                break
+    return parent_card, parent_template, container
+
+
+def _check_template_kind(template: template_mod.Template, kind: EntityKind) -> None:
+    """模板声明的 `entity_kind` 必须与要实例化的级别一致（防拿 section 模板建 book）。"""
+
+    if template.entity_kind != kind.name:
+        raise NarrativeError(
+            f"模板 {template.template_id}@{template.version} 是 {template.entity_kind} 级模板，"
+            f"不能用于创建 {kind.name}（模板 entity_kind={template.entity_kind!r}）"
+        )
+
+
+def _ref_for(kind: EntityKind, entity_id: str, project: ProjectRef, root: Any):
+    if kind.name == "session":
+        return SessionRef(entity_id, project, root)
+    return EntityRef(kind=kind.name, entity_id=entity_id, project_ref=project, root_dir=root)
+
+
+def instantiate(
+    project: ProjectRef,
+    *,
+    template_id: str,
+    title: str,
+    slug: str | None = None,
+    template_version: str | None = None,
+    parent: SessionRef | None = None,
+    date: datetime | None = None,
+    kind: EntityKind = SESSION,
+    cites: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """按已注册模板实例化一个实体（模板 → Page 子树 + 卡）。"""
+
+    if not isinstance(project, ProjectRef):
+        raise NarrativeError(f"project 必须是 ProjectRef：{project!r}")
+    if parent is not None and not isinstance(parent, SessionRef):
+        raise NarrativeError(f"parent 必须是 SessionRef：{parent!r}")
+    if parent is not None and not kind.supports_parent:
+        raise NarrativeError(
+            f"{kind.name} 不支持 parent（叙事级实体是项目下的一级实体，P2.5 归属口径）"
+        )
+    if not kind.supports_cites and cites:
+        raise NarrativeError(f"{kind.name} 卡没有 cites 字段（跨级引用只在叙事级）")
+    display_title = (title or "").strip()
+    if not display_title:
+        raise NarrativeError(f"{kind.name} 标题不能为空（--title）")
+    if cites:
+        # 存在性检查（结构校验在卡层；这里需要项目上下文）——指向不存在实体即拒
+        from . import cites as cites_mod
+
+        cites = cites_mod.normalize(project, cites)
+
+    from ..session.registry import TemplateRegistry
+
+    registry = TemplateRegistry(project=project)
+    registered = registry.load(template_id, template_version)
+    template = registered.template
+    _check_template_kind(template, kind)
+    # P2.4（承接 P2.2 初审 P3-1）：把模板**文件字节**的 sha256 钉进卡
+    template_sha256 = hashlib.sha256(registered.path.read_bytes()).hexdigest()
+
+    if parent is not None:
+        _parent_card, _parent_template, container_page = _parent_context(
+            project, parent, template.template_id, registry
+        )
+    else:
+        container_page = ""
+
+    stamp = date or _now()
+    entity_id = f"{kind.id_prefix}-{stamp:%Y%m%d}-{_slug_from(display_title, slug, kind)}"
+    if not kind.id_re().match(entity_id):
+        raise NarrativeError(
+            f"{kind.id_field} 非法：{entity_id!r}"
+            f"（应为 {kind.id_prefix}-YYYYMMDD-<小写 slug>）"
+        )
+
+    project_root = project.root
+    for existing in refs.iter_entity_dirs(project_root, kind.name):
+        if existing.name == entity_id:
+            raise NarrativeError(
+                f"{kind.id_field} 在项目内已存在：{entity_id}（{existing}）；换 --slug 或改标题"
+            )
+
+    space = project.space_ref
+    model, page_paths = _substrate.load_model(space)
+
+    record = refs.read_project_record(project_root)
+    project_root_page = record.get("root_page_id")
+    if not isinstance(project_root_page, str) or project_root_page not in model.pages:
+        raise NarrativeError(
+            f"项目记录里的 root_page_id 不在 Page 树中：{project_root_page!r}（{project_root}）"
+        )
+
+    if parent is not None:
+        attach_parent = container_page
+        if not attach_parent or attach_parent not in model.pages:
+            attach_parent = _root_page_id(
+                page_paths,
+                _substrate.rel_posix(space.root, parent.root),
+                kind,
+            )
+    else:
+        attach_parent = project_root_page
+
+    # 物理落点由**挂载页的实际路径**决定（嵌套子 session 挂在父的某个部分页下）。
+    parent_rel = page_paths.get(attach_parent)
+    if parent_rel is None:
+        raise NarrativeError(
+            f"挂载页没有物理落点：{attach_parent}（Page 树与目录映射不一致）"
+        )
+    entity_rel = f"{parent_rel}/{entity_id}" if parent_rel else entity_id
+    entity_root = space.root / entity_rel
+    if entity_root.exists():
+        raise NarrativeError(
+            f"{kind.name} 目录已存在：{entity_root}（换 --slug 或改标题）"
+        )
+
+    pages: list[dict[str, Any]] = []
+    parts: dict[str, dict[str, Any]] = {}
+    page_paths = dict(page_paths)
+
+    root_page_id = mint_id("page")
+    try:
+        model, _receipt = wiki_commands.apply_command(
+            model,
+            wiki_commands.CreatePage(
+                parent_id=attach_parent,
+                title=display_title,
+                page_id=root_page_id,
+                content=_root_content(template),
+            ),
+        )
+    except CommandRejected as exc:
+        raise NarrativeError(f"{kind.name} 根页创建被拒绝：{exc}") from exc
+    page_paths[root_page_id] = entity_rel
+    pages.append(
+        {
+            "page_id": root_page_id,
+            "part": None,
+            "page_policy": None,
+            "title": display_title,
+            "path": entity_rel,
+            "role": f"{kind.name}-root",
+        }
+    )
+
+    used_names: set[str] = set()
+    for section in template.sections:
+        if section.page_policy == "inline":
+            parts[section.part] = {"page_id": root_page_id, "section": section.part}
+            continue
+        page_id = mint_id("page")
+        dirname = _part_dirname(section.part, used_names)
+        relative = f"{entity_rel}/{dirname}"
+        try:
+            model, _receipt = wiki_commands.apply_command(
+                model,
+                wiki_commands.CreatePage(
+                    parent_id=root_page_id,
+                    title=section.display_title,
+                    page_id=page_id,
+                    content=_section_placeholder(section, template, kind),
+                ),
+            )
+        except CommandRejected as exc:
+            raise NarrativeError(
+                f"部分 {section.part!r} 的子页创建被拒绝：{exc}"
+            ) from exc
+        page_paths[page_id] = relative
+        parts[section.part] = {"page_id": page_id, "section": None}
+        pages.append(
+            {
+                "page_id": page_id,
+                "part": section.part,
+                "page_policy": section.page_policy,
+                "title": section.display_title,
+                "path": relative,
+                "role": "section",
+            }
+        )
+
+    card = card_mod.new_card(
+        kind,
+        entity_id=entity_id,
+        template_id=template.template_id,
+        template_version=template.version,
+        template_sha256=template_sha256,
+        title=display_title,
+        parts=parts,
+        parent=(
+            {"session_id": parent.session_id, "mode": "direct"}
+            if parent is not None
+            else None
+        ),
+        cites=cites,
+    )
+
+    payload_bytes = card_mod.card_bytes(card, kind)
+    file_id = mint_id("file")
+    try:
+        model, _receipt = wiki_commands.apply_command(
+            model,
+            wiki_commands.PutFile(
+                owner_page_id=root_page_id,
+                filename=kind.card_filename,
+                media_type=CARD_MEDIA_TYPE,
+                size=len(payload_bytes),
+                sha256=hashlib.sha256(payload_bytes).hexdigest(),
+                file_id=file_id,
+            ),
+        )
+    except CommandRejected as exc:
+        raise NarrativeError(f"{kind.label} 卡写入被拒绝：{exc}") from exc
+
+    _substrate.save_model(space, model, page_paths=page_paths, blobs={file_id: payload_bytes})
+
+    payload_parts = {
+        part: {**descriptor, "path": page_paths.get(descriptor["page_id"])}
+        for part, descriptor in parts.items()
+    }
+    payload: dict[str, Any] = {
+        "kind": kind.name,
+        "entity_id": entity_id,
+        "entity_ref": str(entity_root),
+        "project_id": project.project_id,
+        "title": display_title,
+        "template_id": template.template_id,
+        "template_version": template.version,
+        "template_sha256": template_sha256,
+        "template_source": registered.level,
+        "root_page_id": root_page_id,
+        "pages": pages,
+        "parts": payload_parts,
+        "card_path": str(entity_root / "files" / kind.card_filename),
+        "card": card,
+    }
+    if kind.name == "session":
+        # P2.2 公开面保持：session 回执仍带 session_id/session_ref（同值别名）
+        payload["session_id"] = entity_id
+        payload["session_ref"] = str(entity_root)
+    return payload
+
+
+def add_child_session(
+    parent: SessionRef,
+    *,
+    template_id: str,
+    title: str,
+    slug: str | None = None,
+    template_version: str | None = None,
+    date: datetime | None = None,
+) -> dict[str, Any]:
+    """建直接持有的子 session（子 Page 树在父 session 目录内，01 §2.9.1）。"""
+
+    if parent.project_ref is None:
+        raise NarrativeError(
+            f"父 session 缺少所属项目，无法实例化子 session：{parent.session_id}"
+        )
+    return instantiate(
+        parent.project_ref,
+        template_id=template_id,
+        title=title,
+        slug=slug,
+        template_version=template_version,
+        parent=parent,
+        date=date,
+        kind=SESSION,
+    )
+
+
+#: 供 narrative 门面使用的显式导出（kind 常量）
+__all__ = [
+    "CARD_MEDIA_TYPE",
+    "ABSTRACT_PART",
+    "add_child_session",
+    "instantiate",
+    "_part_dirname",
+    "_substrate",
+    "_slug_from",
+    "kinds",
+]

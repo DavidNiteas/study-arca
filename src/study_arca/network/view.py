@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..refs import SessionRef
+from ..refs import is_entity_ref
 from . import model
 from .errors import NetworkOpError
 
@@ -42,16 +42,16 @@ def _open_contradictions(nodes: list[dict[str, Any]], edges: list[dict[str, Any]
     return count
 
 
-def show_network(session: SessionRef) -> dict[str, Any]:
+def show_network(entity: Any) -> dict[str, Any]:
     """网络摘要：节点/边计数、按 type 分组、开放矛盾数、缺口与撤回数。"""
 
-    network = model.load_network(session)
+    network = model.load_network(entity)
     nodes, edges = network["nodes"], network["edges"]
     counts = _counts(nodes, edges)
     return {
-        "session_id": session.session_id,
+        "session_id": entity.entity_id,
         "network_id": network["network_id"],
-        "path": str(session.network_path),
+        "path": str(entity.network_path),
         "created_at": network["created_at"],
         "node_count": counts["nodes"],
         "edge_count": counts["edges"],
@@ -64,14 +64,14 @@ def show_network(session: SessionRef) -> dict[str, Any]:
 
 
 def trace_network(
-    session: SessionRef,
+    entity: Any,
     node_id: str,
     *,
     max_paths: int = MAX_TRACE_PATHS,
 ) -> dict[str, Any]:
     """从某节点沿 `basis` 反向走到底，输出全部依据链（多路汇流 = 多条路径）。"""
 
-    network = model.load_network(session)
+    network = model.load_network(entity)
     index = {node["node_id"]: node for node in network["nodes"]}
     if node_id not in index:
         raise NetworkOpError(f"节点不存在：{node_id}（网络 {network['network_id']}）")
@@ -108,7 +108,7 @@ def trace_network(
     if not chains:  # pragma: no cover - walk 至少产出一条（叶子即链）
         chains = [[node_id]]
     return {
-        "session_id": session.session_id,
+        "session_id": entity.entity_id,
         "network_id": network["network_id"],
         "node": model.node_summary(index[node_id]),
         "chains": [[model.node_summary(index[item]) for item in chain] for chain in chains],
@@ -117,10 +117,10 @@ def trace_network(
     }
 
 
-def contradictions_network(session: SessionRef) -> dict[str, Any]:
+def contradictions_network(entity: Any) -> dict[str, Any]:
     """全部 `contradiction` 边 + 两端节点摘要（`open` 标注是否仍有张力）。"""
 
-    network = model.load_network(session)
+    network = model.load_network(entity)
     index = {node["node_id"]: node for node in network["nodes"]}
     items = []
     for edge in network["edges"]:
@@ -138,7 +138,7 @@ def contradictions_network(session: SessionRef) -> dict[str, Any]:
             }
         )
     return {
-        "session_id": session.session_id,
+        "session_id": entity.entity_id,
         "network_id": network["network_id"],
         "count": len(items),
         "open_count": sum(1 for item in items if item["open"]),
@@ -146,10 +146,10 @@ def contradictions_network(session: SessionRef) -> dict[str, Any]:
     }
 
 
-def gaps_network(session: SessionRef) -> dict[str, Any]:
+def gaps_network(entity: Any) -> dict[str, Any]:
     """全部 `gap` 节点 + 指向/来自它们的边（缺口清单）。"""
 
-    network = model.load_network(session)
+    network = model.load_network(entity)
     index = {node["node_id"]: node for node in network["nodes"]}
     items = []
     for node in network["nodes"]:
@@ -179,22 +179,22 @@ def gaps_network(session: SessionRef) -> dict[str, Any]:
                 )
         items.append({"node": model.node_summary(node), "edges": edges})
     return {
-        "session_id": session.session_id,
+        "session_id": entity.entity_id,
         "network_id": network["network_id"],
         "count": len(items),
         "items": items,
     }
 
 
-def coverage_network(session: SessionRef) -> dict[str, Any]:
+def coverage_network(entity: Any) -> dict[str, Any]:
     """节点覆盖：全节点按 type 分组的节点摘要（基础/逻辑两类各自成组）。"""
 
-    network = model.load_network(session)
+    network = model.load_network(entity)
     groups: dict[str, list[dict[str, Any]]] = {node_type: [] for node_type in model.NODE_TYPES}
     for node in network["nodes"]:
         groups.setdefault(node["type"], []).append(model.node_summary(node))
     return {
-        "session_id": session.session_id,
+        "session_id": entity.entity_id,
         "network_id": network["network_id"],
         "node_count": len(network["nodes"]),
         "by_type": groups,

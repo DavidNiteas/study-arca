@@ -28,7 +28,14 @@ from secrets import token_hex
 from typing import Any, Mapping, Sequence
 
 from .. import refs as refs_mod
-from ..refs import NETWORK_ID_RE, SESSION_ID_RE, SessionRef, network_id_for_session
+from ..refs import (
+    ENTITY_ID_RE,
+    NETWORK_ID_RE,
+    SESSION_ID_RE,
+    entity_kind_for_id,
+    is_entity_ref,
+    network_id_for_entity,
+)
 from .errors import NetworkError, NetworkMissingError, NetworkValidationError
 
 #: schema 标量（与 `refs.NETWORK_SCHEMA` 同一事实源）
@@ -72,11 +79,20 @@ NODE_ID_RE = re.compile(r"^n-[a-z0-9][a-z0-9-]{0,63}$")
 #: 边 id：`e-<slug>`；缺省由 :func:`new_edge_id` 生成 `e-<16 位 hex>`
 EDGE_ID_RE = re.compile(r"^e-[a-z0-9][a-z0-9-]{0,63}$")
 
-#: 引用种类（`refs[]` 的 `kind`）与值的形态
-REF_KINDS = ("page", "session", "file", "url")
+#: 引用种类（`refs[]` 的 `kind`）与值的形态。
+#: P2.5 增补 `section` / `chapter` / `book`：叙事级迷你网络节点用 refs 指向**下级实体**
+#: （P2.3 的 `page/session/file/url` 是闭合集，这里只做**加法**，老网络照常合法）。
+REF_KINDS = ("page", "session", "section", "chapter", "book", "file", "url")
 REF_KEYS = frozenset({"kind", "value", "note"})
 _PAGE_ID_RE = re.compile(r"^page_[A-Za-z0-9_-]+$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+#: 实体引用种类 → 值域（id 形态）
+_ENTITY_REF_RES = {
+    "session": refs_mod.entity_id_re("session"),
+    "section": refs_mod.entity_id_re("section"),
+    "chapter": refs_mod.entity_id_re("chapter"),
+    "book": refs_mod.entity_id_re("book"),
+}
 
 SEVERITY_ERROR = "error"
 SEVERITY_WARNING = "warning"
@@ -159,11 +175,12 @@ def _ref_issues(value: Any, path: str, push) -> None:
                 f"page 引用必须是 PageId（page_ 前缀）：{ref_value!r}",
                 item_path,
             )
-        elif kind == "session" and not SESSION_ID_RE.match(ref_value):
+        elif kind in _ENTITY_REF_RES and not _ENTITY_REF_RES[kind].match(ref_value):
             push(
                 SEVERITY_ERROR,
-                "ref_session_invalid",
-                f"session 引用必须是 ses-YYYYMMDD-<slug>：{ref_value!r}",
+                "ref_session_invalid" if kind == "session" else f"ref_{kind}_invalid",
+                f"{kind} 引用必须是 {refs_mod.ENTITY_ID_PREFIXES[kind]}-YYYYMMDD-<slug>："
+                f"{ref_value!r}",
                 item_path,
             )
         elif kind == "file" and not _SHA256_RE.match(ref_value):
@@ -319,11 +336,12 @@ def node_issues(node: Any, path: str = "node") -> list[Issue]:
                     f"{path}.forked_from.network_id",
                 )
             source_session = forked_from.get("session_id")
-            if not isinstance(source_session, str) or not SESSION_ID_RE.match(source_session):
+            if not isinstance(source_session, str) or not ENTITY_ID_RE.match(source_session):
                 push(
                     SEVERITY_ERROR,
                     "forked_from_session_invalid",
-                    f"forked_from.session_id 形态非法：{source_session!r}",
+                    f"forked_from.session_id 形态非法：{source_session!r}"
+                    "（宿主实体 id：ses-/sec-/ch-/bk-YYYYMMDD-<slug>）",
                     f"{path}.forked_from.session_id",
                 )
             source_node = forked_from.get("node_id")
@@ -509,31 +527,32 @@ def collect_issues(
         push(SEVERITY_ERROR, "network_schema_invalid", f"schema 必须是 {SCHEMA}：{data.get('schema')!r}", "schema")
 
     session_id = data.get("session_id")
-    if not isinstance(session_id, str) or not SESSION_ID_RE.match(session_id):
+    if not isinstance(session_id, str) or not ENTITY_ID_RE.match(session_id):
         push(
             SEVERITY_ERROR,
             "network_session_id_invalid",
-            f"session_id 形态非法：{session_id!r}（网络属 session，01 §2.9.2）",
+            f"session_id（宿主实体 id）形态非法：{session_id!r}"
+            "（网络属实体：session/section/chapter/book，01 §2.9.2/§2.9.3）",
             "session_id",
         )
     elif expected_session_id is not None and session_id != expected_session_id:
         push(
             SEVERITY_ERROR,
             "network_session_mismatch",
-            f"网络声明的 session_id={session_id!r} 与所在 session={expected_session_id!r} 不一致",
+            f"网络声明的 session_id={session_id!r} 与所在实体={expected_session_id!r} 不一致",
             "session_id",
         )
 
     network_id = data.get("network_id")
     if not isinstance(network_id, str) or not NETWORK_ID_RE.match(network_id):
         push(SEVERITY_ERROR, "network_id_invalid", f"network_id 形态非法：{network_id!r}", "network_id")
-    elif isinstance(session_id, str) and SESSION_ID_RE.match(session_id):
-        derived = network_id_for_session(session_id)
+    elif isinstance(session_id, str) and ENTITY_ID_RE.match(session_id):
+        derived = network_id_for_entity(session_id)
         if network_id != derived:
             push(
                 SEVERITY_ERROR,
                 "network_id_mismatch",
-                f"network_id 必须是所属 session 的派生值 {derived!r}：{network_id!r}",
+                f"network_id 必须是宿主实体的派生值 {derived!r}：{network_id!r}",
                 "network_id",
             )
     if expected_network_id is not None and network_id != expected_network_id:
@@ -714,11 +733,11 @@ def new_edge(
 
 
 def new_network(session_id: str, *, created_at: str | None = None) -> dict[str, Any]:
-    """构造一份空网络（`nodes`/`edges` 均为空数组；id 由 session 派生）。"""
+    """构造一份空网络（`nodes`/`edges` 均为空数组；id 由宿主实体 id 派生）。"""
 
     network = {
         "schema": SCHEMA,
-        "network_id": network_id_for_session(session_id),
+        "network_id": network_id_for_entity(session_id),
         "session_id": session_id,
         "nodes": [],
         "edges": [],
@@ -746,34 +765,35 @@ def network_bytes(data: Mapping[str, Any]) -> bytes:
     return (text + "\n").encode("utf-8")
 
 
-def read_network_text(session: SessionRef) -> str:
-    """读某个 session 的 `files/network.json` 原文（只读；未初始化即报错）。"""
+def read_network_text(entity: Any) -> str:
+    """读某个实体的 `files/network.json` 原文（只读；未初始化即报错）。"""
 
-    if not isinstance(session, SessionRef):
-        raise NetworkError(f"session 必须是 SessionRef：{session!r}")
-    path = session.network_path
+    if not is_entity_ref(entity):
+        raise NetworkError(f"entity 必须是实体引用（SessionRef/EntityRef）：{entity!r}")
+    path = entity.network_path
     try:
         return path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
         raise NetworkMissingError(
-            f"网络不存在：{path}（先在 session {session.session_id} 上执行 `sa network init` 显式创建）"
+            f"网络不存在：{path}（先在 {entity.kind} {entity.entity_id} 上执行 "
+            "`sa network init` 显式创建）"
         ) from exc
     except OSError as exc:
         raise NetworkError(f"网络文件不可读：{path}（{exc}）") from exc
 
 
-def load_network(session: SessionRef) -> dict[str, Any]:
-    """读并校验某个 session 的网络（坏结构拒载，非 traceback）。"""
+def load_network(entity: Any) -> dict[str, Any]:
+    """读并校验某个实体的网络（坏结构拒载，非 traceback）。"""
 
-    text = read_network_text(session)
+    text = read_network_text(entity)
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise NetworkValidationError(f"network.json 不是合法 JSON：{session.network_path}（{exc}）") from exc
+        raise NetworkValidationError(f"network.json 不是合法 JSON：{entity.network_path}（{exc}）") from exc
     validate_network(
         data,
-        expected_session_id=session.session_id,
-        expected_network_id=network_id_for_session(session.session_id),
+        expected_session_id=entity.entity_id,
+        expected_network_id=network_id_for_entity(entity.entity_id),
     )
     return dict(data)
 

@@ -23,7 +23,7 @@ import json
 from typing import Any
 
 from .. import refs
-from ..refs import SessionRef
+from ..refs import is_entity_ref, network_id_for_entity
 from . import _substrate, model
 from .errors import NetworkError, NetworkMissingError
 
@@ -40,30 +40,36 @@ def _counts(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) -> dict[st
     return {"nodes": len(nodes), "edges": len(edges), "by_type": by_type, "by_rel": by_rel}
 
 
-def _ref_warnings(session: SessionRef, nodes: list[dict[str, Any]]) -> list[str]:
+def _ref_warnings(entity: Any, nodes: list[dict[str, Any]]) -> list[str]:
     """悬空引用检查（warning 级：refs 可前向书写，且可指向网络之外的合法对象）。"""
 
-    if session.project_ref is None:
-        return ["[refs_unchecked] session 无所属项目，跳过 refs 解析（无法定位 Space/项目）"]
+    if entity.project_ref is None:
+        return [f"[refs_unchecked] {entity.kind} 无所属项目，跳过 refs 解析（无法定位 Space/项目）"]
     try:
-        space = session.project_ref.space_ref
+        space = entity.project_ref.space_ref
         wmodel, page_paths = _substrate.load_model(space)
-        session_rel = _substrate.rel_posix(space.root, session.root)
+        entity_rel = _substrate.rel_posix(space.root, entity.root)
     except NetworkError as exc:
         return [f"[refs_unchecked] Space 模型不可用，跳过 refs 解析：{exc}"]
-    session_pages = {
+    entity_pages = {
         page_id
         for page_id, path in page_paths.items()
-        if path == session_rel or path.startswith(session_rel + "/")
+        if path == entity_rel or path.startswith(entity_rel + "/")
     }
     page_ids = set(wmodel.pages)
     file_shas = {
         record.sha256
         for record in wmodel.files.values()
-        if record.owner_page_id in session_pages
+        if record.owner_page_id in entity_pages
     }
-    session_ids = {path.name for path in refs.iter_session_dirs(session.project_ref.root)}
-    session_ids.add(session.session_id)
+    known_entities: dict[str, set[str]] = {}
+    for kind in refs.ENTITY_KINDS:
+        ids = {
+            path.name
+            for path in refs.iter_entity_dirs(entity.project_ref.root, kind)
+        }
+        ids.add(entity.entity_id)
+        known_entities[kind] = ids
 
     warnings: list[str] = []
     for index, node in enumerate(nodes):
@@ -72,26 +78,28 @@ def _ref_warnings(session: SessionRef, nodes: list[dict[str, Any]]) -> list[str]
             location = f"nodes[{index}]({node['node_id']}).refs[{ref_index}]"
             if kind == "page" and value not in page_ids:
                 warnings.append(f"[ref_dangling] {location}: page {value!r} 不在 Space 的 Page 树中")
-            elif kind == "session" and value not in session_ids:
+            elif kind in known_entities and value not in known_entities[kind]:
                 warnings.append(
-                    f"[ref_dangling] {location}: session {value!r} 不在本项目 session 列表中"
+                    f"[ref_dangling] {location}: {kind} {value!r} 不在本项目实体列表中"
                 )
             elif kind == "file" and value not in file_shas:
                 warnings.append(
-                    f"[ref_dangling] {location}: file sha256 {value!r} 不是本 session 子树的 File"
+                    f"[ref_dangling] {location}: file sha256 {value!r} 不是本实体子树的 File"
                 )
     return warnings
 
 
-def lint_network(session: SessionRef) -> dict[str, Any]:
+def lint_network(entity: Any) -> dict[str, Any]:
     """跑一次完整 lint，返回结构化报告（不抛异常；结构错误进 `errors`）。"""
 
-    if not isinstance(session, SessionRef):
-        raise NetworkError(f"session 必须是 SessionRef：{session!r}")
+    if not is_entity_ref(entity):
+        raise NetworkError(f"entity 必须是实体引用（SessionRef/EntityRef）：{entity!r}")
     report: dict[str, Any] = {
-        "session_id": session.session_id,
+        "kind": entity.kind,
+        "session_id": entity.entity_id,
+        "entity_id": entity.entity_id,
         "network_id": None,
-        "network_path": str(session.network_path),
+        "network_path": str(entity.network_path),
         "status": "ok",
         "errors": [],
         "warnings": [],
@@ -102,7 +110,7 @@ def lint_network(session: SessionRef) -> dict[str, Any]:
         "retracted_nodes": [],
     }
     try:
-        text = model.read_network_text(session)
+        text = model.read_network_text(entity)
     except NetworkMissingError as exc:
         report["status"] = "invalid"
         report["errors"].append(f"[network_missing] {exc}")
@@ -115,13 +123,13 @@ def lint_network(session: SessionRef) -> dict[str, Any]:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
         report["status"] = "invalid"
-        report["errors"].append(f"[network_bad_json] {session.network_path} 不是合法 JSON：（{exc}）")
+        report["errors"].append(f"[network_bad_json] {entity.network_path} 不是合法 JSON：（{exc}）")
         return report
 
     issues = model.collect_issues(
         data,
-        expected_session_id=session.session_id,
-        expected_network_id=refs.network_id_for_session(session.session_id),
+        expected_session_id=entity.entity_id,
+        expected_network_id=network_id_for_entity(entity.entity_id),
     )
     errors = [issue for issue in issues if issue.severity == model.SEVERITY_ERROR]
     report["errors"] = [f"[{issue.code}] {issue.path}: {issue.message}" for issue in errors]
@@ -180,7 +188,7 @@ def lint_network(session: SessionRef) -> dict[str, Any]:
     if not nodes:
         report["infos"].append("[empty_network] 网络为空（尚无推理操作）")
 
-    ref_warnings = _ref_warnings(session, nodes)
+    ref_warnings = _ref_warnings(entity, nodes)
     report["warnings"].extend(ref_warnings)
     # P3-2：引用解析被跳过时不是「完全体检通过」——降为 degraded（退码不变，仍 0）
     report["status"] = (

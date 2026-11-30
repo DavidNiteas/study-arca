@@ -292,6 +292,7 @@ def create_space(
         arca_id=arca.arca_id,
         name=arca.name,
         members=arca.members + (member,),
+        created_at=arca.created_at,
     )
     _write_arca_meta(arca)
     cache_file = refs.register_space_in_cache(short_name, target, path=cache_path)

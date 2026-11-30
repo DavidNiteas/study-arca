@@ -24,7 +24,16 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from ..refs import TEMPLATE_ID_RE
-from .card import PART_RE, SKELETON_PARTS
+from ..entity.card import PART_RE
+from ..entity.kinds import (
+    KINDS,
+    NARRATIVE_KINDS,
+    NARRATIVE_SKELETON_PARTS,
+    SESSION,
+    SESSION_SKELETON_PARTS,
+    EntityKind,
+    kind_for_name,
+)
 from .errors import TemplateError
 
 #: 模板 schema 标量
@@ -33,9 +42,19 @@ TEMPLATE_SCHEMA = "arca.session-template/1"
 VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 #: 部分落位策略（P2.2 三形态）
 PAGE_POLICIES = ("inline", "own-page", "sub-pages")
-#: 模板顶层键白名单
+#: 模板顶层键白名单（P2.5 增补 `entity_kind`：叙事级模板声明级别）
 TEMPLATE_KEYS = frozenset(
-    {"schema", "id", "name", "description", "version", "sections", "allowed_child_templates", "constraints"}
+    {
+        "schema",
+        "id",
+        "name",
+        "description",
+        "version",
+        "sections",
+        "allowed_child_templates",
+        "constraints",
+        "entity_kind",
+    }
 )
 #: section 键白名单
 SECTION_KEYS = frozenset(
@@ -44,6 +63,7 @@ SECTION_KEYS = frozenset(
 #: 骨架部分的默认展示名（模板可覆盖）
 DEFAULT_TITLES = {
     "abstract": "摘要",
+    "body": "正文",
     "body.goal": "目标与意图",
     "body.progress": "规划与进展",
     "body.conclusions": "结论与产出",
@@ -80,7 +100,7 @@ class Section:
 
     @property
     def is_skeleton(self) -> bool:
-        return self.part in SKELETON_PARTS
+        return self.part in SESSION_SKELETON_PARTS or self.part in NARRATIVE_SKELETON_PARTS
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -96,7 +116,7 @@ class Section:
 
 @dataclass(frozen=True)
 class Template:
-    """一份已解析、已校验的 session-like 模板版本。"""
+    """一份已解析、已校验的 session-like / 叙事级模板版本。"""
 
     template_id: str
     name: str
@@ -105,6 +125,12 @@ class Template:
     sections: tuple[Section, ...]
     allowed_child_templates: tuple[str, ...] = ()
     constraints: tuple[str, ...] = ()
+    #: 模板服务的实体级别（P2.5）：`session`（stl-）或 section/chapter/book（ntl-）
+    entity_kind: str = SESSION.name
+
+    @property
+    def kind(self) -> EntityKind:
+        return KINDS[self.entity_kind]
 
     def section(self, part: str) -> Section | None:
         for section in self.sections:
@@ -122,6 +148,7 @@ class Template:
             "sections": [section.to_dict() for section in self.sections],
             "allowed_child_templates": list(self.allowed_child_templates),
             "constraints": list(self.constraints),
+            "entity_kind": self.entity_kind,
         }
 
     def to_bytes(self) -> bytes:
@@ -174,7 +201,7 @@ def _parse_section(index: int, data: Any) -> Section:
     if sub_template is not None:
         if not TEMPLATE_ID_RE.match(sub_template):
             raise TemplateError(
-                f"sections[{index}].sub_template 形态非法：{sub_template!r}（应为 stl-<slug>）"
+                f"sections[{index}].sub_template 形态非法：{sub_template!r}（应为 stl-/ntl-<slug>）"
             )
         if policy != "sub-pages":
             raise TemplateError(
@@ -203,12 +230,31 @@ def parse_template(data: Any) -> Template:
         raise TemplateError(f"schema 必须是 {TEMPLATE_SCHEMA}，实际 {data.get('schema')!r}")
     template_id = data.get("id")
     if not isinstance(template_id, str) or not TEMPLATE_ID_RE.match(template_id):
-        raise TemplateError(f"id 形态非法：{template_id!r}（应为 stl-<slug>）")
+        raise TemplateError(f"id 形态非法：{template_id!r}（应为 stl-/ntl-<slug>）")
     name = _require_text(data.get("name"), "name")
     description = _require_text(data.get("description"), "description")
     version = _require_text(data.get("version"), "version")
     if not VERSION_RE.match(version):
         raise TemplateError(f"version 形态非法：{version!r}（字母数字与 ._-，≤32）")
+
+    entity_kind = data.get("entity_kind", SESSION.name)
+    if not isinstance(entity_kind, str) or entity_kind not in KINDS:
+        raise TemplateError(
+            f"entity_kind 非法：{entity_kind!r}（应为 {'/'.join(KINDS)}）"
+        )
+    if template_id.startswith("stl-") and entity_kind != SESSION.name:
+        raise TemplateError(
+            f"stl- 模板只能是 session 级：{template_id!r} 声明 entity_kind={entity_kind!r}"
+            "（叙事级模板请用 ntl- 前缀）"
+        )
+    if template_id.startswith("ntl-") and entity_kind not in {
+        item.name for item in NARRATIVE_KINDS
+    }:
+        raise TemplateError(
+            f"ntl- 模板必须声明叙事级 entity_kind（section/chapter/book）："
+            f"{template_id!r} 声明 {entity_kind!r}"
+            "（session 级模板请用 stl- 前缀）"
+        )
 
     raw_sections = _require_sequence(data.get("sections"), "sections")
     if not raw_sections:
@@ -233,6 +279,7 @@ def parse_template(data: Any) -> Template:
         sections=sections,
         allowed_child_templates=tuple(allowed),
         constraints=tuple(constraints),
+        entity_kind=entity_kind,
     )
     validate_template(template)
     return template
@@ -247,7 +294,11 @@ def part_dirname(part: str) -> str:
 
 
 def validate_template(template: Template) -> None:
-    """骨架与结构校验（注册即拒；01 §2.9.1「可扩展、不可删减」）。"""
+    """骨架与结构校验（注册即拒；01 §2.9.1「可扩展、不可删减」）。
+
+    骨架按模板声明的 `entity_kind` 取（P2.5）：session 四部分；叙事级 = 摘要 + 正文
+    （归档可选——骨架校验不要求 archive 部分，模板可自行加上）。
+    """
 
     seen: dict[str, Section] = {}
     for section in template.sections:
@@ -255,13 +306,14 @@ def validate_template(template: Template) -> None:
             raise TemplateError(f"part 重复：{section.part!r}（一个模板里每个 part 只能有一个 section）")
         seen[section.part] = section
 
-    missing = [part for part in SKELETON_PARTS if part not in seen]
+    skeleton = template.kind.skeleton_parts
+    missing = [part for part in skeleton if part not in seen]
     if missing:
         raise TemplateError(
             f"模板 {template.template_id} 缺少元类骨架部分：{missing}"
-            "（模板可扩展，不可删减；01 §2.9.1）"
+            f"（{template.entity_kind} 骨架 = {' + '.join(skeleton)}；模板可扩展，不可删减）"
         )
-    for part in SKELETON_PARTS:
+    for part in skeleton:
         if not seen[part].required:
             raise TemplateError(
                 f"骨架部分必须 required=true：{part!r}（骨架是元类不变量，不是可选配置）"

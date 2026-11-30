@@ -41,6 +41,12 @@ __all__ = [
     "ARCHIVE_DIR_REL",
     "ARCHIVE_SCHEMA",
     "ARCHIVE_VERSION_RE",
+    "ENTITY_CARD_FILES",
+    "ENTITY_CARD_SCHEMAS",
+    "ENTITY_ID_PREFIXES",
+    "ENTITY_ID_RE",
+    "ENTITY_KINDS",
+    "NARRATIVE_KINDS",
     "NETWORK_ID_RE",
     "NETWORK_REL",
     "NETWORK_SCHEMA",
@@ -57,6 +63,7 @@ __all__ = [
     "TEMPLATE_ID_RE",
     "ArchiveRef",
     "ArcaRef",
+    "EntityRef",
     "NetworkRef",
     "ProjectRef",
     "RefError",
@@ -65,21 +72,28 @@ __all__ = [
     "SpaceRef",
     "archive_version_number",
     "default_spaces_cache_path",
+    "entity_id_re",
+    "entity_kind_for_id",
     "find_ancestor_arca",
     "find_ancestor_project",
     "find_ancestor_session",
     "find_ancestor_space",
+    "is_entity_ref",
+    "iter_entity_dirs",
     "iter_session_dirs",
     "load_spaces_cache",
     "normalize_short_name",
     "parse_arca_id",
     "parse_project_id",
     "read_arca_meta",
+    "read_entity_card",
     "read_project_record",
     "read_session_card",
+    "network_id_for_entity",
     "network_id_for_session",
     "register_space_in_cache",
     "resolve_arca",
+    "resolve_entity",
     "resolve_project",
     "resolve_session",
     "resolve_space",
@@ -127,8 +141,50 @@ _SPACE_ID_RE = re.compile(r"^space_[A-Za-z0-9_-]+$")
 #: `session_id` 形态（P2.2 定稿）：`ses-YYYYMMDD-<slug>`，与 project_id 同一可读前缀风格；
 #: 同时是 session 根页的物理目录名，故限定为文件系统友好的小写 slug。
 SESSION_ID_RE = re.compile(r"^ses-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")
-#: session-like 模板 id 形态（P2.2）：`stl-<slug>`；与模板文件名 `<id>.<version>.json` 互推。
-TEMPLATE_ID_RE = re.compile(r"^stl-[a-z0-9][a-z0-9-]{0,63}$")
+
+# ---------------------------------------------------------------------------
+# 四级实体（P2.5 叙事元类：session/section/chapter/book 同构）
+# ---------------------------------------------------------------------------
+#: 四级实体种类（01 §2.9.3 四级同构裁定；顺序 = 由下到上）
+ENTITY_KINDS = ("session", "section", "chapter", "book")
+#: 叙事级（section/chapter/book）——session 之外的三个同构种类
+NARRATIVE_KINDS = ("section", "chapter", "book")
+#: 实体 id 前缀（对称 `ses-`；`ch-` 是两个字符，故不能按固定长度切前缀）
+ENTITY_ID_PREFIXES = {
+    "session": "ses",
+    "section": "sec",
+    "chapter": "ch",
+    "book": "bk",
+}
+#: 每级的卡 schema（卡是语义权威，File 承载；结构对齐 `arca.session/1`）
+ENTITY_CARD_SCHEMAS = {
+    "session": "arca.session/1",
+    "section": "arca.section/1",
+    "chapter": "arca.chapter/1",
+    "book": "arca.book/1",
+}
+#: 每级的卡文件名（落在各自根页的 `files/` 下）
+ENTITY_CARD_FILES = {
+    "session": "session.json",
+    "section": "section.json",
+    "chapter": "chapter.json",
+    "book": "book.json",
+}
+#: 每级实体 id 的形态（`<前缀>-YYYYMMDD-<小写 slug>`）
+ENTITY_ID_RES = {
+    kind: re.compile(rf"^{prefix}-\d{{8}}-[a-z0-9][a-z0-9-]{{0,63}}$")
+    for kind, prefix in ENTITY_ID_PREFIXES.items()
+}
+#: 任一实体 id（网络/切片的宿主字段沿用 `session_id` 名，值域放宽到四级）
+ENTITY_ID_RE = re.compile(r"^(?:ses|sec|ch|bk)-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")
+
+#: session-like 模板 id 形态（P2.2 定稿 `stl-<slug>`；P2.5 增补叙事级 `ntl-<slug>`）。
+#: 前缀只区分「元类族」（session vs 叙事），具体级别由模板里的 `entity_kind` 声明。
+TEMPLATE_ID_RE = re.compile(r"^(?:stl|ntl)-[a-z0-9][a-z0-9-]{0,63}$")
+#: session 族模板前缀（P2.2 起沿用）
+SESSION_TEMPLATE_PREFIX = "stl-"
+#: 叙事族模板前缀（P2.5；section/chapter/book 共用，级别靠 `entity_kind`）
+NARRATIVE_TEMPLATE_PREFIX = "ntl-"
 #: `network_id` 形态（P2.3 定稿）：`net-YYYYMMDD-<slug>`，与所属 `session_id` 一一对应
 #: （`ses-` ↔ `net-` 只换前缀；单文件一网络，01 §2.9.2）。
 NETWORK_ID_RE = re.compile(r"^net-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")
@@ -310,6 +366,18 @@ class SessionRef:
         )
 
     @property
+    def kind(self) -> str:  # noqa: D401 - 与 EntityRef 同形（P2.5 四级统一）
+        """实体种类：session 永远是 `"session"`。"""
+
+        return "session"
+
+    @property
+    def entity_id(self) -> str:
+        """实体 id 的统一访问名（P2.5；session 的 id 即 `session_id`）。"""
+
+        return self.session_id
+
+    @property
     def card_path(self) -> Path:
         """Session 卡的物理位置：`<session>/files/session.json`（File 权威）。"""
 
@@ -344,12 +412,103 @@ class SessionRef:
 
 
 @dataclass(frozen=True)
-class NetworkRef:
-    """推理网络引用：`network_id`（`net-YYYYMMDD-slug`）+ 可选所属 session。
+class EntityRef:
+    """叙事实体引用（P2.5）：`section` / `chapter` / `book` 的一等实体落点。
 
-    Network 住在某个 Session 的 Page 组内（01 §2.9.2：单文件 `files/network.json`），
-    `network_id` 由 `session_id` 派生（:func:`network_id_for_session`），落点同样由
-    `SessionRef` 推出；独立网络（无 session）只做值校验，不解析落点。
+    与 :class:`SessionRef` 同形（四级同构，01 §2.9.3）：`kind` + `entity_id`
+    （`sec-/ch-/bk-` + 日期 + slug，对称 `ses-`）+ 所属项目 + 可选显式落点。
+    物理落点 = `<project>/<entity_id>/`（与 session 同层的一级实体，见施工报告 §2）。
+
+    提供与 SessionRef 一致的访问面（`kind`/`entity_id`/`session_id` 别名/`root`/
+    `card_path`/`network_path`/`archive_dir`/`archive_slice_path`），使 P2.3/P2.4 的
+    网络与归档原语无需感知实体级别。
+    """
+
+    kind: str
+    entity_id: str
+    project_ref: ProjectRef | None = None
+    root_dir: Path | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in ENTITY_KINDS:
+            raise RefError(
+                f"实体种类非法：{self.kind!r}（应为 {'/'.join(ENTITY_KINDS)}）"
+            )
+        pattern = ENTITY_ID_RES[self.kind]
+        if not isinstance(self.entity_id, str) or not pattern.match(self.entity_id):
+            raise RefError(
+                f"{self.kind}_id 形态非法：{self.entity_id!r}"
+                f"（应为 {ENTITY_ID_PREFIXES[self.kind]}-YYYYMMDD-<小写 slug>）"
+            )
+        if self.project_ref is not None and not isinstance(self.project_ref, ProjectRef):
+            raise RefError(f"project_ref 必须是 ProjectRef：{self.project_ref!r}")
+        if self.root_dir is not None:
+            object.__setattr__(self, "root_dir", _as_path(self.root_dir, "entity root"))
+
+    @property
+    def session_id(self) -> str:
+        """宿主字段名别名（网络/切片的宿主字段沿用 `session_id`，见施工报告 §3）。"""
+
+        return self.entity_id
+
+    @property
+    def root(self) -> Path:
+        """实体根页目录（物理目录名 = `entity_id`）。"""
+
+        if self.root_dir is not None:
+            return self.root_dir
+        if self.project_ref is not None:
+            return self.project_ref.root / self.entity_id
+        raise RefError(
+            f"EntityRef 缺少落点：{self.entity_id}（需 project_ref 或 root_dir）"
+        )
+
+    @property
+    def card_path(self) -> Path:
+        """实体卡的物理位置：`<entity>/files/<kind>.json`（File 权威）。"""
+
+        return self.root / "files" / ENTITY_CARD_FILES[self.kind]
+
+    @property
+    def network_path(self) -> Path:
+        """迷你网络的物理位置：`<entity>/files/network.json`（01 §2.9.2/§2.9.3）。"""
+
+        return self.root / NETWORK_REL
+
+    @property
+    def archive_dir(self) -> Path:
+        """归档切片目录：`<entity>/files/archive/`（与 session 同口径，P2.4）。"""
+
+        return self.root / ARCHIVE_DIR_REL
+
+    def archive_slice_path(self, version: str) -> Path:
+        if not isinstance(version, str) or not ARCHIVE_VERSION_RE.match(version):
+            raise RefError(f"归档版本形态非法：{version!r}（应为 v1、v2…）")
+        return self.archive_dir / f"{version}.json"
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"kind": self.kind, "entity_id": self.entity_id}
+        if self.project_ref is not None:
+            payload["project"] = self.project_ref.to_dict()
+        if self.root_dir is not None:
+            payload["root"] = str(self.root_dir)
+        return payload
+
+
+def is_entity_ref(value: Any) -> bool:
+    """是否四级实体引用（session 或叙事级）——网络/归档原语的统一入参判定。"""
+
+    return isinstance(value, (SessionRef, EntityRef))
+
+
+@dataclass(frozen=True)
+class NetworkRef:
+    """推理网络引用：`network_id`（`net-YYYYMMDD-slug`）+ 可选所属实体。
+
+    Network 住在某个实体（session/section/chapter/book）的 Page 组内（01 §2.9.2：
+    单文件 `files/network.json`），`network_id` 由宿主 `entity_id` 派生
+    （:func:`network_id_for_entity`），落点同样由 :class:`SessionRef` /
+    :class:`EntityRef` 推出；独立网络（无宿主）只做值校验，不解析落点。
     """
 
     network_id: str
@@ -388,20 +547,32 @@ class ArchiveRef:
     设计权威 01 §2.9.1「发布者/引用者解耦」：引用者引用 `vN` 就拿到那一刻的冻结副本，
     源后续发布 `vN+1` 不影响它（如同 git push/pull 的自觉同步）。故本值类型
     不持有「最新版本」语义，只持**具体版本**；要最新版本由调用方自行读卡。
+
+    P2.5：`session_ref` 放宽为任一实体引用（:class:`SessionRef` / :class:`EntityRef`），
+    字段名保留（P2.4 公开面不破）。
     """
 
-    session_ref: SessionRef
+    session_ref: SessionRef | EntityRef
     version: str
 
     def __post_init__(self) -> None:
-        if not isinstance(self.session_ref, SessionRef):
-            raise RefError(f"ArchiveRef.session_ref 必须是 SessionRef：{self.session_ref!r}")
+        if not is_entity_ref(self.session_ref):
+            raise RefError(
+                f"ArchiveRef.session_ref 必须是实体引用（SessionRef/EntityRef）："
+                f"{self.session_ref!r}"
+            )
         if not isinstance(self.version, str) or not ARCHIVE_VERSION_RE.match(self.version):
             raise RefError(f"ArchiveRef.version 形态非法：{self.version!r}（应为 v1、v2…）")
 
     @property
+    def entity_ref(self) -> SessionRef | EntityRef:
+        """统一访问名（P2.5）：切片所属的实体。"""
+
+        return self.session_ref
+
+    @property
     def slice_path(self) -> Path:
-        """切片文件落点：`<session>/files/archive/vN.json`。"""
+        """切片文件落点：`<entity>/files/archive/vN.json`。"""
 
         return self.session_ref.archive_slice_path(self.version)
 
@@ -474,8 +645,44 @@ def normalize_short_name(value: str) -> str:
     return _require_short_name(slugify(_text(value, "name")))
 
 
+def entity_id_re(kind: str) -> re.Pattern[str]:
+    """某级实体 id 的形态正则（`ses-/sec-/ch-/bk-` + 日期 + slug）。"""
+
+    if kind not in ENTITY_ID_RES:
+        raise RefError(f"实体种类非法：{kind!r}（应为 {'/'.join(ENTITY_KINDS)}）")
+    return ENTITY_ID_RES[kind]
+
+
+def entity_kind_for_id(value: str) -> str | None:
+    """由 id 前缀反推实体种类；不匹配任一级返回 `None`。"""
+
+    if not isinstance(value, str):
+        return None
+    for kind, prefix in ENTITY_ID_PREFIXES.items():
+        if value.startswith(prefix + "-"):
+            return kind
+    return None
+
+
+def network_id_for_entity(entity_id: str) -> str:
+    """`entity_id` → 所属 `network_id`（四级对称：`<前缀>-` 换 `net-`，日期与 slug 原样）。
+
+    每个实体至多一个网络（单文件 `files/network.json`，01 §2.9.2/§2.9.3），所以网络 id
+    是宿主实体 id 的确定性派生而非独立命名。
+    """
+
+    eid = _text(entity_id, "entity_id")
+    if not ENTITY_ID_RE.match(eid):
+        kind = entity_kind_for_id(eid) or "?"
+        raise RefError(
+            f"实体 id 形态非法：{eid!r}（{kind} 应为 "
+            f"{ENTITY_ID_PREFIXES.get(kind, '<前缀>')}-YYYYMMDD-<小写 slug>）"
+        )
+    return "net-" + eid.split("-", 1)[1]
+
+
 def network_id_for_session(session_id: str) -> str:
-    """`session_id` → 所属 `network_id`（`ses-` 换 `net-`，日期与 slug 原样保留）。
+    """`session_id` → 所属 `network_id`（P2.3 定稿；P2.5 起是 :func:`network_id_for_entity` 的窄化）。
 
     每个 session 至多一个网络（单文件 `files/network.json`，01 §2.9.2），所以网络 id
     是 session id 的确定性派生而非独立命名——同一 session 永远指向同一网络，网络也
@@ -485,7 +692,8 @@ def network_id_for_session(session_id: str) -> str:
     sid = _text(session_id, "session_id")
     if not SESSION_ID_RE.match(sid):
         raise RefError(f"session_id 形态非法：{sid!r}（应为 ses-YYYYMMDD-<小写 slug>）")
-    return "net-" + sid[len("ses-"):]
+    return network_id_for_entity(sid)
+
 
 
 def archive_version_number(version: str) -> int:
@@ -852,7 +1060,7 @@ def resolve_project(
 # Session 发现链（P2.2）
 # ---------------------------------------------------------------------------
 
-#: 扫描 session 根目录时跳过的子目录（附属文件区 / 底座标记 / 模板区）
+#: 扫描实体根目录时跳过的子目录（附属文件区 / 底座标记 / 模板区）
 _SESSION_SCAN_SKIP = frozenset({"files", ".wiki", "templates", "__pycache__", ".git"})
 
 
@@ -875,6 +1083,51 @@ def read_session_card(root: Path) -> dict[str, Any]:
     return dict(data)
 
 
+def read_entity_card(root: Path) -> dict[str, Any]:
+    """读任一级实体的卡（按 `files/<kind>.json` 的 schema 反推种类）。
+
+    只做「是不是某个实体、是哪一级」的最小判定；完整字段校验在
+    `study_arca.entity.card`（值层不重复业务校验）。
+    """
+
+    for kind in ENTITY_KINDS:
+        card_path = root / "files" / ENTITY_CARD_FILES[kind]
+        if not card_path.is_file():
+            continue
+        data = _read_json(card_path)
+        if not isinstance(data, Mapping):
+            raise RefError(f"{card_path} 必须是 JSON 对象")
+        if data.get("schema") != ENTITY_CARD_SCHEMAS[kind]:
+            raise RefError(
+                f"{card_path} schema 必须是 {ENTITY_CARD_SCHEMAS[kind]}，"
+                f"实际 {data.get('schema')!r}"
+            )
+        id_field = "session_id" if kind == "session" else "entity_id"
+        entity_id = data.get(id_field)
+        if not isinstance(entity_id, str) or not ENTITY_ID_RES[kind].match(entity_id):
+            raise RefError(f"{card_path} 的 {id_field} 形态非法：{entity_id!r}")
+        return dict(data)
+    raise RefError(
+        "不是四级实体（缺 files/session.json|section.json|chapter.json|book.json）："
+        f"{root}"
+    )
+
+
+def _entity_ref_at(root: Path) -> SessionRef | EntityRef:
+    """由实体根目录构造引用（种类由卡 schema 决定）。"""
+
+    card = read_entity_card(root)
+    project_ref = find_ancestor_project(root)
+    if card["schema"] == SESSION_CARD_SCHEMA:
+        return SessionRef(
+            session_id=card["session_id"], project_ref=project_ref, root_dir=root
+        )
+    kind = next(k for k in NARRATIVE_KINDS if ENTITY_CARD_SCHEMAS[k] == card["schema"])
+    return EntityRef(
+        kind=kind, entity_id=card["entity_id"], project_ref=project_ref, root_dir=root
+    )
+
+
 def _session_ref_at(root: Path) -> SessionRef:
     card = read_session_card(root)
     return SessionRef(
@@ -884,17 +1137,23 @@ def _session_ref_at(root: Path) -> SessionRef:
     )
 
 
-def iter_session_dirs(project_root: Path) -> list[Path]:
-    """递归列出项目根页子树下的 session 根目录（含 `files/session.json` 的目录）。
+def iter_entity_dirs(project_root: Path, kind: str) -> list[Path]:
+    """递归列出项目根页子树下某一级实体的根目录（含对应 `files/<kind>.json`）。
 
-    直接持有的子 session 就住在父 session 目录内（01 §2.9.1 嵌套），故必须递归；
-    附属文件区 `files/`、底座标记 `.wiki/`、模板区 `templates/` 不进入。
+    session 的直接持有子 session 住在父 session 目录内（01 §2.9.1 嵌套），故必须递归；
+    叙事级实体是项目下的一级实体（与 session 同层），递归同样成立（不误伤：
+    判定键是**本级**卡文件名）。附属文件区 `files/`、底座标记 `.wiki/`、模板区
+    `templates/`、点目录都不进入。
     """
+
+    if kind not in ENTITY_CARD_FILES:
+        raise RefError(f"实体种类非法：{kind!r}（应为 {'/'.join(ENTITY_KINDS)}）")
 
     import os
 
+    marker = Path("files") / ENTITY_CARD_FILES[kind]
     found: list[Path] = []
-    if not project_root.is_dir():
+    if not Path(project_root).is_dir():
         return found
     for current, dirnames, _files in os.walk(project_root):
         dirnames[:] = sorted(
@@ -903,9 +1162,18 @@ def iter_session_dirs(project_root: Path) -> list[Path]:
             if name not in _SESSION_SCAN_SKIP and not name.startswith(".")
         )
         here = Path(current)
-        if (here / SESSION_CARD_REL).is_file():
+        if (here / marker).is_file():
             found.append(here)
     return found
+
+
+def iter_session_dirs(project_root: Path) -> list[Path]:
+    """递归列出项目根页子树下的 session 根目录（含 `files/session.json` 的目录）。
+
+    P2.5 起委托 :func:`iter_entity_dirs`（四级同一扫描口径，session 只是其中一级）。
+    """
+
+    return iter_entity_dirs(project_root, "session")
 
 
 def find_ancestor_session(start: Path | None = None) -> SessionRef | None:
@@ -916,6 +1184,94 @@ def find_ancestor_session(start: Path | None = None) -> SessionRef | None:
         if (candidate / SESSION_CARD_REL).is_file():
             return _session_ref_at(candidate)
     return None
+
+
+def resolve_entity(
+    ref: str | Path | None = None,
+    *,
+    project: ProjectRef | str | Path | None = None,
+    kind: str | None = None,
+    start: Path | None = None,
+) -> SessionRef | EntityRef:
+    """四级实体解析：显式实体目录 / 实体 id（+ 所属项目）/ 祖先标记。
+
+    `kind` 缺省时由 id 前缀或目录里的卡反推；给 `kind` 时校验一致（防「拿 chapter 目录
+    当 section 用」）。
+    """
+
+    if kind is not None and kind not in ENTITY_KINDS:
+        raise RefError(f"实体种类非法：{kind!r}（应为 {'/'.join(ENTITY_KINDS)}）")
+
+    project_ref: ProjectRef | None = None
+    if project is not None:
+        project_ref = (
+            project if isinstance(project, ProjectRef) else resolve_project(project, start=start)
+        )
+
+    if ref is None:
+        start_dir = _as_path(start or Path.cwd(), "start")
+        for candidate in _ancestors(start_dir):
+            if any(
+                (candidate / "files" / ENTITY_CARD_FILES[item]).is_file()
+                for item in ENTITY_KINDS
+            ):
+                found = _entity_ref_at(candidate)
+                if kind is not None and found.kind != kind:
+                    raise RefError(
+                        f"实体 {found.entity_id} 是 {found.kind}，不是 {kind}（{candidate}）"
+                    )
+                return found
+        raise RefError(
+            "找不到实体：请显式给出实体目录/ID，或在实体目录内执行"
+            f"（{kind or 'session/section/chapter/book'}）"
+        )
+
+    text = str(ref)
+    candidate = Path(text)
+    if candidate.is_dir() or _looks_like_path(text):
+        if not candidate.is_dir():
+            raise RefError(f"实体目录不存在：{candidate}")
+        found = _entity_ref_at(candidate)
+        if kind is not None and found.kind != kind:
+            raise RefError(
+                f"实体 {found.entity_id} 是 {found.kind}，不是 {kind}（{candidate}）"
+            )
+        return found
+
+    resolved_kind = kind or entity_kind_for_id(text)
+    if resolved_kind is None or not ENTITY_ID_RES[resolved_kind].match(text):
+        expected = (
+            f"{ENTITY_ID_PREFIXES[resolved_kind]}-YYYYMMDD-<小写 slug>"
+            if resolved_kind
+            else "ses-/sec-/ch-/bk-YYYYMMDD-<小写 slug>"
+        )
+        raise RefError(
+            f"实体 id 形态非法：{text!r}"
+            f"（{resolved_kind or '实体'} 应为 {expected}）"
+        )
+    if project_ref is None:
+        project_ref = find_ancestor_project(start)
+    if project_ref is None:
+        raise RefError(
+            f"按 ID 解析实体需要所属项目：{text}（显式给项目或在项目内执行）"
+        )
+    direct = project_ref.root / text
+    if (direct / "files" / ENTITY_CARD_FILES[resolved_kind]).is_file():
+        return _entity_ref_at(direct)
+    matches = [
+        path
+        for path in iter_entity_dirs(project_ref.root, resolved_kind)
+        if path.name == text
+    ]
+    if not matches:
+        raise RefError(
+            f"{resolved_kind} 不存在：{text}（项目 {project_ref.project_id} 内未找到）"
+        )
+    if len(matches) > 1:
+        listing = ", ".join(str(path) for path in matches)
+        raise RefError(f"实体 id 在项目内重复，无法唯一解析：{text}（{listing}）")
+    return _entity_ref_at(matches[0])
+
 
 
 def resolve_session(

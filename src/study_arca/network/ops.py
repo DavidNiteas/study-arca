@@ -21,23 +21,27 @@ import copy
 import os
 from typing import Any, Mapping, Sequence
 
-from ..refs import SessionRef, network_id_for_session
+from ..refs import is_entity_ref, network_id_for_entity
 from . import _substrate, model
 from .errors import NetworkOpError
 
 
-def _require_session(session: Any, field_name: str = "session") -> SessionRef:
-    if not isinstance(session, SessionRef):
-        raise NetworkOpError(f"{field_name} 必须是 SessionRef：{session!r}")
-    return session
+def _require_entity(entity: Any, field_name: str = "entity") -> Any:
+    if not is_entity_ref(entity):
+        raise NetworkOpError(f"{field_name} 必须是实体引用（SessionRef/EntityRef）：{entity!r}")
+    return entity
 
 
-def _require_space(session: SessionRef):
-    if session.project_ref is None:
+#: P2.3 旧名保留（internal helper）
+_require_session = _require_entity
+
+
+def _require_space(entity: Any):
+    if entity.project_ref is None:
         raise NetworkOpError(
-            f"session 缺少所属项目，网络无落点可写：{session.session_id}（需 project_ref）"
+            f"{entity.kind} 缺少所属项目，网络无落点可写：{entity.entity_id}（需 project_ref）"
         )
-    return session.project_ref.space_ref
+    return entity.project_ref.space_ref
 
 
 def _counts(network: Mapping[str, Any]) -> dict[str, int]:
@@ -47,42 +51,44 @@ def _counts(network: Mapping[str, Any]) -> dict[str, int]:
     }
 
 
-def _payload(session: SessionRef, network: Mapping[str, Any], **extra: Any) -> dict[str, Any]:
+def _payload(entity: Any, network: Mapping[str, Any], **extra: Any) -> dict[str, Any]:
     return {
-        "session_id": session.session_id,
+        "kind": getattr(entity, "kind", "session"),
+        "session_id": entity.entity_id,
+        "entity_id": entity.entity_id,
         "network_id": network["network_id"],
-        "path": str(session.network_path),
+        "path": str(entity.network_path),
         "counts": _counts(network),
         **extra,
     }
 
 
-def _save(session: SessionRef, network: Mapping[str, Any]) -> None:
+def _save(entity: Any, network: Mapping[str, Any]) -> None:
     model.validate_network(
         network,
-        expected_session_id=session.session_id,
-        expected_network_id=network_id_for_session(session.session_id),
+        expected_session_id=entity.entity_id,
+        expected_network_id=network_id_for_entity(entity.entity_id),
     )
-    space = _require_space(session)
-    _substrate.write_file(space, session.root, model.FILENAME, model.network_bytes(network))
+    space = _require_space(entity)
+    _substrate.write_file(space, entity.root, model.FILENAME, model.network_bytes(network))
 
 
-def init_network(session: SessionRef, *, created_at: str | None = None) -> dict[str, Any]:
+def init_network(entity: Any, *, created_at: str | None = None) -> dict[str, Any]:
     """显式创建空网络（`files/network.json`）；已存在即拒绝（不静默覆盖）。"""
 
-    session = _require_session(session)
-    if session.network_path.exists():
+    entity = _require_entity(entity)
+    if entity.network_path.exists():
         raise NetworkOpError(
-            f"网络已存在：{session.network_path}（显式创建口径：不覆盖既有网络；"
+            f"网络已存在：{entity.network_path}（显式创建口径：不覆盖既有网络；"
             "要改内容请用 add_node/link/retract）"
         )
-    network = model.new_network(session.session_id, created_at=created_at)
-    _save(session, network)
-    return _payload(session, network, created_at=network["created_at"])
+    network = model.new_network(entity.entity_id, created_at=created_at)
+    _save(entity, network)
+    return _payload(entity, network, created_at=network["created_at"])
 
 
 def add_node(
-    session: SessionRef,
+    entity: Any,
     *,
     type: str,
     label: str,
@@ -93,8 +99,8 @@ def add_node(
 ) -> dict[str, Any]:
     """往网络加一个节点（`type` ∈ 基础/逻辑两类；`props` 弹性区自由写入）。"""
 
-    session = _require_session(session)
-    network = model.load_network(session)
+    entity = _require_entity(entity)
+    network = model.load_network(entity)
     existing = [node["node_id"] for node in network["nodes"]]
     if node_id is not None and node_id in existing:
         raise NetworkOpError(f"node_id 已存在：{node_id}")
@@ -107,12 +113,12 @@ def add_node(
         created_at=created_at,
     )
     network["nodes"].append(node)
-    _save(session, network)
-    return _payload(session, network, node=node)
+    _save(entity, network)
+    return _payload(entity, network, node=node)
 
 
 def link(
-    session: SessionRef,
+    entity: Any,
     *,
     rel: str,
     from_node: str,
@@ -123,10 +129,10 @@ def link(
 ) -> dict[str, Any]:
     """连一条边（`from` = 结论、`to` = 依据；校验端点存在、非 self-loop、不成环）。"""
 
-    session = _require_session(session)
+    entity = _require_entity(entity)
     if rel not in model.EDGE_RELS:
         raise NetworkOpError(f"rel 必须是 {'/'.join(model.EDGE_RELS)} 之一：{rel!r}")
-    network = model.load_network(session)
+    network = model.load_network(entity)
     nodes = {node["node_id"]: node for node in network["nodes"]}
     for field_name, endpoint in (("from", from_node), ("to", to_node)):
         if endpoint not in nodes:
@@ -162,20 +168,20 @@ def link(
         created_at=created_at,
     )
     network["edges"].append(edge)
-    _save(session, network)
-    return _payload(session, network, edge=edge)
+    _save(entity, network)
+    return _payload(entity, network, edge=edge)
 
 
 def retract(
-    session: SessionRef,
+    entity: Any,
     node_id: str,
     *,
     retracted_at: str | None = None,
 ) -> dict[str, Any]:
     """撤回节点（不物理删除）：`retracted=true` + `retracted_at`，保留历史。"""
 
-    session = _require_session(session)
-    network = model.load_network(session)
+    entity = _require_entity(entity)
+    network = model.load_network(entity)
     node = next((item for item in network["nodes"] if item["node_id"] == node_id), None)
     if node is None:
         raise NetworkOpError(f"节点不存在：{node_id}")
@@ -190,53 +196,54 @@ def retract(
         for edge in network["edges"]
         if node_id in (edge["from"], edge["to"])
     ]
-    _save(session, network)
+    _save(entity, network)
     return _payload(
-        session,
+        entity,
         network,
         node=node,
         touching_edges=touching,
     )
 
 
-def _resolved_root(session: SessionRef) -> str:
-    """session 的物理根（归一化比较用；解析失败退化为字符串路径）。"""
+def _resolved_root(entity: Any) -> str:
+    """实体的物理根（归一化比较用；解析失败退化为字符串路径）。"""
 
     try:
-        return os.path.normcase(os.path.realpath(str(session.root)))
+        return os.path.normcase(os.path.realpath(str(entity.root)))
     except OSError:  # pragma: no cover - 极端路径错误
-        return os.path.normcase(str(session.root))
+        return os.path.normcase(str(entity.root))
 
 
 def fork(
-    target: SessionRef,
-    source: SessionRef,
+    target: Any,
+    source: Any,
     node_id: str,
     *,
     forked_at: str | None = None,
 ) -> dict[str, Any]:
-    """把源 session 网络里的一个节点复制进目标 session 网络（**只读源网络**）。
+    """把源网络里的一个节点复制进目标网络（**只读源网络**）。
 
     - 复制 `type` / `label` / `props` / `refs`，保留原 `created_at`；
     - 强制写 `forked_from`（**source_project_id** + source_network_id + source_session_id
-      + source_node_id）与 `forked_at`——跨 session 引用的唯一合法通道是 fork；
-      `session_id` 只在项目内唯一（同一 Space 的两个项目可有同名 session），故来源
-      坐标必须带 `project_id` 才能唯一定位（P2.3 终修 P2-1）；
+      + source_node_id）与 `forked_at`——跨实体引用的唯一合法通道是 fork；
+      `session_id`（宿主实体 id）只在项目内唯一（同一 Space 的两个项目可有同名实体），
+      故来源坐标必须带 `project_id` 才能唯一定位（P2.3 终修 P2-1）；
     - 目标网络里生成全新 `node_id`（本地命名空间独立，来源靠 `forked_from`）；
-    - 同 session 判重按**解析出的物理 root**（同根才拒），不按 session_id 字符串；
+    - 同实体判重按**解析出的物理 root**（同根才拒），不按 id 字符串；
     - 已撤回的源节点拒绝复制（撤回内容不再向外传播）。
     """
 
-    target = _require_session(target, "target")
-    source = _require_session(source, "source")
+    target = _require_entity(target, "target")
+    source = _require_entity(source, "source")
     if _resolved_root(target) == _resolved_root(source):
+        same_label = "session" if getattr(source, "kind", "session") == "session" else source.kind
         raise NetworkOpError(
-            f"fork 的源与目标是同一个 session（同根 {source.root}）："
-            f"{source.session_id}（同网络内请直接 add_node）"
+            f"fork 的源与目标是同一个 {same_label}（同根 {source.root}）："
+            f"{source.entity_id}（同网络内请直接 add_node）"
         )
     if source.project_ref is None:
         raise NetworkOpError(
-            f"源 session 缺少所属项目，无法确定 fork 来源项目坐标：{source.session_id}"
+            f"源 {source.kind} 缺少所属项目，无法确定 fork 来源项目坐标：{source.entity_id}"
             "（forked_from.project_id 必需，跨项目引用要能唯一定位来源）"
         )
     source_project_id = source.project_ref.project_id
@@ -278,7 +285,9 @@ def fork(
         node=node,
         source={
             "project_id": source_project_id,
-            "session_id": source.session_id,
+            "kind": source.kind,
+            "session_id": source.entity_id,
+            "entity_id": source.entity_id,
             "network_id": source_network["network_id"],
             "node_id": source_node["node_id"],
             "path": str(source.network_path),
@@ -287,7 +296,7 @@ def fork(
 
 
 def import_nodes(
-    target: SessionRef,
+    target: Any,
     *,
     nodes: Sequence[Mapping[str, Any]],
     edges: Sequence[Mapping[str, Any]] = (),
@@ -307,7 +316,7 @@ def import_nodes(
     整批**一次物化**（避免 N 次全量写，P2.3 初审 P3-6 写放大口径）。
     """
 
-    target = _require_session(target, "target")
+    target = _require_entity(target, "target")
     network = model.load_network(target)
     existing = [node["node_id"] for node in network["nodes"]]
     created: list[dict[str, Any]] = []
