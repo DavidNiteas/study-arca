@@ -64,13 +64,22 @@ def show_session(session: SessionRef) -> dict[str, Any]:
 
     page_paths: dict[str, str] = {}
     page_titles: dict[str, str] = {}
+    model_loaded = False
     if session.project_ref is not None:
         model, page_paths = _substrate.load_model(session.project_ref.space_ref)
         page_titles = {page_id: record.title for page_id, record in model.pages.items()}
+        model_loaded = True
 
     parts = []
     for part, descriptor in card["parts"].items():
         page_id = descriptor["page_id"]
+        if model_loaded and page_id not in page_titles:
+            # P3-4：卡与物理树不一致不中断（show 仍给出卡内容），但必须如实告警
+            print(
+                f"[WARN] session {card['session_id']} 的 part {part!r} 落点缺失："
+                f"page {page_id} 不在 Page 树中（卡与物理树不一致）",
+                file=sys.stderr,
+            )
         parts.append(
             {
                 "part": part,

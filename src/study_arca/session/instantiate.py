@@ -60,9 +60,9 @@ def _slug_from(title: str, slug: str | None) -> str:
 
 
 def _part_dirname(part: str, used: set[str]) -> str:
-    """part → 物理目录名（取 part 末段；同级重名追加 `-2`）。"""
+    """part → 物理目录名（末段安全化；同级重名追加 `-2`）。"""
 
-    base = re.sub(r"[^a-z0-9-]+", "-", part.split(".")[-1].lower()).strip("-") or "part"
+    base = template_mod.part_dirname(part)
     candidate = base
     index = 2
     while candidate in used:

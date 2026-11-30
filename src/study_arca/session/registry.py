@@ -68,6 +68,13 @@ class RegisteredTemplate:
 
 
 def _read_template_file(path: Path) -> Template:
+    """读一个模板文件并校验**文件名与内容一致**（P2.2 终修 P2-1）。
+
+    文件名是查找键（`<id>.<version>.json`），内容是权威身份；两者不一致会让
+    「按文件名找到的模板」和「实例里钉的 id/version」永远对不上（按内容 id 查不到、
+    按文件名查到的又不是它），故此处直接拒。`load` 与 `rows` 都走这里。
+    """
+
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -76,7 +83,17 @@ def _read_template_file(path: Path) -> Template:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
         raise TemplateError(f"模板文件不是合法 JSON：{path}（{exc}）") from exc
-    return parse_template(data)
+    template = parse_template(data)
+    parsed = parse_filename(path.name)
+    if parsed is not None:
+        file_id, file_version = parsed
+        if template.template_id != file_id or template.version != file_version:
+            raise TemplateError(
+                f"模板文件名与内容不一致：{path.name}"
+                f"（文件名 {file_id}@{file_version}，内容 {template.template_id}@{template.version}）；"
+                "请改文件名或改内容里的 id/version"
+            )
+    return template
 
 
 class TemplateRegistry:
@@ -155,6 +172,18 @@ class TemplateRegistry:
 
     # -- 查找 ---------------------------------------------------------------
 
+    def _shadow_hint(self, template_id: str, version: str, *, current_index: int) -> str:
+        """近层遮蔽提示：更远层有该 id@version 但被近层同 id 挡住时给出说明（P3-2）。"""
+
+        levels = self.level_dirs()
+        for level, directory in levels[current_index + 1 :]:
+            if not directory.is_dir():
+                continue
+            if (directory / filename_for(template_id, version)).is_file():
+                nearer = levels[current_index][0]
+                return f"（{level} 层有 {version}，被 {nearer} 层同 id 遮蔽；请显式在 {level} 层操作或改名）"
+        return ""
+
     def load(self, template_id: str, version: str | None = None) -> RegisteredTemplate:
         """按近优先查找模板；`version=None` 时取该层最高版本。"""
 
@@ -164,7 +193,7 @@ class TemplateRegistry:
             raise TemplateError(f"模板 version 形态非法：{version!r}")
 
         searched: list[str] = []
-        for level, directory in self.level_dirs():
+        for index, (level, directory) in enumerate(self.level_dirs()):
             searched.append(f"{level}:{directory}")
             if not directory.is_dir():
                 continue
@@ -180,8 +209,9 @@ class TemplateRegistry:
                 picked = [item for item in matches if item[0].version == str(version)]
                 if not picked:
                     known = ", ".join(sorted(item[0].version for item in matches))
+                    hint = self._shadow_hint(template_id, str(version), current_index=index)
                     raise TemplateError(
-                        f"模板 {template_id} 在 {level} 层没有版本 {version}（已有：{known}）"
+                        f"模板 {template_id} 在 {level} 层没有版本 {version}（已有：{known}）{hint}"
                     )
                 template, path = picked[0]
             else:

@@ -235,6 +235,17 @@ def cmd_session(args) -> int:
                 raise ProjectError("session new 需要 --template <stl-id>（先定义再使用）")
             if not args.title:
                 raise ProjectError("session new 需要 --title")
+            # P3-6：在 session 目录内执行时如实说明「没在父 session 下建」
+            try:
+                enclosing = refs_mod.find_ancestor_session(Path.cwd())
+            except RefError:
+                enclosing = None
+            if enclosing is not None:
+                print(
+                    f"[INFO] 当前位于 session {enclosing.session_id} 目录内；"
+                    "嵌套创建未在 CLI 暴露，本次已建为项目顶层 session",
+                    file=sys.stderr,
+                )
             project = refs_mod.resolve_project(args.target)
             payload = session_instantiate.instantiate(
                 project,

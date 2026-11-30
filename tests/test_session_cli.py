@@ -231,6 +231,37 @@ class SessionCliTests(CliTestCase):
         self.assertIn("[WARN]", err)
         self.assertEqual(self.single_json(out)["count"], 1)
 
+    def test_new_inside_session_dir_prints_nested_info(self):
+        """P3-6：在 session 目录内 new → INFO 说明没在父 session 下建。"""
+
+        self.register()
+        parent = self.run_ok(
+            ["session", "new", str(self.project_root), "--template", "stl-demo",
+             "--title", "父", "--slug", "parent"]
+        )
+        parent_dir = Path(parent["session_ref"])
+        with contextlib.chdir(parent_dir):
+            code, out, err = self.run_cli(
+                ["session", "new", str(self.project_root), "--template", "stl-demo",
+                 "--title", "子", "--slug", "child"]
+            )
+        self.assertEqual(code, 0, err)
+        child = self.single_json(out)
+        self.assertIn("[INFO]", err)
+        self.assertIn(parent["session_id"], err)
+        self.assertIn("顶层 session", err)
+        # 顶层建：目录直属项目，不在父 session 目录里
+        self.assertEqual(Path(child["session_ref"]).parent, self.project_root)
+
+    def test_new_outside_session_dir_has_no_nested_info(self):
+        self.register()
+        code, out, err = self.run_cli(
+            ["session", "new", str(self.project_root), "--template", "stl-demo",
+             "--title", "普通", "--slug", "plain"]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("[INFO]", err)
+
     def test_duplicate_slug_fails(self):
         self.register()
         argv = ["session", "new", str(self.project_root), "--template", "stl-demo",

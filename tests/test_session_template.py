@@ -22,7 +22,6 @@ from study_arca.session.errors import TemplateError
 
 class TemplateParseTests(unittest.TestCase):
     """模板文档 → 值对象（纯解析，不碰文件系统）。"""
-
     def test_draft_example_from_research_doc_parses(self):
         """research/p2-session-design.md §5.1 草案形态可直接解析。"""
 
@@ -147,8 +146,111 @@ class TemplateParseTests(unittest.TestCase):
         self.assertIsNone(template_mod.parse_filename("demo.1.json"))
 
 
+class ReservedDirnameTests(unittest.TestCase):
+    """P1-1 终修：需要物理目录的部分，末段名不得撞底座保留名（注册即拒）。"""
+
+    def _with_section(self, part: str, policy: str) -> dict:
+        sections = template_data()["sections"] + [section(part, policy)]
+        return template_data(sections=sections)
+
+    def test_own_page_part_with_reserved_dirname_is_rejected(self):
+        with self.assertRaises(TemplateError) as ctx:
+            template_mod.parse_template(self._with_section("extra.files", "own-page"))
+        message = str(ctx.exception)
+        self.assertIn("保留名", message)
+        self.assertIn("files", message)
+
+    def test_sub_pages_part_with_reserved_dirname_is_rejected(self):
+        with self.assertRaises(TemplateError) as ctx:
+            template_mod.parse_template(self._with_section("extra.files", "sub-pages"))
+        self.assertIn("保留名", str(ctx.exception))
+
+    def test_inline_part_with_reserved_dirname_is_allowed(self):
+        # inline 不生成独立目录，保留名约束不适用
+        template = template_mod.parse_template(self._with_section("extra.files", "inline"))
+        self.assertEqual(template.section("extra.files").page_policy, "inline")
+
+    def test_dotted_segment_takes_last_segment_only(self):
+        # 目录基名取末段：`extra.page.json` → `json`（不撞底座页级产物，放行）
+        self.assertEqual(template_mod.part_dirname("extra.page.json"), "json")
+        template = template_mod.parse_template(self._with_section("extra.page.json", "own-page"))
+        self.assertEqual(template.section("extra.page.json").page_policy, "own-page")
+
+    def test_reserved_entry_names_cover_layout_constants(self):
+        """漂移护栏：保留名集合必须覆盖承载层 layout 的页级条目常量。"""
+
+        from arca_wiki.adapters.filesystem import layout as wiki_layout
+
+        required = {
+            wiki_layout.FILES_DIR,
+            wiki_layout.SPACE_DIR,
+            wiki_layout.PAGE_META_NAME,
+            wiki_layout.PLAIN_BODY_NAME,
+            wiki_layout.RICH_BODY_NAME,
+            wiki_layout.MANUAL_ARCHIVE_NAME,
+        }
+        self.assertEqual(required - template_mod.RESERVED_PAGE_ENTRY_NAMES, set())
+
+    def test_instantiate_guard_uses_same_dirname_source(self):
+        # 校验与落目录同源：instantiate 的目录名生成器就是 template.part_dirname
+        from study_arca.session import instantiate as instantiate_mod
+
+        used: set[str] = set()
+        self.assertEqual(
+            instantiate_mod._part_dirname("body.progress", used),
+            template_mod.part_dirname("body.progress"),
+        )
+        self.assertEqual(instantiate_mod._part_dirname("body.progress", used), "progress-2")
+
+
 class RegistryTests(SessionWorkspaceTest):
     """项目级 `.templates/` + arca 级 `templates/`，近优先。"""
+
+    def test_filename_content_mismatch_is_rejected_by_load(self):
+        """P2-1 终修：文件名 `<id>.<version>.json` 与内容 id/version 不一致即拒。"""
+
+        directory = self.project_root / ".templates"
+        directory.mkdir(parents=True)
+        mismatched = template_data(template_id="stl-b", version="7")
+        (directory / "stl-a.1.json").write_text(
+            json.dumps(mismatched, ensure_ascii=False), encoding="utf-8"
+        )
+        with self.assertRaises(TemplateError) as ctx:
+            self.registry().load("stl-a", "1")
+        message = str(ctx.exception)
+        self.assertIn("文件名与内容不一致", message)
+        self.assertIn("stl-a@1", message)
+        self.assertIn("stl-b@7", message)
+        # 按内容 id 也查不到（不是「换个名字就能用」）
+        with self.assertRaises(TemplateError):
+            self.registry().load("stl-b")
+
+    def test_filename_content_mismatch_listed_as_invalid_by_rows(self):
+        directory = self.project_root / ".templates"
+        directory.mkdir(parents=True)
+        (directory / "stl-a.1.json").write_text(
+            json.dumps(template_data(template_id="stl-b", version="7"), ensure_ascii=False),
+            encoding="utf-8",
+        )
+        payload = self.registry().rows()
+        self.assertEqual(payload["templates"], [])
+        self.assertEqual(len(payload["invalid"]), 1)
+        self.assertIn("文件名与内容不一致", payload["invalid"][0]["error"])
+
+    def test_shadowed_version_hint_points_at_farther_level(self):
+        """P3-2：请求被近层遮蔽的版本时，报错要说明远层其实有。"""
+
+        self.register(template_data(version="2"), level="arca")
+        self.register(template_data(version="1"))
+        with self.assertRaises(TemplateError) as ctx:
+            self.registry().load("stl-demo", "2")
+        message = str(ctx.exception)
+        self.assertIn("arca", message)
+        self.assertIn("遮蔽", message)
+        # 未被遮蔽时不该出现误导性提示
+        with self.assertRaises(TemplateError) as ctx2:
+            self.registry().load("stl-demo", "9")
+        self.assertNotIn("遮蔽", str(ctx2.exception))
 
     def test_project_register_writes_hidden_sidecar_dir(self):
         row = self.register()

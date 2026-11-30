@@ -50,6 +50,17 @@ DEFAULT_TITLES = {
     "archive": "归档",
 }
 
+#: Page 目录里的底座保留条目名：part 末段同名会让部分页写进底座自己的条目
+#: （`files/` = 附属文件区；`page.json`/`index.md`/… = 页级产物；`.wiki` = 控制区）。
+#: 与承载层 `arca_wiki.adapters.filesystem.layout` 的常量对齐——由
+#: `test_reserved_entry_names_cover_layout_constants` 钉住，漂移即测试失败。
+RESERVED_PAGE_ENTRY_NAMES = frozenset(
+    {"files", ".wiki", "page.json", "index.md", "content.json", "index.manual.md"}
+)
+
+#: 需要物理目录的 page_policy（会生成 `<session>/<part 末段>/`，故受保留名约束）
+DIRECTORY_PAGE_POLICIES = ("own-page", "sub-pages")
+
 
 @dataclass(frozen=True)
 class Section:
@@ -227,6 +238,14 @@ def parse_template(data: Any) -> Template:
     return template
 
 
+def part_dirname(part: str) -> str:
+    """part → 物理目录基名（末段 + 文件系统安全化；与 :mod:`.instantiate` 的落目录同源）。"""
+
+    base = part.split(".")[-1].lower()
+    cleaned = re.sub(r"[^a-z0-9-]+", "-", base).strip("-")
+    return cleaned or "part"
+
+
 def validate_template(template: Template) -> None:
     """骨架与结构校验（注册即拒；01 §2.9.1「可扩展、不可删减」）。"""
 
@@ -246,6 +265,17 @@ def validate_template(template: Template) -> None:
         if not seen[part].required:
             raise TemplateError(
                 f"骨架部分必须 required=true：{part!r}（骨架是元类不变量，不是可选配置）"
+            )
+    # 需要物理目录的部分：末段名不得撞底座保留条目（P2.2 终修 P1-1）
+    for section in template.sections:
+        if section.page_policy not in DIRECTORY_PAGE_POLICIES:
+            continue
+        dirname = part_dirname(section.part)
+        if dirname in RESERVED_PAGE_ENTRY_NAMES:
+            raise TemplateError(
+                f"section {section.part!r}（page_policy={section.page_policy}）的物理目录名 "
+                f"{dirname!r} 与载体保留名冲突（保留：{', '.join(sorted(RESERVED_PAGE_ENTRY_NAMES))}）；"
+                "会写进底座自己的条目里（如 files/ 附属文件区），请改 section 名"
             )
 
 

@@ -336,6 +336,29 @@ class QueryTests(SessionWorkspaceTest):
                          "p-20261130-demo/ses-20261130-show/progress")
         self.assertEqual(parts["body.progress"]["page_title"], "规划与进展")
 
+    def test_show_warns_on_missing_part_page(self):
+        """P3-4：卡内 part 落点不在 Page 树里 → stderr 告警但不中断 show。"""
+
+        self.register()
+        created = self.instantiate(template_id="stl-demo", title="缺页", slug="gap")
+        session = self.session_ref(created)
+        card = card_mod.load_card(session)
+        card["parts"]["body.goal"] = {"page_id": "page_missing", "section": None}
+        card_mod.write_card(session, card)
+
+        import contextlib
+        import io
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            payload = query.show_session(session)
+        self.assertIn("[WARN]", err.getvalue())
+        self.assertIn("body.goal", err.getvalue())
+        self.assertIn("page_missing", err.getvalue())
+        rows = {row["part"]: row for row in payload["parts"]}
+        self.assertIsNone(rows["body.goal"]["path"])
+        self.assertEqual(payload["session_id"], created["session_id"])
+
     def test_lifecycle_round_trip_through_card_file(self):
         self.register()
         created = self.instantiate(template_id="stl-demo", title="挂起", slug="susp")
