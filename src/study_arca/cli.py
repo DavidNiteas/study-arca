@@ -219,12 +219,14 @@ def cmd_project(args) -> int:
 
 
 def cmd_session(args) -> int:
-    """`sa session new|list|show`：模板 → Page 子树 + 卡（P2.2）。
+    """`sa session new|list|show|archive|versions|cite`：session 元类（P2.2）+ 归档（P2.4）。
 
     输出遵循 P2.1 惯例：成功为**单行 JSON**；语义拒绝走 `ProjectError`（退出码 2）。
     """
 
     from . import refs as refs_mod
+    from .network.errors import NetworkError
+    from .session import archive as session_archive
     from .session import instantiate as session_instantiate
     from .session import query as session_query
     from .session.errors import SessionError
@@ -261,12 +263,36 @@ def cmd_session(args) -> int:
         elif args.action == "show":
             session = refs_mod.resolve_session(args.target)
             payload = {"status": "ok", "command": "session show", **session_query.show_session(session)}
+        elif args.action == "archive":
+            session = refs_mod.resolve_session(args.target)
+            payload = session_archive.publish(
+                session, parts=args.part, note=args.note
+            )
+            payload = {"status": "committed", "command": "session archive", **payload}
+        elif args.action == "versions":
+            session = refs_mod.resolve_session(args.target)
+            payload = session_archive.versions(session)
+            payload = {"status": "ok", "command": "session versions", **payload}
+        elif args.action == "cite":
+            if not args.source:
+                raise ProjectError("session cite 需要 --from <源 session>")
+            if not args.archive_version:
+                raise ProjectError(
+                    "session cite 需要 --version <vN>（引用具体版本；"
+                    "源有哪些版本看 `sa session versions`）"
+                )
+            target = refs_mod.resolve_session(args.target)
+            source_session = refs_mod.resolve_session(args.source)
+            source_ref = refs_mod.ArchiveRef(source_session, args.archive_version)
+            payload = session_archive.cite(target, source_ref, args.node)
+            payload = {"status": "committed", "command": "session cite", **payload}
         else:  # pragma: no cover - argparse 已限定取值
             raise ProjectError(f"未知 session 操作：{args.action}")
-    except (SessionError, RefError) as exc:
+    except (SessionError, RefError, NetworkError) as exc:
         raise ProjectError(str(exc)) from exc
     _emit(payload)
     return 0
+
 
 
 def cmd_network(args) -> int:
@@ -348,6 +374,15 @@ def cmd_template(args) -> int:
             payload = registry.register(
                 template, level=args.level or default_level, force=args.force
             )
+            if payload.get("overwritten"):
+                previous = payload.get("previous_sha256") or "<未知>"
+                print(
+                    f"[WARN] 已覆盖同版本模板 {payload['template_id']}@{payload['version']}："
+                    f"sha256 {previous[:12]}… → {(payload.get('sha256') or '')[:12]}…。"
+                    "此后**新实例**的语义随之改变；既有实例卡里的 template_sha256 与当前文件"
+                    "不一致时 `sa session show` 会报漂移警告（历史实例不会自动更新）",
+                    file=sys.stderr,
+                )
             payload = {"status": "committed", "command": "template register", **payload}
         else:
             payload = {"status": "ok", "command": "template list", **registry.rows()}
@@ -1417,19 +1452,43 @@ def build_parser() -> argparse.ArgumentParser:
     project.set_defaults(func=cmd_project)
 
     session = sub.add_parser(
-        "session", help="session 元类实例：new 按模板实例化，list 列出，show 查看"
+        "session",
+        help=(
+            "session 元类实例：new 按模板实例化，list 列出，show 查看，"
+            "archive 发布归档切片，versions 归档版本链，cite 引用他人归档（fork）"
+        ),
     )
-    session.add_argument("action", choices=["new", "list", "show"])
+    session.add_argument("action", choices=["new", "list", "show", "archive", "versions", "cite"])
     session.add_argument(
         "target",
         nargs="?",
         default=None,
-        help="项目目录/ID（new/list）或 session 目录/ID（show）；省略则自祖先发现",
+        help=(
+            "项目目录/ID（new/list）或 session 目录/ID（show/archive/versions；"
+            "cite 时为**目标** session）"
+        ),
     )
     session.add_argument("--template", default=None, help="session-like 模板 id（必须先注册）")
     session.add_argument("--template-version", default=None, help="钉住模板版本（缺省取最高版本）")
     session.add_argument("--title", default=None)
     session.add_argument("--slug", default=None, help="session_id 的 slug（缺省由标题派生）")
+    session.add_argument(
+        "--part",
+        action="append",
+        default=None,
+        help="部分归档：只归档该 part（可重复；省略 = 整归档）",
+    )
+    session.add_argument("--note", default=None, help="发布者声明：这段内容为什么可以拿去用")
+    session.add_argument("--from", dest="source", default=None, help="cite：源 session")
+    session.add_argument(
+        "--version", dest="archive_version", default=None, help="cite：引用的归档版本（vN）"
+    )
+    session.add_argument(
+        "--node",
+        action="append",
+        default=None,
+        help="cite：只引用切片里的这些节点（可重复；省略 = 全部非撤回节点）",
+    )
     session.set_defaults(func=cmd_session)
 
     network_cli = sub.add_parser(
