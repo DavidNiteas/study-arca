@@ -94,12 +94,12 @@ class NarrativeEntityCliTests(NarrativeCliCase):
         )
         self.assertEqual(created["status"], "committed")
         self.assertEqual(created["command"], "section new")
-        self.assertEqual(created["entity_id"], "sec-20261130-one")
+        self.assertRegex(created["entity_id"], r"^sec-\d{8}-one$")
         self.assertEqual(created["kind"], "section")
 
         listing = self.run_ok(["section", "list", str(self.project_root)])
         self.assertEqual(listing["count"], 1)
-        self.assertEqual(listing["entities"][0]["entity_id"], "sec-20261130-one")
+        self.assertEqual(listing["entities"][0]["entity_id"], created["entity_id"])
 
         with contextlib.chdir(self.project_root):
             shown = self.run_ok(["section", "show", created["entity_id"]])
@@ -218,7 +218,7 @@ class NarrativeEntityCliTests(NarrativeCliCase):
         )
         entity_path = str(Path(created["entity_ref"]))
         init = self.run_ok(["network", "init", entity_path])
-        self.assertEqual(init["network_id"], "net-20261130-net")
+        self.assertRegex(init["network_id"], r"^net-\d{8}-net$")
         shown = self.run_ok(["network", "show", entity_path])
         self.assertEqual(shown["node_count"], 0)
         code, out, err = self.run_cli(["network", "lint", entity_path])
