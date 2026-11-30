@@ -17,8 +17,10 @@
 
 **Session 定稿（P2.2）**：`session_id` 收窄为 `ses-YYYYMMDD-<slug>`（与 `project_id`
 `p-YYYYMMDD-slug` 同一可读前缀风格，见 01 §2.2 身份双轨），`SessionRef` 具备落点
-（显式目录或 `project_ref` + id）并能经发现链解析。Network 的 id 形态仍是临时口径
-（P2.3 定稿后收窄），见模块常量注释。
+（显式目录或 `project_ref` + id）并能经发现链解析。**Network 定稿（P2.3）**：
+`network_id` 收窄为 `net-YYYYMMDD-<slug>`，每个 session 至多一个网络（单文件
+`files/network.json`，01 §2.9.2），故 id 由所属 session_id 一一派生
+（:func:`network_id_for_session`），`NetworkRef` 的落点也由 `SessionRef` 推出。
 """
 
 from __future__ import annotations
@@ -34,6 +36,8 @@ __all__ = [
     "ARCA_META_NAME",
     "ARCA_SCHEMA",
     "NETWORK_ID_RE",
+    "NETWORK_REL",
+    "NETWORK_SCHEMA",
     "PROJECT_ID_RE",
     "PROJECT_RECORD_NAME",
     "PROJECT_SCHEMA",
@@ -64,6 +68,7 @@ __all__ = [
     "read_arca_meta",
     "read_project_record",
     "read_session_card",
+    "network_id_for_session",
     "register_space_in_cache",
     "resolve_arca",
     "resolve_project",
@@ -86,6 +91,9 @@ PROJECT_SCHEMA = "sa.project/1"
 #: Session 卡文件名与 schema（P2.2 定稿：卡落 `files/session.json`，File 权威，01 §2.9.3）
 SESSION_CARD_REL = Path("files") / "session.json"
 SESSION_CARD_SCHEMA = "arca.session/1"
+#: 推理网络单文件与 schema（P2.3 定稿：`files/network.json` 在 session 根页内，File 权威）
+NETWORK_REL = Path("files") / "network.json"
+NETWORK_SCHEMA = "arca.network/1"
 #: 本机短名缓存（可重建，非权威，§2.2 arca 规则 3）
 SPACES_CACHE_SCHEMA = "sa.spaces-cache/1"
 
@@ -102,8 +110,9 @@ _SPACE_ID_RE = re.compile(r"^space_[A-Za-z0-9_-]+$")
 SESSION_ID_RE = re.compile(r"^ses-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")
 #: session-like 模板 id 形态（P2.2）：`stl-<slug>`；与模板文件名 `<id>.<version>.json` 互推。
 TEMPLATE_ID_RE = re.compile(r"^stl-[a-z0-9][a-z0-9-]{0,63}$")
-#: Network id 的**临时**形态（P2.3 定稿后收窄；见模块 docstring）
-NETWORK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+#: `network_id` 形态（P2.3 定稿）：`net-YYYYMMDD-<slug>`，与所属 `session_id` 一一对应
+#: （`ses-` ↔ `net-` 只换前缀；单文件一网络，01 §2.9.2）。
+NETWORK_ID_RE = re.compile(r"^net-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")
 
 #: 非 ASCII 名字转 slug 失败时的稳定短哈希兜底长度（与 wiki `_space_id_for` 同法）
 _FALLBACK_HASH_CHARS = 8
@@ -285,6 +294,12 @@ class SessionRef:
 
         return self.root / SESSION_CARD_REL
 
+    @property
+    def network_path(self) -> Path:
+        """推理网络的物理位置：`<session>/files/network.json`（File 权威，01 §2.9.2）。"""
+
+        return self.root / NETWORK_REL
+
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"session_id": self.session_id}
         if self.project_ref is not None:
@@ -296,9 +311,11 @@ class SessionRef:
 
 @dataclass(frozen=True)
 class NetworkRef:
-    """推理网络引用（值类型 + id 校验；解析落 P2.3）。
+    """推理网络引用：`network_id`（`net-YYYYMMDD-slug`）+ 可选所属 session。
 
-    Network 住在某个 Session 的 Page 组内（§2.9.2），故可选挂 session_ref。
+    Network 住在某个 Session 的 Page 组内（01 §2.9.2：单文件 `files/network.json`），
+    `network_id` 由 `session_id` 派生（:func:`network_id_for_session`），落点同样由
+    `SessionRef` 推出；独立网络（无 session）只做值校验，不解析落点。
     """
 
     network_id: str
@@ -307,10 +324,21 @@ class NetworkRef:
     def __post_init__(self) -> None:
         if not isinstance(self.network_id, str) or not NETWORK_ID_RE.match(self.network_id):
             raise RefError(
-                f"network_id 形态非法：{self.network_id!r}（临时口径：小写 slug，P2.3 定稿后收窄）"
+                f"network_id 形态非法：{self.network_id!r}（应为 net-YYYYMMDD-<小写 slug>）"
             )
         if self.session_ref is not None and not isinstance(self.session_ref, SessionRef):
             raise RefError(f"session_ref 必须是 SessionRef：{self.session_ref!r}")
+
+    @property
+    def network_path(self) -> Path:
+        """网络的物理位置：`<session>/files/network.json`（File 权威）。"""
+
+        if self.session_ref is None:
+            raise RefError(
+                f"NetworkRef 缺少所属 session，无法推出落点：{self.network_id}"
+                "（network 属 session，01 §2.9.2）"
+            )
+        return self.session_ref.root / NETWORK_REL
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"network_id": self.network_id}
@@ -378,6 +406,20 @@ def normalize_short_name(value: str) -> str:
     """Space 短名规范化：slug 化后过 `[a-z0-9-]` 校验。"""
 
     return _require_short_name(slugify(_text(value, "name")))
+
+
+def network_id_for_session(session_id: str) -> str:
+    """`session_id` → 所属 `network_id`（`ses-` 换 `net-`，日期与 slug 原样保留）。
+
+    每个 session 至多一个网络（单文件 `files/network.json`，01 §2.9.2），所以网络 id
+    是 session id 的确定性派生而非独立命名——同一 session 永远指向同一网络，网络也
+    永远能反查到所属 session（`network.json` 的 `session_id` 字段）。
+    """
+
+    sid = _text(session_id, "session_id")
+    if not SESSION_ID_RE.match(sid):
+        raise RefError(f"session_id 形态非法：{sid!r}（应为 ses-YYYYMMDD-<小写 slug>）")
+    return "net-" + sid[len("ses-"):]
 
 
 def slugify(value: str) -> str:

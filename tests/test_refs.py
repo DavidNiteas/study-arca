@@ -85,16 +85,31 @@ class RefValueTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 with self.assertRaises(RefError):
                     SessionRef(session_id=bad)
+        # P2.3 定稿：network_id 收窄为 net-YYYYMMDD-<小写 slug>，与 session_id 一一派生
+        for bad in ("network.main", "net-2026-demo", "net-20261130-Demo", "ses-20261130-demo"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(RefError):
+                    NetworkRef(network_id=bad)
+        self.assertEqual(
+            refs.network_id_for_session("ses-20261130-demo"), "net-20261130-demo"
+        )
         space = SpaceRef(root=Path("/tmp/space"))
         project = ProjectRef(space_ref=space, project_id="p-20261130-demo")
         session = SessionRef(session_id="ses-20261130-demo", project_ref=project)
-        network = NetworkRef(network_id="network.main", session_ref=session)
+        network = NetworkRef(network_id="net-20261130-demo", session_ref=session)
         self.assertEqual(network.session_ref.project_ref.project_id, "p-20261130-demo")
         self.assertEqual(session.root, Path("/tmp/space/p-20261130-demo/ses-20261130-demo"))
         self.assertEqual(
             session.card_path,
             Path("/tmp/space/p-20261130-demo/ses-20261130-demo/files/session.json"),
         )
+        self.assertEqual(
+            session.network_path,
+            Path("/tmp/space/p-20261130-demo/ses-20261130-demo/files/network.json"),
+        )
+        self.assertEqual(network.network_path, session.network_path)
+        with self.assertRaises(RefError):
+            NetworkRef(network_id="net-20261130-demo").network_path
 
     def test_session_ref_can_carry_explicit_root(self):
         with self.assertRaises(RefError):
