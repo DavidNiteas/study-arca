@@ -269,6 +269,57 @@ def cmd_session(args) -> int:
     return 0
 
 
+def cmd_network(args) -> int:
+    """`sa network init|show|lint|trace|fork`：推理网络（P2.3）。
+
+    输出遵循 P2.1 惯例：成功为**单行 JSON**；语义拒绝走 `ProjectError`（退出码 2）。
+    `lint` 发现结构错误时退出码 1（对齐 `sa lint`：错误不是崩溃）；开放矛盾是报告项，
+    **不**影响退出码。
+    """
+
+    from . import refs as refs_mod
+    from .network import lint as network_lint
+    from .network import ops as network_ops
+    from .network import view as network_view
+    from .network.errors import NetworkError
+
+    try:
+        if args.action == "init":
+            session = refs_mod.resolve_session(args.target)
+            payload = network_ops.init_network(session)
+            payload = {"status": "committed", "command": "network init", **payload}
+        elif args.action == "show":
+            session = refs_mod.resolve_session(args.target)
+            payload = network_view.show_network(session)
+            payload = {"status": "ok", "command": "network show", **payload}
+        elif args.action == "lint":
+            session = refs_mod.resolve_session(args.target)
+            report = network_lint.lint_network(session)
+            _emit({"command": "network lint", **report})
+            return 1 if report["errors"] else 0
+        elif args.action == "trace":
+            if not args.node:
+                raise ProjectError("network trace 需要 --node <node_id>")
+            session = refs_mod.resolve_session(args.target)
+            payload = network_view.trace_network(session, args.node)
+            payload = {"status": "ok", "command": "network trace", **payload}
+        elif args.action == "fork":
+            if not args.source:
+                raise ProjectError("network fork 需要 --from <源 session>")
+            if not args.node:
+                raise ProjectError("network fork 需要 --node <源网络里的节点 id>")
+            target = refs_mod.resolve_session(args.target)
+            source = refs_mod.resolve_session(args.source)
+            payload = network_ops.fork(target, source, args.node)
+            payload = {"status": "committed", "command": "network fork", **payload}
+        else:  # pragma: no cover - argparse 已限定取值
+            raise ProjectError(f"未知 network 操作：{args.action}")
+    except (NetworkError, RefError) as exc:
+        raise ProjectError(str(exc)) from exc
+    _emit(payload)
+    return 0
+
+
 def cmd_template(args) -> int:
     """`sa template register|list`：session-like 模板的两级注册表（项目级 / arca 级）。"""
 
@@ -1380,6 +1431,21 @@ def build_parser() -> argparse.ArgumentParser:
     session.add_argument("--title", default=None)
     session.add_argument("--slug", default=None, help="session_id 的 slug（缺省由标题派生）")
     session.set_defaults(func=cmd_session)
+
+    network_cli = sub.add_parser(
+        "network",
+        help="推理网络：init 显式创建，show 摘要，lint 校验，trace 依据链回溯，fork 跨 session 复制",
+    )
+    network_cli.add_argument("action", choices=["init", "show", "lint", "trace", "fork"])
+    network_cli.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help="session 目录/ID（省略则自祖先发现；fork 时为目标 session）",
+    )
+    network_cli.add_argument("--node", default=None, help="节点 id（trace / fork 必填）")
+    network_cli.add_argument("--from", dest="source", default=None, help="源 session（fork 必填）")
+    network_cli.set_defaults(func=cmd_network)
 
     template_cli = sub.add_parser(
         "template", help="session-like 模板：register 注册（校验骨架），list 两级合并视图"

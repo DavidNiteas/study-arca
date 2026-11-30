@@ -81,6 +81,33 @@ class PackageBoundaryTests(unittest.TestCase):
                     offenders.append(path.name)
         self.assertEqual(offenders, [], "session 包不得使用子进程")
 
+    def test_network_package_touches_wiki_only_through_substrate(self):
+        # P2.3：network 包触 arca_wiki 只经单一入口模块 _substrate.py
+        package = PACKAGE / "network"
+        self.assertTrue(package.is_dir())
+        offenders = []
+        for path in _python_files(package):
+            if path.name == "_substrate.py":
+                continue
+            for module in _imported_modules(path):
+                top = _touched_module(module)
+                if top in {"arca_wiki", "arca_forge"}:
+                    offenders.append(f"{path.name} imports {module}")
+        self.assertEqual(
+            offenders, [], "network 包除 _substrate.py 外不得直接 import arca_wiki（分层铁律）"
+        )
+        # 反向守卫：_substrate.py 确实接通了承载层（防止空断言）
+        substrate = _imported_modules(package / "_substrate.py")
+        self.assertIn("arca_wiki", {_touched_module(module) for module in substrate})
+
+    def test_network_package_does_not_spawn_subprocesses(self):
+        offenders = []
+        for path in _python_files(PACKAGE / "network"):
+            for module in _imported_modules(path):
+                if _touched_module(module) == "subprocess":
+                    offenders.append(path.name)
+        self.assertEqual(offenders, [], "network 包不得使用子进程")
+
 
 class RenameResidueTests(unittest.TestCase):
     def test_no_legacy_sa_import_residue(self):
