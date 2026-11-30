@@ -2,17 +2,23 @@
 
 `list` 沿 P2.1 P3-6 惯例：坏卡在 stderr 告警但**不中断**列表——一个坏卡不该让整个
 项目看不见自己的其他 session。
+
+`show` 额外做**模板漂移检测**（P2.4 承接 P2.2 初审 P3-1）：卡里 `template_sha256` 与
+当前注册表里同 id 同版本文件的 sha256 不一致 → stderr `[WARN]`。同版本 `--force` 覆盖
+会改变后续新实例的语义，既有实例必须能看见自己「钉住的模板已经不是当初那份」。
 """
 
 from __future__ import annotations
 
+import hashlib
 import sys
+from pathlib import Path
 from typing import Any
 
 from .. import refs
 from ..refs import ProjectRef, SessionRef
 from . import _substrate, card as card_mod, lifecycle
-from .errors import CardError, SessionError
+from .errors import CardError, SessionError, TemplateError
 
 
 def _summary(card: dict[str, Any], root: Any) -> dict[str, Any]:
@@ -52,6 +58,50 @@ def list_sessions(project: ProjectRef) -> dict[str, Any]:
         "project_ref": str(project.root),
         "count": len(rows),
         "sessions": rows,
+    }
+
+
+def _template_drift(
+    card: dict[str, Any], project: ProjectRef | None
+) -> dict[str, Any] | None:
+    """卡钉住的模板摘要 vs 当前注册表文件摘要（不一致/已不在注册表 → 返回漂移说明）。
+
+    只读；`None` = 不漂移（或无法判定：老卡没有 `template_sha256`，或 session 无项目）。
+    """
+
+    pinned = card.get("template_sha256")
+    if not pinned or project is None:
+        return None
+    from .registry import TemplateRegistry
+
+    try:
+        registered = TemplateRegistry(project=project).load(
+            card["template_id"], card["template_version"]
+        )
+    except TemplateError as exc:
+        print(
+            f"[WARN] session {card['session_id']} 的模板 {card['template_id']}@"
+            f"{card['template_version']} 已不在注册表中（{exc}）；卡里钉住的 "
+            f"template_sha256={pinned[:12]}… 无法复核",
+            file=sys.stderr,
+        )
+        return {"drift": "unregistered", "pinned": pinned, "current": None}
+    current = hashlib.sha256(Path(registered.path).read_bytes()).hexdigest()
+    if current == pinned:
+        return None
+    print(
+        f"[WARN] session {card['session_id']} 的模板 {card['template_id']}@"
+        f"{card['template_version']} 内容已漂移：卡内 {pinned[:12]}… ≠ 当前 "
+        f"{current[:12]}…（{registered.path}）；同版本 --force 覆盖会改变新实例语义，"
+        "历史实例保持钉住的内容",
+        file=sys.stderr,
+    )
+    return {
+        "drift": "content_drift",
+        "pinned": pinned,
+        "current": current,
+        "path": str(registered.path),
+        "source": registered.level,
     }
 
 
@@ -96,6 +146,8 @@ def show_session(session: SessionRef) -> dict[str, Any]:
         "title": card["title"],
         "template_id": card["template_id"],
         "template_version": card["template_version"],
+        "template_sha256": card.get("template_sha256"),
+        "template_drift": _template_drift(card, session.project_ref),
         "parent": card["parent"],
         "lifecycle": lifecycle.derive(card),
         "archive": card["archive"],

@@ -24,6 +24,7 @@ arca 根不是 Space，`templates/` 可以照 01/§5.2 的写法直接放。两�
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -149,24 +150,37 @@ class TemplateRegistry:
         level: str = "project",
         force: bool = False,
     ) -> dict[str, Any]:
-        """校验骨架后把模板写进 `<level>/templates/<id>.<version>.json`。"""
+        """校验骨架后把模板写进 `<level>/templates/<id>.<version>.json`。
+
+        `force=True` 覆盖同 id 同版本的既有文件时，回执带 `overwritten`/`previous_sha256`
+        ——同版本覆盖会改变**后续新实例**的语义（既有实例卡里的 `template_sha256` 可用于
+        检出漂移）。告警文案归 CLI（库不打印），但事实必须如实报告。
+        """
 
         validate_template(template)
         directory = self.dir_for(level)
         path = directory / filename_for(template.template_id, template.version)
-        if path.is_file() and not force:
-            raise TemplateError(
-                f"模板已存在：{template.template_id}@{template.version}（{path}）；"
-                "确需覆盖请显式 --force（同 id 新版本请改 version）"
-            )
+        previous_sha: str | None = None
+        if path.is_file():
+            if not force:
+                raise TemplateError(
+                    f"模板已存在：{template.template_id}@{template.version}（{path}）；"
+                    "确需覆盖请显式 --force（同 id 新版本请改 version）"
+                )
+            previous_sha = hashlib.sha256(path.read_bytes()).hexdigest()
         directory.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(template.to_bytes())
+        payload = template.to_bytes()
+        path.write_bytes(payload)
+        digest = hashlib.sha256(payload).hexdigest()
         return {
             "template_id": template.template_id,
             "version": template.version,
             "name": template.name,
             "source": level,
             "path": str(path),
+            "sha256": digest,
+            "overwritten": previous_sha is not None,
+            "previous_sha256": previous_sha,
             "sections": [section.part for section in template.sections],
         }
 

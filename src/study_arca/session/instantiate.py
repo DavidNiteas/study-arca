@@ -189,6 +189,9 @@ def instantiate(
     registry = TemplateRegistry(project=project)
     registered = registry.load(template_id, template_version)
     template = registered.template
+    # P2.4（承接 P2.2 初审 P3-1）：把模板**文件字节**的 sha256 钉进卡——同版本 --force
+    # 覆盖后，既有实例能靠它检出「模板语义已漂移」（`sa session show` 报 [WARN]）。
+    template_sha256 = hashlib.sha256(registered.path.read_bytes()).hexdigest()
 
     if parent is not None:
         _parent_card, _parent_template, container_page = _parent_context(
@@ -302,6 +305,7 @@ def instantiate(
         session_id=session_id,
         template_id=template.template_id,
         template_version=template.version,
+        template_sha256=template_sha256,
         title=display_title,
         parts=parts,
         parent=(
@@ -339,6 +343,7 @@ def instantiate(
         "title": display_title,
         "template_id": template.template_id,
         "template_version": template.version,
+        "template_sha256": template_sha256,
         "template_source": registered.level,
         "root_page_id": root_page_id,
         "pages": pages,
