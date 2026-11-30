@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sa.program import (
+from study_arca.program import (
     _resolve_remote_url,
     attach_node,
     bundle_program,
@@ -19,7 +19,7 @@ from sa.program import (
     program_status,
     set_distribution,
 )
-from sa.project import ProjectError, new_project
+from study_arca.project import ProjectError, new_project
 
 
 def _repo(path: Path) -> None:
@@ -72,7 +72,7 @@ class ProgramTests(unittest.TestCase):
         remote = self.root / "program-remote.git"
         subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
         subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=program, check=True)
-        with mock.patch("sa.program._portable_remote_url", return_value=True):
+        with mock.patch("study_arca.program._portable_remote_url", return_value=True):
             with self.assertRaisesRegex(ProjectError, "不可取得|不可访问"):
                 set_distribution(program, "cloneable")
         subprocess.run(
@@ -81,7 +81,7 @@ class ProgramTests(unittest.TestCase):
             check=True,
             capture_output=True,
         )
-        with mock.patch("sa.program._portable_remote_url", return_value=True):
+        with mock.patch("study_arca.program._portable_remote_url", return_value=True):
             meta = set_distribution(program, "cloneable")
         self.assertEqual(meta["distribution"], "cloneable")
 

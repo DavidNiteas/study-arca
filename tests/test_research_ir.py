@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sa.cycle import load_cycle
-from sa.project import ProjectError, add_source, new_project
-from sa.research_ir import (
+from study_arca.cycle import load_cycle
+from study_arca.project import ProjectError, add_source, new_project
+from study_arca.research_ir import (
     build_research_ir,
     snapshot_research_ir,
     validate_research_ir,

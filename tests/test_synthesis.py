@@ -7,9 +7,9 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-from sa.cli import main
-from sa.project import ProjectError, new_project
-from sa.synthesis import (
+from study_arca.cli import main
+from study_arca.project import ProjectError, new_project
+from study_arca.synthesis import (
     apply_records,
     build_synthesis_report,
     create_snapshot,
@@ -19,7 +19,7 @@ from sa.synthesis import (
     synthesis_status,
     validate_synthesis,
 )
-from sa.workspace import add_provided_input
+from study_arca.workspace import add_provided_input
 
 
 class SynthesisTests(unittest.TestCase):

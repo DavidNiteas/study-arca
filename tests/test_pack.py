@@ -5,8 +5,8 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from sa.pack import pack_release
-from sa.project import ProjectError, new_project
+from study_arca.pack import pack_release
+from study_arca.project import ProjectError, new_project
 
 
 class PackTests(unittest.TestCase):

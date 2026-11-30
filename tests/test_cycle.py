@@ -5,10 +5,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sa.cycle import (SCHEMA, apply_records, capture, cycle_status, init_cycle,
+from study_arca.cycle import (SCHEMA, apply_records, capture, cycle_status, init_cycle,
                       ledger_path, load_cycle, validate, writer)
-from sa.evidence import lint_project
-from sa.project import ProjectError, new_project
+from study_arca.evidence import lint_project
+from study_arca.project import ProjectError, new_project
 
 
 class ResearchCycleTests(unittest.TestCase):
@@ -42,7 +42,7 @@ class ResearchCycleTests(unittest.TestCase):
                                dict(id='end1', type='round_close', round='r1', summary='Bounded audit ended', unresolved=['External data missing'])])
 
     def test_cli_default_and_stale_answer_status(self):
-        from sa.cli import build_parser
+        from study_arca.cli import build_parser
         self.assertEqual(build_parser().parse_args(['new', 'sample']).workflow, 'cycle')
         apply_records(self.p, dict(id='ans1', type='answer', round='r1', question='q1', status='answered', summary='Initial', materials=['a-approval'], limitations=[]))
         self.feedback()

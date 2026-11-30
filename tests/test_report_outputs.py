@@ -8,8 +8,8 @@ from pathlib import Path
 
 from PIL import Image
 
-from sa.project import ProjectError, new_project
-from sa.report_outputs import (
+from study_arca.project import ProjectError, new_project
+from study_arca.report_outputs import (
     build_report,
     convert_legacy_report,
     inspect_report_output,

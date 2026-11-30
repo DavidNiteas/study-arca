@@ -6,9 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sa.cli import main
-from sa.program import init_program
-from sa.project import ProjectError, resolve_workspace_root
+from study_arca.cli import main
+from study_arca.program import init_program
+from study_arca.project import ProjectError, resolve_workspace_root
 
 
 class ProgramRootTests(unittest.TestCase):
@@ -42,7 +42,7 @@ class ProgramRootTests(unittest.TestCase):
     def test_missing_program_is_actionable(self):
         product = self.root / "product"
         product.mkdir()
-        with patch("sa.project.REPO_ROOT", product), patch.dict(os.environ, {}, clear=True):
+        with patch("study_arca.project.REPO_ROOT", product), patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(ProjectError, "sa program init"):
                 resolve_workspace_root(cwd=self.root)
 
@@ -70,7 +70,7 @@ class ProgramRootTests(unittest.TestCase):
     def test_legacy_product_program_is_supported_with_warning(self):
         product = self.root / "product"
         program = init_program(product / "work-root", "work-root", "Legacy", git=False)
-        with patch("sa.project.REPO_ROOT", product), patch.dict(os.environ, {}, clear=True):
+        with patch("study_arca.project.REPO_ROOT", product), patch.dict(os.environ, {}, clear=True):
             selected = resolve_workspace_root(cwd=self.root / "elsewhere")
         self.assertEqual(selected.program, program.resolve())
         self.assertEqual(selected.source, "legacy-product-program")

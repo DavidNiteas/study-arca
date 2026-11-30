@@ -6,9 +6,9 @@ import zipfile
 from contextlib import redirect_stdout
 from io import StringIO
 
-from sa.cli import main
-from sa.project import ProjectError, new_project
-from sa.report_archive import (
+from study_arca.cli import main
+from study_arca.project import ProjectError, new_project
+from study_arca.report_archive import (
     create_report_archive,
     plan_report_archive,
     verify_report_archive,

@@ -6,12 +6,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sa.dialect import import_dialect, promote_dialect
-from sa.evidence import lint_project
-from sa.dialect import init_user_dialect
-from sa.project import ProjectError, new_project
-from sa.synthesis import build_synthesis_report, model_path, validate_synthesis
-from sa.workspace import (
+from study_arca.dialect import import_dialect, promote_dialect
+from study_arca.evidence import lint_project
+from study_arca.dialect import init_user_dialect
+from study_arca.project import ProjectError, new_project
+from study_arca.synthesis import build_synthesis_report, model_path, validate_synthesis
+from study_arca.workspace import (
     add_provided_input,
     add_reference,
     create_work_order,

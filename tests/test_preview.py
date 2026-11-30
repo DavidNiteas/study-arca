@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from sa.preview import inspect_native, make_contact_sheets, validate_preview
+from study_arca.preview import inspect_native, make_contact_sheets, validate_preview
 
 try:
     from pptx import Presentation

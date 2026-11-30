@@ -4,11 +4,11 @@ import json
 import tempfile
 import unittest
 
-from sa.cycle import apply_records, capture
-from sa.output_registry import apply_records as apply_outputs
-from sa.output_registry import init_registry, load_registry, output_status, validate_registry
-from sa.project import ProjectError, add_source, new_project
-from sa.research_ir import snapshot_research_ir
+from study_arca.cycle import apply_records, capture
+from study_arca.output_registry import apply_records as apply_outputs
+from study_arca.output_registry import init_registry, load_registry, output_status, validate_registry
+from study_arca.project import ProjectError, add_source, new_project
+from study_arca.research_ir import snapshot_research_ir
 
 
 class OutputRegistryTests(unittest.TestCase):

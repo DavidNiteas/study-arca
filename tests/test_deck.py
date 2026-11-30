@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sa.deck import build_pptx, convert_legacy_deck, validate_deck
-from sa.project import ProjectError, new_project
+from study_arca.deck import build_pptx, convert_legacy_deck, validate_deck
+from study_arca.project import ProjectError, new_project
 
 try:
     from pptx import Presentation

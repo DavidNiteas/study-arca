@@ -6,11 +6,11 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-from sa.cli import main
-from sa.output_registry import apply_records as apply_output_records
-from sa.output_registry import output_status
-from sa.project import ProjectError, new_project
-from sa.reporting import (
+from study_arca.cli import main
+from study_arca.output_registry import apply_records as apply_output_records
+from study_arca.output_registry import output_status
+from study_arca.project import ProjectError, new_project
+from study_arca.reporting import (
     build_report_document,
     build_report_output,
     init_report,
@@ -20,8 +20,8 @@ from sa.reporting import (
     report_status,
     validate_report,
 )
-from sa.synthesis import apply_records, create_snapshot
-from sa.workspace import add_provided_input
+from study_arca.synthesis import apply_records, create_snapshot
+from study_arca.workspace import add_provided_input
 
 try:
     import docx  # noqa: F401
