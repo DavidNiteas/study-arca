@@ -22,6 +22,7 @@ from .errors import (
     NetworkOpError,
     NetworkValidationError,
 )
+from .lint import lint_network
 from .model import (
     BASE_NODE_TYPES,
     EDGE_RELS,
@@ -35,6 +36,14 @@ from .model import (
     new_network,
     validate_network,
 )
+from .ops import add_node, fork, init_network, link, retract
+from .view import (
+    contradictions_network,
+    coverage_network,
+    gaps_network,
+    show_network,
+    trace_network,
+)
 
 __all__ = [
     "BASE_NODE_TYPES",
@@ -47,9 +56,20 @@ __all__ = [
     "NetworkMissingError",
     "NetworkOpError",
     "NetworkValidationError",
+    "add_node",
     "collect_issues",
+    "contradictions_network",
+    "coverage_network",
+    "fork",
+    "gaps_network",
+    "init_network",
+    "lint_network",
+    "link",
     "load_network",
     "network_bytes",
     "new_network",
+    "retract",
+    "show_network",
+    "trace_network",
     "validate_network",
 ]
