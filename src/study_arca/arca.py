@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -81,9 +82,13 @@ def _visible_entries(root: Path) -> list[str]:
 
 
 def _write_arca_meta(arca: ArcaRef) -> Path:
+    """整文件重写 `arca.json`：保留首次创建时间，刷新 `updated_at`（字段语义诚实，P3-4）。"""
+
     path = arca.root / ARCA_META_NAME
     payload = arca.to_dict()
-    payload["created_at"] = _now_iso()
+    now = _now_iso()
+    payload["created_at"] = arca.created_at or now
+    payload["updated_at"] = now
     _write_json(path, payload)
     return path
 
@@ -114,7 +119,9 @@ def _init_space_dir(root: Path, short_name: str, *, force: bool = False) -> Spac
             force=force,
         )
     except AdapterRejected as exc:
-        raise ArcaError(f"Space 初始化被拒绝（{root}）：{exc.message}") from exc
+        hints = "；".join(exc.hints) if getattr(exc, "hints", ()) else ""
+        suffix = f"（提示：{hints}）" if hints else ""
+        raise ArcaError(f"Space 初始化被拒绝（{root}）：{exc.message}{suffix}") from exc
     except OSError as exc:
         raise ArcaError(f"Space 初始化失败（{root}）：{exc}") from exc
     return SpaceRef(root=root, space_id=meta.space_id, short_name=short_name)
@@ -150,10 +157,6 @@ def init_arca(
     root = Path(directory)
     if root.exists() and not root.is_dir():
         raise ArcaError(f"目标不是目录：{root}")
-    arca_id = refs.parse_arca_id(name or root.name)
-    display_name = (name or root.name).strip()
-    if not display_name:
-        raise ArcaError("arca 需要一个非空名字（--name 或目录名）")
 
     meta_path = root / ARCA_META_NAME
     existing: ArcaRef | None = None
@@ -162,6 +165,9 @@ def init_arca(
             existing = refs.read_arca_meta(root)
         except RefError as exc:
             raise ArcaError(f"既有 {ARCA_META_NAME} 不可读，拒绝覆盖：{exc}") from exc
+        # --force 语义 = 「补齐既有 arca」：不传 --name 时沿用既有身份，不按目录名重算
+        arca_id = refs.parse_arca_id(name) if name else existing.arca_id
+        display_name = (name or existing.name).strip()
         if existing.arca_id != arca_id:
             raise ArcaError(
                 f"目录已是 arca（{existing.arca_id}），拒绝改写身份为 {arca_id}"
@@ -169,6 +175,11 @@ def init_arca(
             )
         if not force:
             raise ArcaError(f"目录已是 arca（{existing.arca_id}）；重建/补齐请显式 --force")
+    else:
+        arca_id = refs.parse_arca_id(name or root.name)
+        display_name = (name or root.name).strip()
+    if not display_name:
+        raise ArcaError("arca 需要一个非空名字（--name 或目录名）")
 
     conflicts = [entry for entry in _visible_entries(root) if entry != ARCA_META_NAME]
     if conflicts and not force and existing is None:
@@ -180,21 +191,30 @@ def init_arca(
 
     root.mkdir(parents=True, exist_ok=True)
     members = list(existing.members) if existing is not None else []
-    if not any(member.name == HOME_SPACE_NAME for member in members):
-        home_root = root / HOME_SPACE_NAME
+    home_member = next((member for member in members if member.name == HOME_SPACE_NAME), None)
+    home_root = root / (home_member.path if home_member is not None else HOME_SPACE_NAME)
+    if home_member is None:
         _init_space_dir(home_root, HOME_SPACE_NAME)
         members.append(SpaceMember(name=HOME_SPACE_NAME, path=HOME_SPACE_NAME))
+    elif not (home_root / refs.SPACE_META_REL).is_file():
+        # P2-2：home 已在 members 登记但目录/.wiki 缺失（被手工删掉）→ --force 补齐。
+        # 不可补齐时 _init_space_dir 会抛 ArcaError，绝不返回「静默成功」。
+        _init_space_dir(home_root, HOME_SPACE_NAME)
     arca = ArcaRef(
         root=root,
         arca_id=arca_id,
         name=existing.name if existing is not None else display_name,
         members=tuple(members),
+        created_at=existing.created_at if existing is not None else None,
     )
     written = _write_arca_meta(arca)
     refs.register_space_in_cache(
         HOME_SPACE_NAME, arca.member_path(HOME_SPACE_NAME), path=cache_path
     )
     home = arca.member_path(HOME_SPACE_NAME)
+    home_space_id = refs.space_id_at(home)
+    if home_space_id is None:  # pragma: no cover - 兜底：重建后仍读不出身份即报错
+        raise ArcaError(f"home Space 缺少有效身份（{home}），重建失败")
     return {
         "status": "committed",
         "command": "arca init",
@@ -206,7 +226,7 @@ def init_arca(
         "home_space": {
             "short_name": HOME_SPACE_NAME,
             "space_ref": str(home.resolve()),
-            "space_id": refs.space_id_at(home),
+            "space_id": home_space_id,
         },
     }
 
@@ -250,12 +270,21 @@ def create_space(
 
     target = space_dir_for(arca, short_name, path)
     meta_path = target / refs.SPACE_META_REL
-    if meta_path.is_file() and not force:
-        existing_meta = refs.space_id_at(target)
-        raise ArcaError(
-            f"目标目录已是 Space（{existing_meta or '未知 space_id'}）；"
-            "重建必需文件请显式 --force（不改写 space_id）"
-        )
+    if meta_path.is_file():
+        existing_meta = refs.space_id_at(target) or "未知 space_id"
+        intended_id = _space_id_for(short_name)
+        if existing_meta != intended_id:
+            # P3-5：wiki `init_space` 对「已是别的 Space」的目录必拒且不改写身份，
+            # 文案不得再引导 --force（那会失败），如实说明可行路径。
+            raise ArcaError(
+                f"目标目录已是另一个 Space（{existing_meta}，而短名 {short_name} 对应 {intended_id}）；"
+                "--force 不会改写既有 Space 的身份，请换 --name 或 --path"
+            )
+        if not force:
+            raise ArcaError(
+                f"目标目录已是该 Space（{existing_meta}），无需重建；"
+                "确需重写 Space 必需文件请显式 --force"
+            )
     space = _init_space_dir(target, short_name, force=force)
     member = SpaceMember(name=short_name, path=Path(target).relative_to(arca.root.resolve()).as_posix())
     arca = ArcaRef(
@@ -383,7 +412,12 @@ def list_projects(
                 continue
             try:
                 record = refs.read_project_record(entry)
-            except RefError:
+            except RefError as exc:
+                # P3-6：坏 record 不静默跳过——列表继续，但如实告警（不中断）
+                print(
+                    f"[WARN] 跳过无法读取的项目记录：{record_path}（{exc}）",
+                    file=sys.stderr,
+                )
                 continue
             rows.append(
                 {

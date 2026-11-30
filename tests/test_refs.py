@@ -154,6 +154,41 @@ class DiscoveryChainTests(unittest.TestCase):
         ref = refs.resolve_space("research", start=self.space_root, cache_path=missing)
         self.assertEqual(ref.root, self.space_root.resolve())
 
+    # -- P2-1 护栏：跨 arca 同短名，缓存不得压过祖先 members -----------------
+
+    def test_short_name_prefers_ancestor_members_over_global_cache(self):
+        """初审场景原样：A、B 各有 home；缓存里 home 被 B 后写覆盖。
+
+        在 A/docs 内解析 `home` 必须命中 A/home，不得落到 B/home。
+        """
+
+        other = self.root / "other-arca"
+        arca.init_arca(other, name="other", cache_path=self.cache)
+        arca.create_space(self.arca_root, name="docs", cache_path=self.cache)
+        # 模拟后写覆盖：缓存里的 home 指向 B/home
+        refs.register_space_in_cache("home", other / "home", path=self.cache)
+        self.assertEqual(refs.load_spaces_cache(self.cache)["home"], str(other / "home"))
+
+        resolved = refs.resolve_space(
+            "home", start=self.space_root / "docs", cache_path=self.cache
+        )
+        self.assertEqual(resolved.root, (self.arca_root / "home").resolve())
+        self.assertNotEqual(resolved.root, (other / "home").resolve())
+
+    def test_cache_pointing_outside_current_arca_is_refused(self):
+        other = self.root / "other-arca"
+        arca.init_arca(other, name="other", cache_path=self.cache)
+        arca.create_space(other, name="scratch", cache_path=self.cache)
+        with self.assertRaises(RefError) as ctx:
+            refs.resolve_space("scratch", start=self.space_root, cache_path=self.cache)
+        self.assertIn("跨 arca", str(ctx.exception))
+
+    def test_cache_still_works_without_arca_context(self):
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        resolved = refs.resolve_space("research", start=elsewhere, cache_path=self.cache)
+        self.assertEqual(resolved.root, self.space_root.resolve())
+
     # -- 第 3 级：祖先标记 --------------------------------------------------
 
     def test_level3_ancestor_space_marker(self):

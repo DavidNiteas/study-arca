@@ -139,6 +139,7 @@ class ArcaRef:
     arca_id: str
     name: str
     members: tuple[SpaceMember, ...] = field(default=())
+    created_at: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "root", _as_path(self.root, "arca root"))
@@ -380,6 +381,7 @@ def read_arca_meta(root: Path) -> ArcaRef:
         arca_id=_text(data.get("arca_id"), "arca_id"),
         name=_text(data.get("name"), "name"),
         members=tuple(SpaceMember.from_dict(item) for item in members),
+        created_at=data.get("created_at") if isinstance(data.get("created_at"), str) else None,
     )
 
 
@@ -395,6 +397,7 @@ def read_project_record(root: Path) -> dict[str, Any]:
         raise RefError(f"{record_path} 必须是 JSON 对象")
     if data.get("schema") != PROJECT_SCHEMA:
         raise RefError(f"{record_path} schema 必须是 {PROJECT_SCHEMA}，实际 {data.get('schema')!r}")
+    _require_project_id(_text(data.get("project_id"), "project_id"))
     return dict(data)
 
 
@@ -553,7 +556,11 @@ def resolve_space(
     start: Path | None = None,
     cache_path: Path | None = None,
 ) -> SpaceRef:
-    """Space 解析：显式路径/短名 > arca 短名（缓存/成员）> 祖先标记。"""
+    """Space 解析：显式路径/短名 > 祖先 arca members > 本机短名缓存 > 祖先标记。
+
+    短名解析中**祖先 arca 的显式成员制优先于全局缓存**（缓存自述「可重建、非权威」，
+    见 :func:`_space_from_short_name`）。
+    """
 
     if ref is not None:
         text = str(ref)
@@ -588,22 +595,51 @@ def _space_from_short_name(
     start: Path | None,
     cache_path: Path | None,
 ) -> SpaceRef:
-    """短名 → Space：先查本机缓存，再查祖先 arca 的 members（两者都要求是有效 Space）。"""
+    """短名 → Space：**祖先 arca members 优先**，本机缓存兜底。
+
+    为什么成员优先（P2-1 终修，选方案 a+护栏 c）：
+
+    - arca 成员制是「显式登记」的权威归属（§2.2 arca 规则 3），本机短名缓存自述
+      「可重建、非权威」——全局缓存用短名做键，两个 arca 各登记同名 `home` 时后写覆盖，
+      缓存会压过「我在哪个 arca 里」这一上下文，把项目静默建到别人的 arca（初审实测）。
+    - 因此在 arca 上下文内先查该 arca 的 members；成员未登记时才看缓存。
+    - 缓存命中时再加一道护栏：若当前在 arca A 内、而缓存指向 A 之外，则**不静默跨 arca**
+      ——报错并给出显式路径的绕行方式（显式参数永远优先）。
+    - 不在任何 arca 上下文（如无关目录里从缓存用短名）时，缓存语义保持可用。
+    """
 
     short_name = _require_short_name(name)
-    cached = load_spaces_cache(cache_path).get(short_name)
-    if cached:
-        root = Path(cached)
-        if (root / SPACE_META_REL).is_file():
-            return _space_ref_at(root, short_name=short_name)
     arca = find_ancestor_arca(start)
     if arca is not None:
         member = arca.member(short_name)
         if member is not None:
             return _space_ref_at(arca.root / member.path, short_name=short_name)
+
+    cached = load_spaces_cache(cache_path).get(short_name)
+    if cached:
+        root = Path(cached)
+        if (root / SPACE_META_REL).is_file():
+            if arca is not None and not _is_inside(arca.root, root):
+                raise RefError(
+                    f"短名 {short_name!r} 在 arca（{arca.arca_id}）内没有登记，"
+                    f"而本机缓存指向 arca 外的 {root}；拒绝跨 arca 静默解析"
+                    "（请显式给出 Space 路径，或先在当前 arca 登记该短名）"
+                )
+            return _space_ref_at(root, short_name=short_name)
     raise RefError(
-        f"短名 {short_name!r} 无法解析为 Space：本机缓存与祖先 arca members 均无有效登记"
+        f"短名 {short_name!r} 无法解析为 Space：祖先 arca members 与本机缓存均无有效登记"
     )
+
+
+def _is_inside(root: Path, candidate: Path) -> bool:
+    """candidate 是否位于 root 之内（含相等）；解析失败按「不在」处理。"""
+
+    try:
+        base = root.resolve()
+        target = candidate.resolve()
+    except OSError:  # pragma: no cover - 极端路径错误
+        return False
+    return target == base or base in target.parents
 
 
 def resolve_project(

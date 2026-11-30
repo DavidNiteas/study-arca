@@ -7,8 +7,10 @@
 - 8 个无等价旧入口：调用即报错（退出码 1）+ 指引文案。
 """
 
+import contextlib
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -167,6 +169,96 @@ class ProjectCliTests(CliTestCase):
         code, _, err = self.run_cli(["project", "new", str(self.space_root)])
         self.assertEqual(code, 2)
         self.assertIn("--title", err)
+
+
+class ShortNameIsolationTests(CliTestCase):
+    """P2-1 护栏：两个 arca 各登记同名短名 Space 时，不得跨 arca 静默错放。"""
+
+    def test_project_new_home_inside_arca_a_does_not_land_in_arca_b(self):
+        a = self.root / "A"
+        b = self.root / "B"
+        code, _, err = self.run_cli(["arca", "init", str(a), "--name", "a"])
+        self.assertEqual(code, 0, err)
+        code, _, err = self.run_cli(["arca", "init", str(b), "--name", "b"])
+        self.assertEqual(code, 0, err)
+        # B/home 后写覆盖缓存里的 home（初审复现前置条件）
+        cache = json.loads(self.cache.read_text(encoding="utf-8"))
+        self.assertEqual(cache["spaces"]["home"], str(b / "home"))
+        docs = a / "docs"
+        code, _, err = self.run_cli(["space", "create", str(a), "--name", "docs"])
+        self.assertEqual(code, 0, err)
+
+        with contextlib.chdir(docs):
+            code, out, err = self.run_cli(
+                ["project", "new", "home", "--title", "Docs Home", "--slug", "docs-home"]
+            )
+        self.assertEqual(code, 0, err)
+        payload = self.single_json(out)
+        self.assertEqual(Path(payload["space_ref"]).resolve(), (a / "home").resolve())
+        self.assertEqual(len(list((a / "home").glob("p-*"))), 1)
+        self.assertEqual(list((b / "home").glob("p-*")), [], "不得落进 B/home")
+
+
+class ArcaRefinementTests(CliTestCase):
+    """P2-2 / P3-4 / P3-5 / P3-6 护栏。"""
+
+    def test_arca_init_force_rebuilds_missing_home(self):
+        """P2-2：home 已登记但目录被删 → --force 补建，且身份非 null。"""
+
+        arca_root, _ = self.make_arca()
+        home = arca_root / "home"
+        shutil.rmtree(home)
+        self.assertFalse(home.exists())
+        code, out, err = self.run_cli(["arca", "init", str(arca_root), "--force"])
+        self.assertEqual(code, 0, err)
+        payload = self.single_json(out)
+        self.assertEqual(payload["home_space"]["space_id"], "space_home")
+        self.assertTrue((arca_root / "home" / ".wiki" / "space.json").is_file())
+
+    def test_arca_meta_tracks_created_and_updated(self):
+        """P3-4：created_at 首建后不变，updated_at 随写入刷新。"""
+
+        arca_root, _ = self.make_arca()
+        first = json.loads((arca_root / "arca.json").read_text(encoding="utf-8"))
+        self.assertIn("created_at", first)
+        self.assertIn("updated_at", first)
+        self.make_space(arca_root)
+        second = json.loads((arca_root / "arca.json").read_text(encoding="utf-8"))
+        self.assertEqual(second["created_at"], first["created_at"])
+        self.assertGreaterEqual(second["updated_at"], first["updated_at"])
+        self.assertIn({"name": "research", "path": "research"}, second["members"])
+
+    def test_space_create_force_message_aligns_with_wiki_capability(self):
+        """P3-5：目录已是别的 Space 时，文案不得引导 --force（wiki 必拒）。"""
+
+        arca_root, _ = self.make_arca()
+        code, _, err = self.run_cli(["space", "create", str(arca_root), "--name", "alpha"])
+        self.assertEqual(code, 0, err)
+        code, _, err = self.run_cli(
+            ["space", "create", str(arca_root), "--name", "beta", "--path", str(arca_root / "alpha")]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("另一个 Space", err)
+        self.assertIn("--force 不会改写", err)
+
+    def test_project_list_warns_on_broken_record(self):
+        """P3-6：坏 record.json 不静默跳过——stderr 告警但不中断列表。"""
+
+        arca_root, _ = self.make_arca()
+        space_root = arca_root / "research"
+        self.make_space(arca_root)
+        code, _, err = self.run_cli(
+            ["project", "new", str(space_root), "--title", "Good", "--slug", "good"]
+        )
+        self.assertEqual(code, 0, err)
+        broken = space_root / "p-20260101-broken"
+        broken.mkdir()
+        (broken / "record.json").write_text('{"schema": "sa.project/1"}', encoding="utf-8")
+        code, out, err = self.run_cli(["project", "list", str(space_root)])
+        self.assertEqual(code, 0)
+        self.assertIn("[WARN]", err)
+        self.assertIn("record.json", err)
+        self.assertEqual(self.single_json(out)["count"], 1)
 
 
 class LegacyEntryTests(CliTestCase):
