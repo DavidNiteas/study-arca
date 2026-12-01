@@ -559,22 +559,33 @@ check 按锚点值检查；Rich 页若出现，check 直接按 `ast.block_ids()`
 
 除新增 `scripts/demo_p33.py`、`tests/test_p33_demo.py`、`tests/test_skill_assets.py`、
 `src/study_arca/resources/skills/**` 与三个模板的 description 文案外，`src/study_arca`
-既有模块一行未改。WorkPackage 评估与 v0 退役清单**只写文档**（任务书「评估不是施工」）。
+既有模块一行未改（终修轮同样只改演示脚本/测试与文档）。WorkPackage 评估与 v0 退役清单
+**只写文档**（任务书「评估不是施工」）。
 
 理由：P3.3 是「用新范式跑真实业务」的检验批；跑不通的点应作为反馈回设计，而不是当场改
 原语（范式级改动的决策权在经理/用户）。
 
-### D-6 本批按任务书要求写 `_dev/ark-refoundation/research/`（与既有「不碰 _dev」红线不同）
+### D-6 本批按交付物要求写 `_dev/`（与同批「不碰 `_dev/`」验证纪律冲突，按交付物优先）
 
-P2.x/P3.0/P3.1R 各批的偏离登记都写本文件、不碰 `_dev/`；**本批任务书明确要求**产出
-走通报告与退役清单到 `_dev/ark-refoundation/research/`，故照做：
-`p33-business-walkthrough.md`、`v0-retirement.md`，并落 01 §2.10.10、更新 03 P3.3 行。
-`workspace_backup_v0/`、`work-root/`、`docs/` 仍未触碰（golden 只做 `read_bytes`）。
+任务书「验证纪律」写「不碰 `_dev/`、work-root/、docs/ 内容」，但「任务清单 / 交付报告」
+又要求把走通报告、退役清单与评估结论落到 `_dev/ark-refoundation/`——同一任务书内两条要求
+冲突。处置：**交付物优先**，实际写入 `research/p33-business-walkthrough.md`、
+`research/v0-retirement.md`、01 §2.10.10 与 03 的 P3.3 行；`workspace_backup_v0/`、
+`work-root/`、`docs/` 未触碰（golden 只做 `read_bytes`）。前批（P2.x/P3.0/P3.1R）确有
+「偏离只写本文件」的惯例，但并非每批都零 `_dev` 写入（P3.1R 收尾即改过 03），本条不做
+「各批一律不碰」的概括。
 
-### D-7 提交分块按文件归属（同 P2.4 D-6 口径）
+### D-7 跨仓交付 → 提交块数与任务书建议不一致
 
-任务书建议「①演示 / ②skill / ③④评估文档」三块；实际按「文件在哪个主题首次必要」拆，
-`p33-business-walkthrough.md` 含 ①② 的证据（别扭清单横跨两件），归演示块；评估文档
-（01 §2.10.10 / 03 / v0-retirement）单独一块。
+任务书建议「①演示 / ②skill / ③④评估文档」三块。实际因两仓分离（演示/skill/偏离在成员仓
+`study-arca`，走通报告/评估/退役在联邦仓 `study-arca-dev`）拆成 **7 个提交**：
+
+- 成员仓：`3952d20` 演示+护栏 → `215cf72` skill+钩子护栏 → `886a2ff` DEVIATIONS；
+- 联邦仓：`8a87e4d` 走通报告 → `8740b3f` 评估+退役清单+03 → `3d3e645` gitlink → `c26d73e` pin；
+- 终修轮：`fix(P3.3-final)`（成员仓）+ gitlink/pin（联邦仓）。
+
+理由：走通报告引用演示的步骤/计数，但它属工单文档（联邦仓），无法与演示脚本同 commit；
+评估文档同理。跨仓拆块不改变「每 commit 可独立构建/测试」的要求。
+
 
 

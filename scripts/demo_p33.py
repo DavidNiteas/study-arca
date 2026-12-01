@@ -20,6 +20,10 @@ $env:TEMP = "F:\\working\\study-arca-dev\\.tmp"; $env:TMP = $env:TEMP
 
 设计口径：`.tmp` 姿态来自 AGENTS（项目领地 ReFS，避 WinError 5）；日期固定
 2026-12-02，保证 id 可断言（`task-20261202-…` / `ses-20261202-…`）。
+
+**语义幂等**（P3.3 终修 P3-6）：同一输入重跑，步骤/计数/`*_id`（ses-/task-/sec-）与网络
+节点/边数可复现；`created_at` 取真实时钟、page/file ULID 由时钟派生，故**字节不保证一致**
+——复跑请换新目录（`--workdir` 存在即拒，见 P2-2）。
 """
 
 from __future__ import annotations
@@ -27,7 +31,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import shutil
 import sys
 import tempfile
 from datetime import datetime
@@ -46,6 +49,19 @@ METAENGINE_DIR = "MetaEngine-checkpoint-report-20261103"
 EXCERPT_FUNGICIDE_CONFLICTS = {
     "conflicts": [
         {
+            "id": "x-0001",
+            "topic": "全球杀菌剂市场规模（2023–2024）",
+            "positions": [
+                {"evidence": "s-0004", "value": "125.4 亿美元（2023）", "basis": "QY Research，口径未披露"},
+                {"evidence": "s-0005", "value": "211.6 亿美元（2024）", "basis": "Market Research Future，口径未披露"},
+                {"evidence": "s-0003", "value": "182.55 亿美元（2019）", "basis": "IHS Markit，出厂价，含非作物"},
+            ],
+            "resolution": "explained",
+            "rationale": "三者口径不同（单剂/制剂/是否含生物与非农），不是同一市场的时间序列。"
+            "报告以 IHS 2019 出厂口径为主锚，趋势只作区间参考。",
+            "owner": "worker-a",
+        },
+        {
             "id": "x-0002",
             "topic": "2019 年杀菌剂前 15 品种中两个中文译名的对应关系",
             "positions": [
@@ -58,18 +74,31 @@ EXCERPT_FUNGICIDE_CONFLICTS = {
             "resolution": "unresolved",
             "rationale": "无法从原文确认对应有效成分；报告只使用可确认的品种。",
             "owner": "worker-a",
-        }
+        },
     ]
 }
 
+#: work-model 摘录（`sa.work-model/1`；真实来源 work-model/model.json）
+EXCERPT_METAENGINE_WORK_MODEL = {
+    "schema": "sa.work-model/1",
+    "project": "p-20261103-metaengine-checkpoint-report",
+    "note": "P3.3 演示夹具：MetaEngine 工作模型摘录（真实来源 work-model/model.json，85 KB）",
+    "items": [
+        {"id": "w-0015", "title": "研究故事脉络（双层结构：通用方法范式 + 紫杉烷科学应用）"},
+        {"id": "w-0018", "title": "数据基础五层划分"},
+    ],
+}
+
+#: 基线快照摘录（`sa.work-snapshot/1`；真实来源 synthesis/snapshots/storyline-aligned-v1/snapshot.json）
 EXCERPT_METAENGINE_SNAPSHOT = {
+    "schema": "sa.work-snapshot/1",
     "snapshot": {
         "id": "storyline-aligned-v1",
         "note": (
             "P3.3 演示夹具：MetaEngine 对齐基线快照摘录"
-            "（真实来源 synthesis/snapshots/storyline-aligned-v1/snapshot.json）"
+            "（真实来源 synthesis/snapshots/storyline-aligned-v1/snapshot.json，41 KB）"
         ),
-    }
+    },
 }
 
 
@@ -730,23 +759,37 @@ def run_metaengine(root: Path, space: Any, golden: Path | None, log: StepLog) ->
     )
 
     if golden is not None:
-        source_file = golden / METAENGINE_DIR / "work-model" / "model.json"
-        work_model_bytes = source_file.read_bytes()
-        snapshot_bytes = work_model_bytes
-        note = f"golden:{source_file.relative_to(golden).as_posix()}"
+        work_model_file = golden / METAENGINE_DIR / "work-model" / "model.json"
+        snapshot_file = (
+            golden
+            / METAENGINE_DIR
+            / "synthesis"
+            / "snapshots"
+            / "storyline-aligned-v1"
+            / "snapshot.json"
+        )
+        work_model_bytes = work_model_file.read_bytes()
+        snapshot_bytes = snapshot_file.read_bytes()
+        note = (
+            f"golden:{work_model_file.relative_to(golden).as_posix()}"
+            f" + {snapshot_file.relative_to(golden).as_posix()}"
+        )
     else:
+        work_model_bytes = (
+            json.dumps(EXCERPT_METAENGINE_WORK_MODEL, ensure_ascii=False, indent=2) + "\n"
+        ).encode("utf-8")
         snapshot_bytes = (
             json.dumps(EXCERPT_METAENGINE_SNAPSHOT, ensure_ascii=False, indent=2) + "\n"
         ).encode("utf-8")
-        work_model_bytes = snapshot_bytes
-        note = "内置摘录（夹具）"
+        note = "内置摘录（夹具，两份内容不同）"
     first = _attach_file(task, "metaengine-work-model.json", work_model_bytes, "application/json")
     second = _attach_file(task, "metaengine-storyline-snapshot.json", snapshot_bytes, "application/json")
     log.add(
         "MetaEngine",
-        "材料挂载 ×2（File + 受管登记）",
+        "材料挂载 ×2（File + 受管登记；work-model 与基线快照是两份不同字节）",
         "演示绕行 _attach_file",
-        f"{first['filename']} / {second['filename']} 来源={note}",
+        f"{first['filename']} sha={first['sha256'][:12]}… / "
+        f"{second['filename']} sha={second['sha256'][:12]}… 来源={note}",
     )
 
     network_ops.init_network(task, created_at="2026-12-02T11:00:00+00:00")
@@ -902,6 +945,10 @@ section 自身零标签：本 section 不声明「纪要」特征——纪要性
             "project": project_report["status"],
         },
         "materials": [first["filename"], second["filename"]],
+        "material_sha256": {
+            first["filename"]: first["sha256"],
+            second["filename"]: second["sha256"],
+        },
     }
 
 
@@ -919,8 +966,13 @@ def run_demo(
     from study_arca import refs
 
     root = Path(workdir).resolve()
+    # 演示只允许新目录：--workdir 误指仓库/工作区父目录时，递归删除会毁树。
+    # 语义选择「存在即拒」而不是「清理后重建」——演示本来就应该用新目录。
     if root.exists():
-        shutil.rmtree(root)
+        raise FileExistsError(
+            f"演示根目录已存在：{root}\n"
+            "run_demo 只写新目录（不删除既有内容）；--workdir 请指向不存在的路径。"
+        )
     root.mkdir(parents=True)
 
     golden = Path(golden_root).resolve() if golden_root is not None else None
@@ -995,7 +1047,9 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, OSError):
             pass
     parser = argparse.ArgumentParser(description="P3.3 业务编排端到端演示（A19 新范式）")
-    parser.add_argument("--workdir", default=None, help="演示根目录（默认系统临时目录）")
+    parser.add_argument(
+        "--workdir", default=None, help="演示根目录（必须不存在；缺省在系统临时目录下新建）"
+    )
     parser.add_argument(
         "--golden",
         default=None,
@@ -1011,7 +1065,12 @@ def main(argv: list[str] | None = None) -> int:
     else:
         golden = DEFAULT_GOLDEN if DEFAULT_GOLDEN.is_dir() else None
 
-    workdir = Path(args.workdir) if args.workdir else Path(tempfile.mkdtemp(prefix="demo-p33-"))
+    # mkdtemp 返回已存在的空目录：run_demo 拒绝既有目录，因此再用一层不存在的 /run
+    workdir = (
+        Path(args.workdir)
+        if args.workdir
+        else Path(tempfile.mkdtemp(prefix="demo-p33-")) / "run"
+    )
     run_demo(workdir, golden_root=golden, echo=True)
     return 0
 

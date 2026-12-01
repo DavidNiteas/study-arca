@@ -11,7 +11,9 @@
 - section 的 cites 指向真实存在的下级 session（方向/存在性）；
 - 组件 session 对业务视图不可见（透明性）；
 - 三实体 + 项目体检全 ok；
-- `_attach_file` 挂进去的字节 sha256 与来源一致（真实 golden 字节时不改写原件）。
+- `_attach_file` 挂进去的字节 sha256 与来源一致（真实 golden 字节时不改写原件）；
+- 两份 MetaEngine 材料各自对应各自的 golden 原件（work-model ≠ snapshot，防张冠李戴）；
+- `run_demo` 拒绝既有目录（--workdir 误指仓库/父目录不得被递归删除）。
 
 测试写入系统临时目录（`TemporaryDirectory`），不碰用户环境与 golden 备份。
 """
@@ -95,19 +97,62 @@ class DemoHermeticTests(unittest.TestCase):
         self.assertIn("cites=1", detail)
 
 
-@unittest.skipUnless(GOLDEN.is_dir(), "v0 golden 备份不在本机（演示脚本仍可用内置摘录跑）")
-class DemoGoldenBytesTests(unittest.TestCase):
-    """读真实 golden 字节：File 挂载的 sha256 必须等于来源文件哈希（只读）。"""
+    def test_metaengine_materials_are_two_distinct_bytes(self):
+        # 语义夹具也必须是两份不同内容：work-model 与基线快照不是同一个对象
+        hashes = self.result["metaengine"]["material_sha256"]
+        self.assertEqual(len(hashes), 2)
+        self.assertNotEqual(*hashes.values())
 
-    def test_attached_bytes_match_golden_source(self):
+
+class DemoWorkdirGuardTests(unittest.TestCase):
+    """P2-2：--workdir 存在即拒（演示只写新目录，绝不递归删除）。"""
+
+    def test_existing_workdir_is_refused_and_preserved(self):
         import tempfile
 
-        source = GOLDEN / demo_p33.FUNGICIDE_DIR / "analysis" / "findings" / "conflicts.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            existing = Path(tmp) / "occupied"
+            existing.mkdir()
+            marker = existing / "keep.txt"
+            marker.write_text("do-not-delete", encoding="utf-8")
+            with self.assertRaises(FileExistsError) as ctx:
+                demo_p33.run_demo(existing, echo=False)
+            self.assertIn("已存在", str(ctx.exception))
+            self.assertEqual(marker.read_text(encoding="utf-8"), "do-not-delete")
+
+
+@unittest.skipUnless(GOLDEN.is_dir(), "v0 golden 备份不在本机（演示脚本仍可用内置摘录跑）")
+class DemoGoldenBytesTests(unittest.TestCase):
+    """读真实 golden 字节：每份材料挂载的 sha256 必须等于各自来源文件哈希（只读）。"""
+
+    def test_attached_bytes_match_golden_sources(self):
+        import tempfile
+
+        fungicide_source = GOLDEN / demo_p33.FUNGICIDE_DIR / "analysis" / "findings" / "conflicts.json"
+        metaengine_root = GOLDEN / demo_p33.METAENGINE_DIR
+        work_model_source = metaengine_root / "work-model" / "model.json"
+        snapshot_source = (
+            metaengine_root / "synthesis" / "snapshots" / "storyline-aligned-v1" / "snapshot.json"
+        )
         with tempfile.TemporaryDirectory() as tmp:
             result = demo_p33.run_demo(Path(tmp) / "demo", golden_root=GOLDEN, echo=False)
             self.assertEqual(
                 result["fungicide"]["attached_sha256"],
-                hashlib.sha256(source.read_bytes()).hexdigest(),
+                hashlib.sha256(fungicide_source.read_bytes()).hexdigest(),
+            )
+            hashes = result["metaengine"]["material_sha256"]
+            self.assertEqual(
+                hashes["metaengine-work-model.json"],
+                hashlib.sha256(work_model_source.read_bytes()).hexdigest(),
+            )
+            self.assertEqual(
+                hashes["metaengine-storyline-snapshot.json"],
+                hashlib.sha256(snapshot_source.read_bytes()).hexdigest(),
+            )
+            # P2-1 防回归：两份材料绝不能是同一份字节（张冠李戴会让归档依据链钉错对象）
+            self.assertNotEqual(
+                hashes["metaengine-work-model.json"],
+                hashes["metaengine-storyline-snapshot.json"],
             )
             self.assertEqual(result["golden"], str(GOLDEN.resolve()))
 
