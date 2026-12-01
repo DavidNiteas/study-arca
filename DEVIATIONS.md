@@ -283,3 +283,103 @@ P3.0 的 `constraints` 目前只是可观测字符串（backlog P3-5：语义未
 （层级实体数据在终修时按初审要求复核：`report/document.json` 实测 MetaEngine 5×L1+3×L2、
 杀菌剂 4×L1+34×L2）。
 
+## P3.2 实例生命周期（2026-12-01）
+
+### D-1 `lifecycle_inputs` 增可选 `suspended_note`（schema 演进，0.x 不 bump）
+
+卡的生命周期输入域从 `{suspended_at, archived_at}` 扩为**可选**第三键 `suspended_note`
+（挂起原因）。只在挂起期间成立：`suspended_at` 为空时带它 → 卡校验拒绝；`resume` /
+`clear_archive_inputs` 一律删键（不留 `suspended_note: null` 噪音）。
+
+理由：任务书允许「扩则登记 schema 演进」。挂起原因是业务注记、且有真实消费方（`sa <entity>
+show` / `check` 都能看到「为什么停在这里」）；不塞进 `note` 一个总名，是因为归档原因已经落在
+切片 `note`（P2.4），两处混用会让「挂起原因」被归档声明覆盖。旧卡（无该键）照常合法。
+
+锚点：`tests/test_lifecycle_ops.py::LifecycleOpsTest::test_suspend_note_is_persisted_and_cleared_on_resume`、
+`test_suspended_note_requires_suspended_at`。
+
+### D-2 回拨 = **追加式新版本**（复用目标版本的 `snapshot_id`）+ 切片可选 `reverted_from`
+
+`sa <entity> versions --revert vN` 不原地改 `archive.current`，而是写一个新版本 `vN+1`：
+内容是 `vN` 切片的深拷贝，`reverted_from = vN`，`created_at` 取回拨时刻，快照凭证**复用**
+`vN` 的 `snapshot_id`。
+
+理由：①账本精神是追加式（A5 单线快照链），原地改指针等于历史重写（同一版本号在不同时刻
+指向不同语义）；②重新拍子树快照会拍下**当前**树，与「回拨到旧结论」语义相反——复用旧凭证
+才是如实（同一份底层凭证仍可在账本解析）；③`reverted_from` 让「谁在何时回拨了哪一版」链上
+自证，无需另立事件日志。切片白名单相应拆出 `SLICE_OPTIONAL_KEYS = {entity_kind, reverted_from}`。
+
+锚点：`tests/test_archive_revert.py::RevertSemanticsTests`、`RevertCitationDecouplingTests`。
+
+### D-3 `clear_archive_inputs` 同时把 `archive.current` 置空（版本链与切片保留）
+
+撤销归档时若只清 `archived_at`，卡会自相矛盾（派生 `active` + 「当前可用切片 v2」）。因此
+库 API 一并把 `current` 置 `null`——这是**指针**级撤销，不是历史重写：`versions` 与
+`files/archive/vN.json` 一个字节都不动。CLI 未暴露该操作（P3.2 任务书的 CLI 面只要求
+suspend/resume + 既有 archive），避免发明「unarchive」命令改变归档语义。
+
+锚点：`tests/test_lifecycle_ops.py::LifecycleOpsTest::test_clear_archive_inputs_clears_pointer_keeps_versions`。
+
+### D-4 `check` 是**编排**，且引入第四态 `skipped`
+
+七项逐条复用既有判定（`card_schema` P2.2 / `card_file_hash` P2.2 手改 / `parts` P2.2 P3-4 /
+`cites` P2.5 / `network` P2.3 lint / `template` P2.4 漂移 / `archive_chain` P2.4 版本链），
+项目级再加一条 `space_model`（Space 物理树可加载性）。状态取值 `ok/warn/fail/skipped`——
+第四态是「前置项不可用，无法判定」，比谎报 ok 或夸大 fail 都诚实。退码只认 `fail`（与
+`sa lint`、`sa network lint` 同口径）。`parts` 保持 P2.2 P3-4 的 **WARN** 而非 fail：
+该判据在 `show` 里就是告警级，体检不擅自升级。
+
+手改检测读的是 `files/manifest.json` 的**声明**，而不是模型的 `FileRecord.sha256`：承载层在
+`verify_files` 失败时会把记录填成**实际**字节摘要（差异只留在 `errors`），跟着模型走就检不出手改。
+
+锚点：`tests/test_entity_check.py`（每项独立可红的九个用例）。
+
+### D-5 派生视图用 **H6 生成块**（不用 HTML 注释），只写块内、幂等
+
+Space 根页索引与项目根页实体清单都用 `###### sa:generated:<name>:begin/end` 两行包住生成区；
+块外人工内容原样保留，重复刷新替换块内、永不堆第二个块。
+
+为什么不用 `<!-- -->`：plain 页把 Raw HTML 判为「声明外语法」（`degraded_syntax` notice），
+视图一刷新就给整棵 Space 添噪音（`project list` 会把非侧车 notice 一律报成 `[WARN]`）；H6 是
+纯 Markdown 无损子集，对承载层透明。视图**不写时间戳、不引入随机**，同一状态两次生成字节一致。
+
+锚点：`tests/test_views.py::ViewsLibraryTest`（幂等 + 块外保留 + 单块）。
+
+### D-6 覆盖矩阵 = session 粒度的三层信号，只读视图（A18）
+
+`sa project coverage` 对**每个 session** 给出三层信号：`cites`（叙事卡里的跨级引用）、
+`net_refs`（叙事实体迷你网络里 `refs.kind=session` 的节点）、`forks`（网络里
+`forked_from.session_id`，带归档版本标签）。任一成立即「已收编」，三层并列输出**不合并成打分**
+——「结构上引了」与「内容里真用了」是两件事。任务书说的「结论节点」在本批落到 session 粒度
+（session 是基本原子，A17/§2.9.1）；payload 带 `note` 明说「只报盲区，不产出编排建议」。
+
+锚点：`tests/test_views.py::ViewsLibraryTest::test_coverage_matrix_*`。
+
+### D-7 `project new`：页→record 顺序不变，record 改 `tmp + os.replace`，失败回滚页
+
+保持「先建页后写 record」（P2.1 顺序，保证永不出现孤儿 record）；record 写入改为原子：
+先写 `record.json.tmp` 再 `os.replace`（同卷一条改名），失败时**尽力回滚**刚建的根页
+（`RemovePage` + `save(prune=True)`，只删固定布局里的受管文件名）。回滚成否都写进报错文案
+（`清理：成功 / 失败（… page_id=… 可能残留）`）。
+
+同日重名**保持拒绝**，报错带可用建议 `--slug <base>-2`（自动探测已占后缀）：不自动递增，
+因为「同一天又建了一个同名项目」必须由人区分身份（§2.2 身份双轨，slug 是业务短名）。
+
+锚点：`tests/test_project_new_atomic.py`（6 用例：原子性 / 无 tmp 残留 / 回滚 / 重试 / 建议 slug / CLI 退码）。
+
+### D-8 `cites` 修订原语：**本批实现**（关闭 P2.5 P3-3 的「创建期冻结」）
+
+新增 `sa <section|chapter|book> cite-add|cite-remove`（库面 `entity.cites.add/remove`）：
+`cite-add` 追加式、校验与创建期同一套（结构 + 方向 + 存在性 + 重复拒）；`cite-remove`
+只做结构校验、**不做存在性检查**（目标没了也必须能删掉坏引用），匹配键 `kind+id+project_id`。
+`session` 没有 `cites` 字段，调用即拒（其对外引用走归档切片 cite/fork）。
+
+理由：P2.5 因为「叙事关系会在写作中演进」把修订留给后续批次；P3.2 既然已经把「操作面 + 受管写 + 体检」
+配齐，修订只是同一台机器上的一个写入口，冻结反而逼业务删卡重建。
+
+锚点：`tests/test_cites_revision.py`（16 用例，含三叙事 kind 覆盖与 CLI）。
+
+### D-9 本批未触 `_dev/`、`workspace_backup_v0/`、`work-root/`、`docs/`
+
+任务书红线；偏离与口径登记落本仓根级 `DEVIATIONS.md`。
+
