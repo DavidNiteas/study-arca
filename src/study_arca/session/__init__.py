@@ -9,7 +9,7 @@
   代码对应 = :mod:`study_arca.session.card`（字段契约）+
   :mod:`study_arca.session.lifecycle`（生命周期派生）；
 - 模板：元类的数据化具体形（JSON 文档 + 注册表），代码对应
-  :mod:`study_arca.session.template` + :mod:`study_arca.session.registry`；
+  :mod:`study_arca.templates`（P3.0 上提；本包 `template`/`registry` 为门面）；
 - 实例：模板的运行时存在（Page 子树 + Session 卡），代码对应
   :mod:`study_arca.session.instantiate`（模板 → Page 子树）；
 - 归档（P2.4）：可演进版本切片（`files/archive/vN.json`，不可变）+ 引用（cite → fork），

@@ -28,6 +28,7 @@ from arca_wiki.core.errors import CommandRejected
 from arca_wiki.core.space import commands as wiki_commands
 
 from .. import refs
+from ..templates.parts import PART_RE
 from . import _substrate
 from .errors import CardError
 from .kinds import (
@@ -41,10 +42,7 @@ from .kinds import (
 CARD_FILENAME = SESSION.card_filename
 SCHEMA = SESSION.card_schema
 
-#: part 名形态：骨架部分 + 归档 + `body`（叙事级单段正文）+ `body.*`/`extra.*` 扩展
-PART_RE = re.compile(
-    r"^(abstract|archive|body|body\.[a-z0-9][a-z0-9._-]*|extra\.[a-z0-9][a-z0-9._-]*)$"
-)
+# PART_RE 由模板层提供（P3.0：依赖方向 templates ← entity）；此处保留模块名导出。
 
 #: 父持有方式（01 §2.9.1：直接持有 = 子 Page 树内；引用持有 = Relation）
 PARENT_MODES = ("direct", "reference")

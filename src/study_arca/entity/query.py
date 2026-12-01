@@ -4,15 +4,14 @@
 项目看不见自己的其他实体。
 
 `show` 额外做**模板漂移检测**（P2.4 承接 P2.2 初审 P3-1）：卡里 `template_sha256` 与
-当前注册表里同 id 同版本文件的 sha256 不一致 → stderr `[WARN]`。叙事级的 `cites`
-在这里做**存在性检查**（结构校验在卡层，存在性需要项目上下文）。
+当前注册表里同 id 同版本的**生效语义摘要**（`effective_sha256`，P3.0 继承后与文件摘要
+可能不同）不一致 → stderr `[WARN]`。叙事级的 `cites` 在这里做**存在性检查**
+（结构校验在卡层，存在性需要项目上下文）。
 """
 
 from __future__ import annotations
 
-import hashlib
 import sys
-from pathlib import Path
 from typing import Any
 
 from .. import refs
@@ -87,7 +86,7 @@ def _template_drift(
     pinned = card.get("template_sha256")
     if not pinned or project is None:
         return None
-    from ..session.registry import TemplateRegistry
+    from ..templates.registry import TemplateRegistry
 
     try:
         registered = TemplateRegistry(project=project).load(
@@ -101,7 +100,7 @@ def _template_drift(
             file=sys.stderr,
         )
         return {"drift": "unregistered", "pinned": pinned, "current": None}
-    current = hashlib.sha256(Path(registered.path).read_bytes()).hexdigest()
+    current = registered.effective_sha256
     if current == pinned:
         return None
     print(

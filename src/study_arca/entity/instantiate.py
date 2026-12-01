@@ -33,7 +33,7 @@ from arca_wiki.core.space import commands as wiki_commands
 
 from .. import refs
 from ..refs import EntityRef, ProjectRef, SessionRef
-from ..session import template as template_mod
+from ..templates import template as template_mod
 from . import _substrate, card as card_mod, kinds
 from .errors import NarrativeError
 from .kinds import ABSTRACT_PART, SESSION, EntityKind
@@ -174,6 +174,30 @@ def _check_template_kind(template: template_mod.Template, kind: EntityKind) -> N
         )
 
 
+def _check_sub_templates(registry: Any, template: template_mod.Template, kind: EntityKind) -> None:
+    """实例化期组合校验（P3.0）：`sub_template` 必须可解析，且方向 = 直接持有下一级。
+
+    注册期对未注册的 `sub_template` 只 warning（前向声明）；真正建实例时解析不到
+    或方向不对 → 硬拒（不创建任何页面/卡）。
+    """
+
+    for section in template.sections:
+        target_id = section.sub_template
+        if not target_id:
+            continue
+        try:
+            target = registry.load(target_id).template
+        except template_mod.TemplateError as exc:
+            raise NarrativeError(
+                f"{kind.name} 模板 {template.template_id}@{template.version} 的 section "
+                f"{section.part!r} 引用的 sub_template {target_id} 不可解析：{exc}"
+            ) from exc
+        try:
+            template_mod.validate_sub_template_direction(template, target)
+        except template_mod.TemplateError as exc:
+            raise NarrativeError(str(exc)) from exc
+
+
 def _ref_for(kind: EntityKind, entity_id: str, project: ProjectRef, root: Any):
     if kind.name == "session":
         return SessionRef(entity_id, project, root)
@@ -213,14 +237,17 @@ def instantiate(
 
         cites = cites_mod.normalize(project, cites, host_kind=kind)
 
-    from ..session.registry import TemplateRegistry
+    from ..templates.registry import TemplateRegistry
 
     registry = TemplateRegistry(project=project)
     registered = registry.load(template_id, template_version)
     template = registered.template
     _check_template_kind(template, kind)
-    # P2.4（承接 P2.2 初审 P3-1）：把模板**文件字节**的 sha256 钉进卡
-    template_sha256 = hashlib.sha256(registered.path.read_bytes()).hexdigest()
+    _check_sub_templates(registry, template, kind)
+    # P2.4（承接 P2.2 初审 P3-1）：把模板**生效语义**的 sha256 钉进卡。
+    # 无继承 = 模板文件字节 sha256（P2.4 口径不变）；有继承 = 合并后的生效语义
+    # 摘要（父被 --force 覆盖 → 新实例摘要随之变化，沿 P2.4 漂移检测口径）。
+    template_sha256 = registered.effective_sha256
 
     if parent is not None:
         _parent_card, _parent_template, container_page = _parent_context(

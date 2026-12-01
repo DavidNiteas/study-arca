@@ -433,8 +433,8 @@ def cmd_template(args) -> int:
     """`sa template register|list`：session-like 模板的两级注册表（项目级 / arca 级）。"""
 
     from . import refs as refs_mod
-    from .session import registry as template_registry
-    from .session import template as template_mod
+    from .templates import registry as template_registry
+    from .templates import template as template_mod
     from .session.errors import SessionError
 
     try:
@@ -457,6 +457,9 @@ def cmd_template(args) -> int:
             payload = registry.register(
                 template, level=args.level or default_level, force=args.force
             )
+            for warning in payload.get("warnings") or []:
+                tag = "[INFO]" if "继承深度" in warning else "[WARN]"
+                print(f"{tag} {warning}", file=sys.stderr)
             if payload.get("overwritten"):
                 previous = payload.get("previous_sha256") or "<未知>"
                 print(
