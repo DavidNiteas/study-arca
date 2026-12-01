@@ -229,3 +229,57 @@ book→chapter ✓ / section→chapter ✗ 均满足）。注册时可解析即�
 
 任务书红线；偏离与口径登记落本仓根级 `DEVIATIONS.md`。
 
+## P3.1 首批模板定义（2026-12-01）
+
+### D-1 「三份纪要」取材口径 = 01/02/03 本身（纪要体工单文档）
+
+任务书 P3.1 括注「三份会议纪要的结构作为 session 模板骨架直接候选」。**实际**：三份纪要指
+`_dev/ark-refoundation/01-目标与设计.md` / `02-施工路线图.md` / `03-开发状态.md` **本身**——
+它们是纪要体的工单文档（每条以「轮次名 · 日期 ·（用户主导 / 拍板 A#）」为标题，正文记
+讨论要点→拍板结论→下一步），不是另有一组独立纪要文件。施工按其 §决策记录 / §2.x 裁定段 /
+§3 A 表 抽取。
+
+终修 P3-9：`SOURCES.md` §0.1 已删除原先「仓内没有独立 `04-*.md`、按备选口径取等价物」的表述，
+改为上述如实口径（取材结论不变，只修措辞）。
+
+锚点：`templates/builtin/SOURCES.md` §0.1、§2.2。
+
+### D-2 首批模板数量 = 7（6 个业务模板 + 1 个继承基线）
+
+任务书建议 3–5 个。**实际** 7 个：`stl-base`（继承基线）、`stl-minutes`、`stl-research-round`、
+`stl-consolidation`、`ntl-report-section`、`ntl-report-chapter`、`ntl-report-book`。
+
+理由：①验收要求「每个 `entity_kind` 一个模板真跑 instantiate」，四个 kind 必须齐，而报告的
+自然结构是 book→chapter→section，需要三级叙事模板；②三个 session 模板各对应一类独立来源
+（纪要体 / cycle 轮次 / synthesis 对齐），砍任一个都会丢掉一类来源映射；③`stl-base` 不计入
+业务模板——它是 P3.0 继承机器的首次实战：三个 session 模板共享骨架结构锚点、`archive` 设置与
+`extra.*` 落位策略（业务文案仍各写各的）。
+
+锚点：`tests/test_builtin_templates.py::BuiltinInstantiateTests::test_every_entity_kind_has_a_smoked_template`。
+
+### D-3 `constraints` 一律留空（不发明约束方言）
+
+P3.0 的 `constraints` 目前只是可观测字符串（backlog P3-5：语义未定义），本批 7 个模板全部
+`constraints: []`。理由：为模板发明一套无人实现的约束词表，会让「模板声明」变成不可执行的
+装饰；词表等有真实消费方（P3.2 / 后续模板批）再定。
+
+锚点：`templates/builtin/*.json`；`SOURCES.md` §2.1 取舍、§3 表首行。
+
+### D-4 定义源文件入仓、注册留运行时（交付形态）
+
+仓内 `templates/builtin/` 放**未注册**的定义源文件（`<id>.<version>.json`）+ `README.md`
+注册指引；注册是用户环境的运行时动作（`sa template register`），仓里不保存任何 arca 的注册状态。
+
+需要知悉的口径差：`register` 会规范化重写（`json.dumps(indent=2)`）后落盘，直接复制到
+`<arca>/templates/` 则保留原始字节——两者 `effective_sha256` 不同（`stl-base` 实测
+`ca1db207…` vs `62476147…`），**混用会让既有实例整批报 `content_drift`**。README 已写明统一走
+`register` 并注明复制法的后果。
+
+锚点：`templates/builtin/README.md`；`tests/test_builtin_templates.py::BuiltinRegistryTests`。
+
+### D-5 本批未触 `_dev/`、`workspace_backup_v0/`、`work-root/`、`docs/`
+
+任务书红线；v0 两 golden 只读且未重扫，活动结构以 `research/v0-inventory.md` 为权威
+（层级实体数据在终修时按初审要求复核：`report/document.json` 实测 MetaEngine 5×L1+3×L2、
+杀菌剂 4×L1+34×L2）。
+

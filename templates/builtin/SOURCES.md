@@ -7,24 +7,24 @@
 
 ## 0. 来源与解读
 
-### 0.1 「三份纪要」的落点（本批解读）
+### 0.1 「三份纪要」的落点
 
-`_dev/ark-refoundation/` 下的文档为 `01-目标与设计.md`、`02-施工路线图.md`、`03-开发状态.md`
-（外加 `research/` 四份研究稿）；**仓内没有独立的 `04-*.md` 会议纪要文件**。
+任务书括注的「三份纪要」= `_dev/ark-refoundation/` 下的 `01-目标与设计.md`、`02-施工路线图.md`、
+`03-开发状态.md` **本身**（三份文档就是纪要体的工单文档）：每条以「轮次名 · 日期 ·（用户主导 /
+拍板 A#）」为标题，正文记录讨论要点、拍板结论与下一步。例如 `03` §决策记录
+`#8 发布与仓拓扑轮 · 2026-11-29（四项 A 层开放项全部闭合，A16 拍板）` 即一场会议的完整纪要
+（议题 / 讨论 / 决议 / 下一步）。
 
-本批按任务书的备选口径取等价物：**以 `03-开发状态.md` §「决策记录」各轮次 + `01-目标与设计.md`
-§2.x 的裁定段 / §3 A 表为纪要内容**。等价性依据：三份文档的记录体例本身就是纪要体——
-每条以「轮次名 · 日期 ·（用户主导 / 拍板 A#）」为标题，正文记录讨论要点、拍板结论与下一步。
-例如 `03` §决策记录 `#8 发布与仓拓扑轮 · 2026-11-29（四项 A 层开放项全部闭合，A16 拍板）`
-即一场会议的完整纪要（议题 / 讨论 / 决议 / 下一步）。
+因此本批取材直接落在三份文档上：`03` §「决策记录」各轮次 + `01` §2.x 的裁定段 / §3 A 表——
+**不是**「独立纪要文件缺失后的替代物」。
 
 ### 0.2 v0 现有设计的落点
 
 - **活动结构**取自 `_dev/ark-refoundation/research/v0-inventory.md`：
   §1.9 `cycle`（调研循环命令面）、§1.11 `report`、§1.5 `synthesis`、§2.2-C（cycle 记录类）、
   §2.2-D（synthesis 记录类）、§2.2-E（report plan / document 结构）。
-- 两个 golden 工作区（`workspace_backup_v0/`）**只读且未重扫**：本批按用户指示以盘点文档为
-  活动结构权威，避免对备份做二次解释。
+- 两个 golden 工作区（`workspace_backup_v0/`）**只读**：活动结构以盘点文档为权威；终修时仅对
+  报告 `sections[]` 的层级分布做了定点复核（`report/document.json` 实测，见 §2.6），未重扫项目。
 - v0 记录字段名（`agreement`/`round`/`review`/`alignment`/`content_map` 等）只作为**结构来源标注**，
   不进入模板 schema——模板 schema 只有 `sections[].part/page_policy/...`（P3.0 机器定的键白名单）。
 
@@ -34,7 +34,7 @@
 |---|---|---|
 | `session` | `stl-base`（继承基线）、`stl-minutes`、`stl-research-round`、`stl-consolidation` | 纪要体例 + v0 三类活动（cycle 轮次 / synthesis 对齐） |
 | `section` | `ntl-report-section` | v0 `document.json` 的 `sections[]` 与脚注 |
-| `chapter` | `ntl-report-chapter` | v0 `plan.json` 的 `narrative.sections[]`（章） |
+| `chapter` | `ntl-report-chapter` | v0 `report/document.json` 的 `sections[]` 层级分布（L1 章 / L2 节） |
 | `book` | `ntl-report-book` | v0 `plan.json`（brief/content_map/narrative/assumptions）+ `document.json` |
 
 四个 `entity_kind` 各至少一个模板，满足 P3.1「每级实例化冒烟」。
@@ -50,7 +50,7 @@
 | 3 | `stl-research-round` | 调研轮次 | session | `stl-base@1` | v0 `research/cycle.json` 轮次切片 |
 | 4 | `stl-consolidation` | 整理对齐 | session | `stl-base@1` | v0 `synthesis/ledger.json` 对齐链 |
 | 5 | `ntl-report-section` | 报告小节 | section | — | v0 `document.json` `sections[]` |
-| 6 | `ntl-report-chapter` | 报告章 | chapter | — | v0 `plan.json` `narrative.sections[]` |
+| 6 | `ntl-report-chapter` | 报告章 | chapter | — | v0 `report/document.json` `sections[]` 层级（L1/L2） |
 | 7 | `ntl-report-book` | 报告编排 | book | — | v0 `plan.json` + `document.json` 全书层 |
 
 > 继承只用在一处：三个 session 业务模板共享 `stl-base` 的四段骨架。理由见 §2.1。
@@ -75,8 +75,11 @@
 
 **取舍**
 
-- **留作继承基线**：三个 session 业务模板都只是「骨架 + 业务扩展」，内容差异集中在 `extra.*`；
-  抽一个基线是 P3.0 继承机器的首次实战，避免同一骨架写三遍（三份 JSON 各自改骨架时会漂移）。
+- **留作继承基线**：三个 session 业务模板各自**覆盖了骨架四段的 title/description（语义口径）**，
+  `extra.*` 则是**结构新增**（新增页）。继承带来的实际收益因此是三项单源：①骨架结构锚点
+  （四个 `part` 名与 required 只写一处，子模板改不动骨架）；②`archive` 的 page_policy /
+  `versioned` / `required` 设置（三个子模板都不再重复声明）；③新增部分的落位策略沿用同一套
+  约定。它不省「业务文案」——文案本就该各写各的。
 - **不预设 `allowed_child_templates`**（空数组 = 不限制）：嵌套子模板的选择属业务编排（A18），
   由具体业务模板再声明，基线不锁死。
 - **`constraints` 留空**：约束词表在 P3.0 只是可观测字符串（backlog P3-5），本批不发明语义。
@@ -165,8 +168,11 @@ alignment / snapshot / decision`）。
 
 ### 2.5 `ntl-report-section@1` · 报告小节（section）
 
-**来源**：`v0-inventory.md` §2.2-E `report/document.json` 的 `sections[i] = {id, title, level,
-blocks[], purpose}` 与 `footnotes = {s-####: 文本}`。
+**来源**：`v0-inventory.md` §2.2-E `report/document.json` 的
+`sections[i] = {id, title, level, blocks[]}`（`purpose` 在盘点表里标为可选 `purpose?`；两份
+golden 的 `report/document.json` **实况键 = `{id, title, level, blocks}`，均未使用 purpose**——
+`purpose` 只出现在 MetaEngine 的 `report/rpt-0001/document.json`，即 report plan 的派生物）
+与 `footnotes = {s-####: 文本}`。
 
 **映射**
 
@@ -179,7 +185,7 @@ blocks[], purpose}` 与 `footnotes = {s-####: 文本}`。
 
 **取舍**
 
-- **`level` 字段不落模板**：v0 的 `level` 是渲染层级（h2/h3），属呈现域；叙事的层级由实体嵌套
+- **`level` 字段不落模板**：v0 的 `level` 是文档层级标记（1/2），属呈现域；叙事的层级由实体嵌套
   （book→chapter→section）表达，不再存一层。
 - **正文与小节摘要都在同一页（inline）**：小节是报告的最小论证单元，拆页会让读者在摘要与正文间
   跳转；`extra.sources` 也 inline，方便「文—证」同屏核对。
@@ -187,18 +193,19 @@ blocks[], purpose}` 与 `footnotes = {s-####: 文本}`。
 
 ### 2.6 `ntl-report-chapter@1` · 报告章（chapter）
 
-**来源**：`v0-inventory.md` §2.2-E `report/rpt-####/plan.json` 的
-`narrative = {core_question, central_message, angles[], sections[]}`，其中
-`sections[i] = {id, title, level, purpose, blocks[], visual}`；章下挂节的结构取自同一 `sections[]`
-的层级（v0 实况 47 节）。
+**来源**：`report/document.json` 的 `sections[]` **层级分布**——MetaEngine 8 节 = 5×L1 + 3×L2；
+杀菌剂 38 节 = 4×L1 + 34×L2。「章下挂节」的结构证据在这里，**不在 plan.json**。
+`rpt-####/plan.json` 的 `narrative = {core_question, central_message, angles[], sections[]}` 提供
+**叙事语义**（章要回答什么、主线论证怎么走），但其 `sections[]` 实况是 **47 条全 L1**（没有章下
+挂节）；因此 plan 的叙事语义映射到 §2.7 book 的 `abstract` / `extra.brief`，不充作章级层级依据。
 
 **映射**
 
 | 来源结构 | 模板 section | page_policy | 说明 |
 |---|---|---|---|
-| `sections[].title/purpose`（章级） | `abstract` | inline | 本章要回答什么 |
-| `sections[].blocks[]` / `purpose`（章引言与主线） | `body` | own-page | 章正文 |
-| 章下的节（`sections[]` 的下一层） | `extra.sections` | sub-pages | 容器，`sub_template=ntl-report-section` |
+| `document.json` L1 `sections[].title`（章级） | `abstract` | inline | 本章要回答什么 |
+| L1 `sections[].blocks[]`（章正文）+ `purpose`（plan 派生的 document 才有） | `body` | own-page | 章引言与主线论证 |
+| `document.json` 的 L2 `sections[]`（章下挂节） | `extra.sections` | sub-pages | 容器，`sub_template=ntl-report-section` |
 | 章级脚注/来源汇总 | `extra.sources` | inline | 细粒度引用写在小节页 |
 | 归档（可选） | `archive` | own-page | `versioned=true` |
 
@@ -207,7 +214,9 @@ blocks[], purpose}` 与 `footnotes = {s-####: 文本}`。
 - **小节用 `sub-pages` 容器而不是 `body`**：chapter 的直接持有对象只能是 section（P3.0
   `DIRECT_CHILD_KINDS`），而 `body` 已用于章本身的正文；容器放 `extra.sections` 既不占骨架位，
   也让「章正文」与「章下小节」清楚分开。
-- **`visual` / `angles` 不进模板**：图表与叙事角度属编排与呈现（A18），P6.2 报告域翻新时再定形态。
+- **`level` 数字本身不落模板**（P3-2 同口径）：1/2 只是 v0 文档层级标记，本模板以实体嵌套
+  （book→chapter→section）表达层级，不存数字。
+- **`visual` / `angles` 不进模板**：图表槽位与叙事角度属编排与呈现（A18），P6.2 报告域翻新时再定形态。
 - **`extra.sources` 只放章级汇总**：与 v0「脚注键 = s-####、来源与正文分离」一致，但避免每章重复
   全书来源表。
 

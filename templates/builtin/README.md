@@ -37,15 +37,30 @@ foreach ($f in @(
   sa template register $arca --file "$builtin/$f"
 }
 
-sa template list $arca           # 两级合并视图：source=arca / depth / effective_sha256
+# 单级视图（target = arca 目录）：levels=["arca"]、count=7
+sa template list $arca
+# 两级视图（target = 项目目录）：levels=["project","arca"]
+#   count = 7 + 项目级已注册条数；同 id 被项目级遮蔽时 arca 行 shadowed=true
+sa template list $project
 ```
 
+> 注：`template list` 的 `levels` 由 target 决定——arca 目录只有单一 arca 层（实测 `count=7`）；
+> 项目目录才是「项目级 → arca 级」两级合并视图（实测本项目无项目级模板时 `count=7`、
+> 内置 7 条 `shadowed=false`；在项目级注册 1 条后 `count=8`）。
+
 等价做法：把本目录 `*.json` 全部复制到 `<arca>/templates/`（注册表按
-`<id>.<version>.json` 命名识别，随后 `sa template list` 即可见）——但**推荐用
-`sa template register`**，因为它会做骨架/继承/跨级方向校验并给回执。
+`<id>.<version>.json` 命名识别，随后 `sa template list` 即可见）——**语义等价，但摘要口径不等价**：
+`register` 会把模板规范化重写（`json.dumps(..., indent=2)`）后落盘，复制则保留原始字节。两者
+`effective_sha256` 不同（实测 `stl-base`：register = `ca1db207…`，直接复制 = `62476147…`），
+**换注册方式后既有实例会整批报 `content_drift`**。因此统一走 `sa template register`；已复制过的
+环境请保持一种方式，不要混用。
 
 > 升级/覆盖：同 id 同版本必须显式 `--force`；覆盖后**新实例**语义改变，既有实例卡里的
 > `template_sha256` 会与当前生效摘要不一致（漂移告警）。同 id 改内容请改 `version`。
+>
+> **层级遮蔽**：项目级（`<project>/.templates/`）注册同 id 模板会**完全遮蔽** arca 级内置模板
+> （近层优先，按整 id 遮蔽）——想用内置版请勿在项目级注册同 id；需要定制请换 id 或先看清
+> `sa template list <project>` 的 `shadowed` 列。
 
 ## 使用
 
