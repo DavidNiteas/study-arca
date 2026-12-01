@@ -414,3 +414,95 @@ Space 根页索引与项目根页实体清单都用 `###### sa:generated:<name>:
 `test_space_view_summarizes_business_state`、`test_space_view_is_read_only_and_does_not_touch_root_page`；
 CLI：`ViewsCliTest::test_project_view_space_cli`、`test_project_view_space_rejects_project_ref_together`。
 
+## P3.1R 谱系落地批（2026-12-02，A19 实施）
+
+### D-1 **元类收缩（破坏性变更，0.x 直接改）**：SESSION_SKELETON_PARTS 四段→两段
+
+`SESSION_SKELETON_PARTS` 从 `(abstract, body.goal, body.progress, body.conclusions)` 收缩为
+`(abstract, body)`；`SESSION_BODY_PARTS` 常量删除。`body.goal / body.progress / body.conclusions`
+不再是保留字，只是合法普通 section 名（`DEFAULT_TITLES` 保留展示名，无校验含义）。
+
+理由：01 §2.10.2（2026-12-02 用户裁定）——三段是任务谱系的专有业务内容，不是 session
+通用骨架；反例：纪要 session 没有「目标/进展/结论」。**不写兼容层**：卡/模板/测试全部
+改为新骨架语义，旧卡（parts 只有三段没有 `body`）按新规则校验会被拒。
+
+锚点：`kinds.py`、`test_session_card.py::test_session_card_requires_abstract_and_body`、
+`test_narrative_entity.py::test_skeleton_min_set_differs_by_level`。
+
+### D-2 模板 schema 演进：`features[]` / `role` / `tag` / `component`
+
+0.x 直接加可选字段，不 bump schema：
+
+- `features[]`：组合索引（`<id>@<version>`，引用特征模板）；
+- `role`：`entry | feature | component`（缺省 entry；与 id 前缀互锁）；
+- `tag`：受控标签（topic/task/interactive/survey/material；特征模板必填）；
+- `component: true`：组件模板（与 role=component 互锁）；
+- 卡可选 `features`（标签清单，仅 session 卡；老卡缺键合法）；
+- 卡 `lifecycle_inputs` 从必填降为可选（组件卡不存生命周期）。
+
+理由：01 §2.10.3/§2.10.4。标签=模板；组合索引=features 清单；组件身份即模板。
+
+锚点：`templates/template.py`、`entity/card.py`、`test_builtin_templates.py`、
+`test_lineage_features.py`。
+
+### D-3 `extends` 处置：继承机器保留，**组合展开另立路径**
+
+新范式组合**不走 extends**：`features` 展开由 `compose_feature()`（入口 sections 保序在前、
+同 part 入口覆盖、特征段落追加）完成；`extends` 机制原样保留（P3.0 继承机器不删），但
+P3.1R 新模板全部不使用 extends。旧「继承」语义在范式上退役，代码不拆（0.x 避免无谓破坏）。
+
+理由：01 §2.10.3「四入口无继承——extends 降级为组合展开器或退役」。选「保留机器 + 新路径」：
+`merge_templates` 的父先子后顺序会把特征段落排到 abstract/body 之前，语义不合格；另立
+`compose_feature` 才能保证「入口骨架在前」。不做退役删除，避免影响既有项目级模板。
+
+锚点：`templates/template.py::compose_feature`、
+`test_builtin_templates.py::test_combo_index_expands_feature_sections_in_order`。
+
+### D-4 前缀表与 id 双谱系
+
+新模板前缀：`stp-`（话题入口）/ `tst-`（任务特征）/ `ftl-`（特征）/ `cmp-`（组件）；
+`stl-`/`ntl-` 只留形态兼容（旧模板存证）。注册期前缀↔角色互锁。
+
+session id 前缀随之双谱系：`ses-`（话题）/ `task-`（任务），`SESSION_ID_RE`、`ENTITY_ID_RES`、
+`ENTITY_ID_RE`、`entity_kind_for_id` 全部放宽；id 前缀由卡 `features`（含 task 标签）派生。
+
+理由：01 §2.10.2「id 前缀分谱系；谱系由模板标签声明表达」。
+
+锚点：`refs.py`、`test_session_card.py::test_session_id_narrowed_to_ses_prefix`、
+`test_builtin_templates.py::test_task_combo_uses_task_prefix_and_section_contract`。
+
+### D-5 段落锚点：Plain 页用 `{#part}` 字面量（底座 Plain profile 无 block_id）
+
+底座 Plain profile 的正文是 Markdown 字符串（`index.md`），**没有 AST block_id**；AST
+block_id 只在 Rich profile（`content.json`）。本批不切 Rich（会改变全部 session 正文的
+编辑/投影语义），采用 §2.10.3 的「block_id 约定字面量方案」：约定段落标题后写 `{#<part>}`，
+check 按锚点值检查；Rich 页若出现，check 直接按 `ast.block_ids()` 匹配同一值（契约不变）。
+
+理由：任务书④明确要求「block_id 约定字面量方案」；标题与锚点解耦（标题可自定义，锚点不变）。
+最小改法 = `instantiate` 写锚点 + `check` 读 Plain 字符串 / Rich block_ids 双分支。
+
+锚点：`entity/instantiate.py::ANCHOR_PARTS`、`entity/check.py::_page_has_anchor`、
+`test_lineage_features.py::test_missing_anchor_marker_warns`。
+
+### D-6 标签依赖图定在代码（`entity/features.py`），特征模板只声明 `tag`
+
+`FEATURE_SECTIONS` / `FEATURE_DEPENDS` 是受控词汇的唯一事实源（规则的世界归 schema 侧）；
+特征模板不重复写依赖，只声明 `tag` 引用词汇。check 按 `FEATURE_DEPENDS` 的依赖序验
+（先根后特征、再段落锚点）。
+
+理由：避免「模板写一份依赖、check 读另一份」的双真相；标签准入判据（有形式后果）在代码里
+可测试、可 grep。01 §2.10.3 的「依赖图」语义不变，只是承载位置选了代码常量。
+
+锚点：`entity/features.py`、`test_lineage_features.py::FeatureVocabularyTests`。
+
+### D-7 旧 7 模板存证手法：移到 `templates/archive/`（不在注册面）
+
+7 个 JSON 用 `git mv` 移入 `templates/archive/`，附 `README.md` 存证说明。注册表只扫
+`<arca>/templates` 与 `<project>/.templates`，仓内 archive 不在其中；旧模板按旧骨架
+（缺 `body`）强行注册会被骨架校验拒绝——**存证不复用**。
+
+理由：任务书⑥「保留 JSON 文件在仓但移出注册面」；`builtin/` 只放当代模板，避免
+「目录里有什么就可能被复制注册」的误用面。
+
+锚点：`templates/archive/README.md`、`test_builtin_templates.py::LegacyArchiveTests`。
+
