@@ -103,7 +103,7 @@ class TemplateCliTests(CliTestCase):
             sections=[
                 item
                 for item in template_data()["sections"]
-                if item["part"] != "body.conclusions"
+                if item["part"] != "body"
             ]
         )
         path = self.write_template_file(data)
@@ -198,7 +198,7 @@ class SessionCliTests(CliTestCase):
         shown = self.run_ok(["session", "show", str(created["session_ref"])])
         self.assertEqual(shown["session_id"], created["session_id"])
         self.assertEqual(shown["lifecycle"], "active")
-        self.assertEqual(len(shown["parts"]), 4)
+        self.assertEqual(len(shown["parts"]), 5)
         self.assertEqual(shown["card"]["schema"], "arca.session/1")
 
     def test_show_by_id_from_project_directory(self):

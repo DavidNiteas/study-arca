@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import re
 
-#: part 名形态：骨架部分 + 归档 + `body`（叙事级单段正文）+ `body.*`/`extra.*` 扩展
+#: part 名形态：骨架部分 + 归档 + 特征段落契约的锚点（goal/progress/conclusions/
+#: participants/survey/materials，P3.1R）+ `body.*`/`extra.*` 扩展命名空间。
 PART_RE = re.compile(
-    r"^(abstract|archive|body|body\.[a-z0-9][a-z0-9._-]*|extra\.[a-z0-9][a-z0-9._-]*)$"
+    r"^(abstract|archive|body|"
+    r"goal|progress|conclusions|participants|survey|materials|"
+    r"body\.[a-z0-9][a-z0-9._-]*|extra\.[a-z0-9][a-z0-9._-]*)$"
 )
 
 #: Page 目录里的底座保留条目名：part 末段同名会让部分页写进底座自己的条目

@@ -48,6 +48,7 @@ class InheritanceMergeTests(SessionWorkspaceTest):
     def _register_base(self) -> dict:
         sections = [
             section("abstract", "inline"),
+            section("body", "inline"),
             section("body.goal", "inline"),
             section("body.progress", "own-page"),
             section("body.conclusions", "own-page"),
@@ -84,6 +85,7 @@ class InheritanceMergeTests(SessionWorkspaceTest):
             [item.part for item in found.template.sections],
             [
                 "abstract",
+                "body",
                 "body.goal",
                 "body.progress",
                 "body.conclusions",
@@ -205,6 +207,7 @@ class VersionInteractionTests(SessionWorkspaceTest):
             "stl-base",
             [
                 section("abstract", "inline"),
+                section("body", "inline"),
                 section("body.goal", "inline"),
                 section("body.progress", "own-page"),
                 section("body.conclusions", "own-page"),
@@ -257,6 +260,7 @@ class CompositionTests(SessionWorkspaceTest):
             template_id,
             [
                 section("abstract", "inline"),
+                section("body", "inline"),
                 section("body.goal", "inline"),
                 section("body.progress", "sub-pages", sub_template=sub_id),
                 section("body.conclusions", "own-page"),
@@ -352,6 +356,7 @@ class ArcaSelfContainmentTests(SessionWorkspaceTest):
             template_id,
             [
                 section("abstract", "inline"),
+                section("body", "inline"),
                 section("body.goal", "inline"),
                 section("body.progress", "sub-pages", sub_template=sub_id),
                 section("body.conclusions", "own-page"),

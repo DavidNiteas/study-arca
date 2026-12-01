@@ -33,6 +33,7 @@ class MinimalTemplateTests(SessionWorkspaceTest):
             template_data(
                 sections=[
                     section("abstract", "inline"),
+                    section("body", "inline"),
                     section("body.goal", "inline"),
                     section("body.progress", "inline"),
                     section("body.conclusions", "inline"),
@@ -45,7 +46,7 @@ class MinimalTemplateTests(SessionWorkspaceTest):
         self.assertTrue((session_dir / "index.md").is_file())
         self.assertEqual([child.name for child in session_dir.iterdir() if child.is_dir()], ["files"])
         body = (session_dir / "index.md").read_text(encoding="utf-8")
-        for title in ("摘要", "目标与意图", "规划与进展", "结论与产出"):
+        for title in ("摘要", "正文", "目标与意图", "规划与进展", "结论与产出"):
             self.assertIn(f"## {title}（待填）", body)
         for part in card_mod.SKELETON_PARTS:
             descriptor = payload["card"]["parts"][part]
@@ -64,6 +65,7 @@ class PagePolicyExpansionTests(SessionWorkspaceTest):
             template_data(
                 sections=[
                     section("abstract", "inline", description="一页以内说清前因后果"),
+                    section("body", "inline"),
                     section("body.goal", "inline"),
                     section("body.progress", "sub-pages", sub_template="stl-round"),
                     section("body.conclusions", "own-page"),
@@ -109,7 +111,7 @@ class PagePolicyExpansionTests(SessionWorkspaceTest):
     def test_card_is_file_authoritative_and_content_free(self):
         card = card_mod.load_card(self.session_ref(self.payload))
         self.assertEqual(card["schema"], "arca.session/1")
-        self.assertEqual(set(card), set(card_mod.CARD_KEYS))
+        self.assertLessEqual(set(card), set(card_mod.CARD_KEYS))
         self.assertEqual(card["template_id"], "stl-demo")
         self.assertEqual(card["template_version"], "1")
         self.assertEqual(card["archive"], {"current": None, "versions": []})
@@ -175,6 +177,7 @@ class VersionPinningTests(SessionWorkspaceTest):
                 version="2",
                 sections=[
                     section("abstract", "inline"),
+                    section("body", "inline"),
                     section("body.goal", "own-page"),
                     section("body.progress", "own-page"),
                     section("body.conclusions", "own-page"),
@@ -213,6 +216,7 @@ class NestedDirectTests(SessionWorkspaceTest):
             template_data(
                 sections=[
                     section("abstract", "inline"),
+                    section("body", "inline"),
                     section("body.goal", "inline"),
                     section("body.progress", "sub-pages", sub_template="stl-round"),
                     section("body.conclusions", "own-page"),
@@ -226,6 +230,7 @@ class NestedDirectTests(SessionWorkspaceTest):
                 name="调研轮次",
                 sections=[
                     section("abstract", "inline"),
+                    section("body", "inline"),
                     section("body.goal", "inline"),
                     section("body.progress", "own-page"),
                     section("body.conclusions", "own-page"),
@@ -323,6 +328,7 @@ class QueryTests(SessionWorkspaceTest):
             template_data(
                 sections=[
                     section("abstract", "inline"),
+                    section("body", "inline"),
                     section("body.goal", "inline"),
                     section("body.progress", "own-page"),
                     section("body.conclusions", "own-page"),

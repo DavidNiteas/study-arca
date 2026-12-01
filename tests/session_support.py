@@ -37,17 +37,23 @@ def template_data(
     sections: list[dict] | None = None,
     allowed: list[str] | None = None,
     constraints: list[str] | None = None,
+    **extra,
 ) -> dict:
-    """一份合法的四段骨架模板（调用方可局部覆盖）。"""
+    """一份合法的 session 模板（P3.1R 骨架 = abstract + body）。
+
+    默认额外带 `body.goal/progress/conclusions` 三个**普通** section：它们在旧元类是骨架，
+    元类收缩后只是普通自定义 section——保留它们让归档/查询类测试继续有稳定的 part 名。
+    """
 
     if sections is None:
         sections = [
             section("abstract", "inline"),
+            section("body", "inline"),
             section("body.goal", "inline"),
             section("body.progress", "own-page"),
             section("body.conclusions", "own-page"),
         ]
-    return {
+    payload = {
         "schema": template_mod.TEMPLATE_SCHEMA,
         "id": template_id,
         "name": name,
@@ -57,6 +63,8 @@ def template_data(
         "allowed_child_templates": allowed or [],
         "constraints": constraints or [],
     }
+    payload.update(extra)
+    return payload
 
 
 class SessionWorkspaceTest(unittest.TestCase):

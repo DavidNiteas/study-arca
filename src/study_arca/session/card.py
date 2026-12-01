@@ -13,7 +13,6 @@ from ..entity.kinds import (
     ABSTRACT_PART,
     ARCHIVE_PART,
     SESSION,
-    SESSION_BODY_PARTS as BODY_PARTS,
     SESSION_SKELETON_PARTS as SKELETON_PARTS,
 )
 from .errors import CardError
@@ -23,8 +22,8 @@ SCHEMA = SESSION.card_schema
 #: 卡的文件名（落在 session 根页的 `files/` 下，File 权威）
 CARD_FILENAME = SESSION.card_filename
 
-#: 骨架四部分（模板必须覆盖；01 §2.9.1 摘要 + 正文三部分）——单一事实源在 entity.kinds
-#: （`ABSTRACT_PART`/`BODY_PARTS`/`SKELETON_PARTS`/`ARCHIVE_PART` 均为再导出）
+#: 骨架两部分（模板必须覆盖；P3.1R 元类收缩 = 摘要 + 正文）——单一事实源在
+#: entity.kinds（`ABSTRACT_PART`/`SKELETON_PARTS`/`ARCHIVE_PART` 均为再导出）
 
 CARD_REQUIRED_KEYS = _card.required_keys(SESSION)
 CARD_OPTIONAL_KEYS = _card.optional_keys(SESSION)
@@ -60,6 +59,8 @@ def new_card(
     lifecycle_inputs: Mapping[str, Any] | None = None,
     created_at: str | None = None,
     template_sha256: str | None = None,
+    features: list[str] | None = None,
+    component: bool = False,
 ) -> dict[str, Any]:
     """构造并校验一张新卡（**不含正文**，只有落位索引）。"""
 
@@ -75,6 +76,8 @@ def new_card(
         lifecycle_inputs=lifecycle_inputs,
         created_at=created_at,
         template_sha256=template_sha256,
+        features=features,
+        component=component,
     )
 
 

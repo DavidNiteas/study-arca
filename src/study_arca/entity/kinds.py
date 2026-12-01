@@ -1,13 +1,18 @@
 """四级实体的类型常量（P2.5：一个通用实现 + 四个类型常量）。
 
-设计权威：`_dev/ark-refoundation/01-目标与设计.md` §2.9.3「四级同构」
-（2026-11-30 用户裁定）——section/chapter/book 与 session 同构：
+设计权威：`_dev/ark-refoundation/01-目标与设计.md` §2.10.2「元类收缩」（2026-12-02
+用户裁定，P3.1R）——session 与叙事级同构：
 
 | 部分 | session | section/chapter/book |
 |---|---|---|
 | 摘要 | `abstract` | `abstract` |
-| 正文 | `body.goal` / `body.progress` / `body.conclusions` | `body`（单段正文） |
+| 正文 | `body`（自由正文） | `body`（单段正文） |
 | 归档 | 索引常备（切片按需发布） | 同左，**可选**（模板可不含） |
+
+**元类收缩（破坏性变更，0.x 直接改）**：旧版 session 骨架是「摘要 + body.goal /
+body.progress / body.conclusions 三段」，三段现已**移出元类**、归任务谱系
+（`tst-task` 特征模板的规范化段落）。`body.goal` 等仍是合法的普通 section 名，
+但不再是保留字。
 
 四级只在**常量**上不同：id 前缀、卡 schema/文件名、骨架部分、是否支持嵌套持有与
 跨级引用。行为代码（卡校验、实例化、归档、查询、网络）只有一份。
@@ -22,14 +27,12 @@ from .. import refs
 
 #: 摘要部分（四级共有）
 ABSTRACT_PART = "abstract"
-#: 叙事级正文部分（单段；session 的正文是 body.* 三段）
+#: 正文部分（四级共有；session 的正文内部怎么分节由谱系模板/skill 决定）
 BODY_PART = "body"
-#: 归档部分（索引常备；模板可扩展，叙事级不强制出现在骨架里）
+#: 归档部分（index 常备；模板可扩展，叙事级不强制出现在骨架里）
 ARCHIVE_PART = "archive"
-#: session 正文三部分（P2.2 定稿口径，不得放宽）
-SESSION_BODY_PARTS = ("body.goal", "body.progress", "body.conclusions")
-#: session 骨架四部分（模板必须覆盖）
-SESSION_SKELETON_PARTS = (ABSTRACT_PART,) + SESSION_BODY_PARTS
+#: session 骨架两部分（P3.1R 元类收缩：摘要 + 正文；归档可选）
+SESSION_SKELETON_PARTS = (ABSTRACT_PART, BODY_PART)
 #: 叙事级骨架两部分（摘要 + 正文；归档可选）
 NARRATIVE_SKELETON_PARTS = (ABSTRACT_PART, BODY_PART)
 

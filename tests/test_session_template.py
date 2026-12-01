@@ -32,6 +32,7 @@ class TemplateParseTests(unittest.TestCase):
             "description": "围绕一个信息需求的系统调研流程",
             "sections": [
                 {"part": "abstract", "required": True, "page_policy": "inline"},
+                {"part": "body", "required": True, "page_policy": "inline"},
                 {"part": "body.goal", "required": True, "page_policy": "inline"},
                 {
                     "part": "body.progress",
@@ -51,7 +52,7 @@ class TemplateParseTests(unittest.TestCase):
         self.assertEqual(template.version, "1")
         self.assertEqual(
             [item.part for item in template.sections],
-            ["abstract", "body.goal", "body.progress", "body.conclusions", "archive"],
+            ["abstract", "body", "body.goal", "body.progress", "body.conclusions", "archive"],
         )
         self.assertEqual(template.allowed_child_templates, ("stl-investigation-round", "stl-conversation"))
         self.assertEqual(template.constraints, ("evidence.required", "citation.format:[^st-]"))
@@ -59,7 +60,7 @@ class TemplateParseTests(unittest.TestCase):
         self.assertFalse(template.section("body.goal").versioned)
 
     def test_skeleton_must_be_complete(self):
-        for missing in ("abstract", "body.goal", "body.progress", "body.conclusions"):
+        for missing in ("abstract", "body"):
             with self.subTest(missing=missing):
                 sections = [
                     item
@@ -101,8 +102,12 @@ class TemplateParseTests(unittest.TestCase):
         sections[1] = dict(sections[1], sub_template="stl-round")
         with self.assertRaises(TemplateError):
             template_mod.parse_template(template_data(sections=sections))
-        sections[1] = section("body.progress", "sub-pages", sub_template="stl-round")
-        sections[2] = section("body.goal", "inline")
+        sections = [
+            section("abstract", "inline"),
+            section("body", "inline"),
+            section("body.goal", "inline"),
+            section("body.progress", "sub-pages", sub_template="stl-round"),
+        ]
         template = template_mod.parse_template(template_data(sections=sections))
         self.assertEqual(template.section("body.progress").sub_template, "stl-round")
 
@@ -333,7 +338,7 @@ class RegistryTests(SessionWorkspaceTest):
         self.assertEqual(len(payload["invalid"]), 2)
 
     def test_skeleton_gap_is_rejected_at_registration(self):
-        sections = [item for item in template_data()["sections"] if item["part"] != "body.progress"]
+        sections = [item for item in template_data()["sections"] if item["part"] != "body"]
         with self.assertRaises(TemplateError):
             self.register(template_data(sections=sections))
         self.assertFalse((self.project_root / ".templates" / "stl-demo.1.json").exists())

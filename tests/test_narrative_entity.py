@@ -52,10 +52,10 @@ class SharedCardEngineTests(unittest.TestCase):
         )
 
     def test_skeleton_min_set_differs_by_level(self):
-        # session 四部分（P2.2 定稿，不放宽）；叙事级 = 摘要 + 正文（归档可选）
+        # P3.1R 元类收缩：session 与叙事级同构 = 摘要 + 正文（归档可选）
         self.assertEqual(
             kinds.SESSION.skeleton_parts,
-            ("abstract", "body.goal", "body.progress", "body.conclusions"),
+            ("abstract", "body"),
         )
         for kind in kinds.NARRATIVE_KINDS:
             self.assertEqual(kind.skeleton_parts, ("abstract", "body"))
@@ -95,17 +95,26 @@ class SharedCardEngineTests(unittest.TestCase):
                     )
                 self.assertIn("骨架", str(caught.exception))
 
-    def test_session_card_still_requires_four_parts(self):
+    def test_session_card_requires_abstract_and_body(self):
+        # P3.1R 元类收缩后：abstract+body 即合法（旧三段不再必需）
+        legal = session_card.new_card(
+            session_id="ses-20261130-demo",
+            template_id="stp-topic",
+            template_version="1",
+            title="会话",
+            parts={
+                "abstract": {"page_id": "page_a", "section": "abstract"},
+                "body": {"page_id": "page_b", "section": None},
+            },
+        )
+        self.assertEqual(set(legal["parts"]), {"abstract", "body"})
         with self.assertRaises(CardError) as caught:
             session_card.new_card(
                 session_id="ses-20261130-demo",
-                template_id="stl-demo",
+                template_id="stp-topic",
                 template_version="1",
                 title="会话",
-                parts={
-                    "abstract": {"page_id": "page_a", "section": "abstract"},
-                    "body": {"page_id": "page_b", "section": None},
-                },
+                parts={"abstract": {"page_id": "page_a", "section": "abstract"}},
             )
         self.assertIn("骨架", str(caught.exception))
 
@@ -135,7 +144,7 @@ class SharedCardEngineTests(unittest.TestCase):
             title="会话",
             parts={
                 part: {"page_id": "page_x", "section": part}
-                for part in ("abstract", "body.goal", "body.progress", "body.conclusions")
+                for part in ("abstract", "body", "body.goal", "body.progress", "body.conclusions")
             },
         )
         s_card["cites"] = []

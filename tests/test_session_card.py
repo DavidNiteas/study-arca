@@ -3,9 +3,10 @@
 护栏：
 - 卡键**恰好**等于白名单（无 kind / 无状态字段 / 无风格字段 / 无闭合判据字段）；
 - 卡**不复制正文**（parts 只有 `page_id` + `section` 两个键）；
-- 骨架四部分必须齐（缺一即拒）；session_id 收窄为 `ses-YYYYMMDD-slug`；
+- 骨架两部分（abstract+body）必须齐（缺一即拒）；session_id 双谱系 `ses-`/`task-`；
 - 归档索引只留结构（`current` 必须来自 `versions`）；
-- 生命周期只存输入；派生规则与 `resume` 语义在 lifecycle 测试里钉。
+- 生命周期只存输入；派生规则与 `resume` 语义在 lifecycle 测试里钉；
+- P3.1R：`features` 可选（受控标签词汇）；组件卡的卡不存 `lifecycle_inputs`。
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from study_arca.session.errors import CardError
 
 BASE_PARTS = {
     "abstract": {"page_id": "page_root", "section": "abstract"},
+    "body": {"page_id": "page_root", "section": "body"},
     "body.goal": {"page_id": "page_root", "section": "body.goal"},
     "body.progress": {"page_id": "page_progress", "section": None},
     "body.conclusions": {"page_id": "page_conclusions", "section": None},
@@ -44,7 +46,8 @@ def make_card(**overrides) -> dict:
 class CardShapeTests(unittest.TestCase):
     def test_card_keys_are_exactly_the_whitelist(self):
         card = make_card()
-        self.assertEqual(set(card), set(card_mod.CARD_KEYS))
+        self.assertLessEqual(set(card), set(card_mod.CARD_KEYS))
+        self.assertTrue(set(card) >= set(card_mod.CARD_REQUIRED_KEYS))
         # 红线字段名不得出现在白名单里（A17 kind 退役 + 归档替代闭合）
         self.assertEqual(set(card) & {"kind", "status", "style", "closure"}, set())
 
@@ -99,6 +102,16 @@ class CardShapeTests(unittest.TestCase):
                 with self.assertRaises(CardError):
                     make_card(session_id=bad)
         self.assertEqual(make_card(session_id="ses-20261130-ok")["session_id"], "ses-20261130-ok")
+        # P3.1R 双谱系：任务会话 id 前缀 `task-` 同样合法
+        self.assertEqual(make_card(session_id="task-20261130-ok")["session_id"], "task-20261130-ok")
+
+    def test_features_field_is_controlled_vocabulary(self):
+        card = make_card(features=["topic", "survey"])
+        self.assertEqual(card["features"], ["topic", "survey"])
+        with self.assertRaises(CardError):
+            make_card(features=["topic", "unknown"])
+        with self.assertRaises(CardError):
+            make_card(features=["topic", "topic"])
 
     def test_template_id_and_title_are_required(self):
         with self.assertRaises(CardError):
@@ -219,8 +232,8 @@ class LifecycleDerivationTests(unittest.TestCase):
         first = lifecycle.with_suspended(make_card(), at="2026-11-30T02:00:00+00:00")
         again = lifecycle.with_suspended(first, at="2026-11-30T09:00:00+00:00")
         self.assertEqual(again["lifecycle_inputs"], first["lifecycle_inputs"])
-        # 派生值不落卡：卡的键集合不变
-        self.assertEqual(set(first), set(card_mod.CARD_KEYS))
+        # 派生值不落卡：卡的键集合仍在白名单内（features 可选，默认不写）
+        self.assertLessEqual(set(first), set(card_mod.CARD_KEYS))
         self.assertNotIn("lifecycle", first)
 
     def test_lifecycle_inputs_may_be_null_domain(self):
