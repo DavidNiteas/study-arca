@@ -58,6 +58,8 @@ class PagePolicyExpansionTests(SessionWorkspaceTest):
 
     def setUp(self) -> None:
         super().setUp()
+        # P3.0：sub_template 在实例化时必须可解析（硬拒未注册），先注册被引用的轮次模板
+        self.register(template_data(template_id="stl-round", name="调研轮次"))
         self.register(
             template_data(
                 sections=[

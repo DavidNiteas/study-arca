@@ -117,7 +117,7 @@ P2.3 的节点类型是**闭集**（`base` 三类 + `logic` 三类），本批**
 锚点：`tests/test_narrative_network.py::MiniNetworkTests`、
 `tests/test_network_model.py::test_node_types_are_closed_set`（未改动）。
 
-### D-4 模板机器留在 `session` 包，用 `entity_kind` 声明级别
+### D-4 模板机器留在 `session` 包，用 `entity_kind` 声明级别（P3.0 已消解）
 
 P2.2 的模板机器（`session/template.py` + `session/registry.py`）仍是唯一实现；新增
 可选字段 `entity_kind`（`session`|`section`|`chapter`|`book`，缺省 session）。模板 id
@@ -130,12 +130,17 @@ P2.2 的模板机器（`session/template.py` + `session/registry.py`）仍是唯
 锚点：`tests/test_narrative_entity.py::NarrativeTemplateSkeletonTests`、
 `tests/test_session_template.py`（session 骨架断言全绿）。
 
-### D-5 行为引擎上提到 `entity` 包，`session/*` 变门面（公开面不变）
+**处置（P3.0，2026-12-01）**：模板机器已上提为级别无关的 `study_arca/templates/`；
+`session/template.py`、`session/registry.py` 改为逐名再导出的门面。本条的「暂留」
+理由不再成立，后续口径见本文件 P3.0 节 D-1。
+
+### D-5 行为引擎上提到 `entity` 包，`session/*` 变门面（公开面不变；模板取用临时口径已消解）
 
 通用卡引擎/生命周期/实例化/归档/查询上提到 `study_arca/entity/`；`study_arca/session/*`
 保留 P2.2–P2.4 公开面（逐名再导出，含 `_part_dirname`/`_substrate`/`_drift_report` 等
-内部名），`study_arca/narrative/*` 是叙事级绑定门面。`entity.instantiate` 为取模板而
-import `session.template`（模板机器未搬，见 D-4）——这是本批的临时分层取向。
+内部名），`study_arca/narrative/*` 是叙事级绑定门面。`entity.instantiate` 原先为取模板而
+import `session.template`（模板机器未搬，见 D-4）——该临时分层取向已由 P3.0 消解：
+现在 import `..templates`，entity → session 反向依赖归零。
 
 理由：四级卡/生命周期/归档只允许一份实现（任务书「一个通用实体卡实现 + 四个类型常量」）；
 不移动 P2.2/P2.4 代码位置可把回归面压到测试可覆盖的最小范围。
@@ -162,4 +167,59 @@ import `session.template`（模板机器未搬，见 D-4）——这是本批的
 
 任务书建议 ①②③ 三块；实际按「文件在哪个主题里首次必要」分块（entity/narrative 核心 →
 CLI → 测试 → 偏离登记），保证每个 commit 可独立构建/测试。
+
+## P3.0 统一模板层（2026-12-01）
+
+### D-1 模板层包名 = `study_arca/templates/`（任务书允许 `templates/` 或 `tplcore/`）
+
+选 `templates/`：与产品概念「模板」同名，import 读作 `from ..templates import template`，
+和 `entity`/`session`/`narrative` 的「层级名 = 包名」惯例一致；`tplcore` 缩写不增加信息。
+包结构与门面对照见 P3.0 施工报告 §1。
+
+### D-2 继承口径：`extends` 必须显式钉版本；父必须先注册（硬拒），`sub_template` 才允许前向声明
+
+- `extends` 形态固定 `<template_id>@<version>`（不提供「裸 id = 最新版」）——父内容参与
+  子模板的生效语义，隐式取最新会让「注册子模板」变成对父版本演进的静默跟随；
+- 注册子模板时 `extends` 指向的父模板**必须已注册**（先父后子，硬拒），否则无法合并生效集；
+- `sub_template` 允许前向声明：注册时解析不到只 warning，实例化时硬拒（任务书倾向口径）。
+
+合并规则：父 sections 保序，子同 `part` 覆盖、新 `part` 追加；`allowed_child_templates`
+与 `constraints` 取父 ∪ 子（保序去重）；名称/描述/版本/`entity_kind` 取子；跨级别继承拒。
+允许多层继承，`extends` 链成环（含自环/间接环）注册即拒；继承深度 >3 记录 warning
+（lint info，不阻断）。骨架对**合并后的生效集**校验。
+
+### D-3 版本交互：`inherited_sha256` 不落盘，`effective_sha256` 分两种口径
+
+- `inherited_sha256` = 解析时**父模板文件内容** sha256，只在加载/注册时算出（不写进子
+  模板文件）——避免父被覆盖后子文件里的派生值过期；
+- 实例卡 `template_sha256` 钉**生效语义摘要**（`effective_sha256`）：
+  - 无继承 → 模板文件字节 sha256（P2.4 口径完全不变）；
+  - 有继承 → 合并后生效语义的稳定序列化 sha256（含 `inherited_sha256`）。
+- 结果：父同版本 `--force` 覆盖 → **子模板文件不变**，但新实例摘要随之变化，旧实例经
+  `show` 报 `content_drift`（与 P2.4 漂移检测同一口径）。这比「钉父内容 sha」更贴近
+  「实例钉住的是它实际拿到的语义」。
+
+### D-4 `sub_template` 方向校验用「直接持有下一级」映射，比 `allowed_cite_kinds` 更严
+
+方向映射：`book→chapter`、`chapter→section`、`section→session`、`session→session`
+（session 的嵌套直接持有）。`allowed_cite_kinds` 表示 cite 允许的任意向下链（可越级），
+与「sub-pages 容器直接持有」不是一回事；本批按「直接持有」收紧（任务书示例
+book→chapter ✓ / section→chapter ✗ 均满足）。注册时可解析即验方向（错则拒），
+不可解析只 warning；实例化时再兜底一次（防前向声明后来注册成错误级别）。
+
+### D-5 测试夹具适配：`PagePolicyExpansionTests` 先注册 `stl-round`
+
+新口径要求实例化时 `sub_template` 可解析（硬拒未注册）。P2.2 该用例原先用未注册的
+`stl-round` 仅作占位文字，现按新规则先在 `setUp` 注册同名轮次模板（不改变既有断言）。
+
+### D-6 模板层仍 import `entity.kinds`（纯常量叶子）
+
+依赖方向硬约束只针对 session/narrative（import-lint 已断言）；`templates` 仍需
+`entity.kinds` 的 `EntityKind`/骨架常量。`kinds.py` 是无行为、无反向依赖的常量叶子，
+不构成回环。`PART_RE` 已从 `entity.card` 移到 `templates.parts`，由 `entity.card`
+反向 import（方向 `templates ← entity`）。
+
+### D-7 本批未触 `_dev/`、`workspace_backup_v0/`、`work-root/`、`docs/`
+
+任务书红线；偏离与口径登记落本仓根级 `DEVIATIONS.md`。
 

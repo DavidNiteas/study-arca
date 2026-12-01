@@ -45,6 +45,42 @@ def _touched_module(module: str) -> str:
     return module.split(".", 1)[0]
 
 
+def _imported_targets(path: Path) -> set[str]:
+    """文件 import 的目标包（解析相对 import；study_arca 内部返回子包名）。
+
+    例：`study_arca/templates/template.py` 里 `from ..session import x` → `session`；
+    `from ..entity.kinds import y` → `entity`；绝对 import 返回顶层包名。
+    """
+
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    base_parts = ["study_arca", *path.relative_to(PACKAGE).parent.parts]
+    targets: set[str] = set()
+
+    def add(parts: list[str]) -> None:
+        if not parts:
+            return
+        if parts[0] == "study_arca":
+            if len(parts) > 1:
+                targets.add(parts[1])
+        else:
+            targets.add(parts[0])
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                add(alias.name.split("."))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0:
+                if node.module:
+                    add(node.module.split("."))
+                continue
+            up = node.level - 1
+            prefix = base_parts[: len(base_parts) - up] if up else list(base_parts)
+            add(prefix + (node.module.split(".") if node.module else []))
+
+    return targets
+
+
 class PackageBoundaryTests(unittest.TestCase):
     def test_study_arca_never_imports_arca_forge(self):
         offenders = []
@@ -107,6 +143,45 @@ class PackageBoundaryTests(unittest.TestCase):
                 if _touched_module(module) == "subprocess":
                     offenders.append(path.name)
         self.assertEqual(offenders, [], "network 包不得使用子进程")
+
+
+class TemplateLayerBoundaryTests(unittest.TestCase):
+    """P3.0：模板层独立成包后的依赖方向护栏。"""
+
+    def test_templates_package_exists(self):
+        self.assertTrue(
+            (PACKAGE / "templates" / "template.py").is_file(),
+            "P3.0 模板机器应上提为 study_arca/templates",
+        )
+
+    def test_templates_package_does_not_import_session_or_narrative(self):
+        offenders = []
+        for path in _python_files(PACKAGE / "templates"):
+            bad = _imported_targets(path) & {"session", "narrative"}
+            for target in sorted(bad):
+                offenders.append(f"{path.relative_to(PRODUCT).as_posix()} imports {target}")
+        self.assertEqual(
+            offenders, [], "模板层是更底层：templates 不得 import session/narrative"
+        )
+
+    def test_entity_package_does_not_import_session(self):
+        # P3.0 消解 P2.5 的 entity → session 反向依赖（entity.instantiate 改 import ..templates）
+        offenders = []
+        imported: set[str] = set()
+        for path in _python_files(PACKAGE / "entity"):
+            targets = _imported_targets(path)
+            imported |= targets
+            for target in sorted(targets & {"session", "narrative"}):
+                offenders.append(f"{path.relative_to(PRODUCT).as_posix()} imports {target}")
+        self.assertEqual(offenders, [], "entity 包不得 import session/narrative（反向依赖应归零）")
+        # 反向守卫：确认 entity 确实改走 templates（防止空断言）
+        self.assertIn("templates", imported, "entity 应经 ..templates 取模板机器")
+
+    def test_entity_instantiate_uses_templates_not_session(self):
+        source = (PACKAGE / "entity" / "instantiate.py").read_text(encoding="utf-8")
+        self.assertIn("..templates", source)
+        self.assertNotIn("from ..session", source)
+        self.assertNotIn("from ..session.", source)
 
 
 class RenameResidueTests(unittest.TestCase):
