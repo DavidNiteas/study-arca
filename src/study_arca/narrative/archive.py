@@ -14,6 +14,7 @@ from ..entity.archive import (
     list_slice_versions,
     publish,
     read_slice,
+    revert,
     validate_slice,
     versions,
 )
@@ -26,6 +27,7 @@ __all__ = [
     "list_slice_versions",
     "publish",
     "read_slice",
+    "revert",
     "validate_slice",
     "versions",
 ]

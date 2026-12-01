@@ -62,10 +62,13 @@ SLICE_KEYS = frozenset(
         "snapshot_id",
         "snapshot_scope",
         "snapshot_semantic_hash",
+        #: P3.2：回拨声明——本切片是「重新声明 vN 可用」的追加式新版本
+        "reverted_from",
     }
 )
-#: `entity_kind` 是 P2.5 可选键（老切片缺它 = session 切片）
-SLICE_REQUIRED_KEYS = SLICE_KEYS - {"entity_kind"}
+#: `entity_kind` 是 P2.5 可选键（老切片缺它 = session 切片）；`reverted_from` 是 P3.2 可选键
+SLICE_OPTIONAL_KEYS = frozenset({"entity_kind", "reverted_from"})
+SLICE_REQUIRED_KEYS = SLICE_KEYS - SLICE_OPTIONAL_KEYS
 _ORIGIN_KEYS = frozenset({"project_id", "space_id"})
 _TEMPLATE_KEYS = frozenset({"id", "version", "sha256"})
 _PART_ENTRY_KEYS = frozenset({"part", "page_id", "section"})
@@ -157,6 +160,17 @@ def _check_structure(data: Any) -> None:
         data["version"]
     ):
         raise ArchiveError(f"切片 version 形态非法：{data.get('version')!r}（应为 v1、v2…）")
+    reverted = data.get("reverted_from")
+    if reverted is not None:
+        if not isinstance(reverted, str) or not refs.ARCHIVE_VERSION_RE.match(reverted):
+            raise ArchiveError(
+                f"切片 reverted_from 形态非法：{reverted!r}（应为本链上的 vN）"
+            )
+        if reverted == data["version"]:
+            raise ArchiveError(
+                f"切片 reverted_from 不能指向自身版本：{reverted}"
+                "（回拨是追加式新版本，不是原地改版本号）"
+            )
     if not _is_timestamp(data.get("created_at")):
         raise ArchiveError(f"切片 created_at 必须是 ISO 时间戳：{data.get('created_at')!r}")
     note = data.get("note")
@@ -612,6 +626,108 @@ def versions(entity: Any) -> dict[str, Any]:
         "orphan_slices": orphan,
         "invalid": invalid,
         "consistent": not missing and not orphan and not invalid,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 回拨（revert，P3.2）
+# ---------------------------------------------------------------------------
+
+
+def revert(
+    entity: Any,
+    version: str,
+    *,
+    note: str | None = None,
+    created_at: str | None = None,
+) -> dict[str, Any]:
+    """把 current 指针回拨到旧版本——**追加式**：不删切片、不改历史版本。
+
+    裁定（P3.2 施工报告 §2）：回拨写成新版本 `vN+1`，内容 = 目标版本的冻结副本
+    （`reverted_from = vN`），`current` 前移到这个新版本。
+
+    为什么不直接改 `archive.current` 指针：
+    1. 卡里的 `current` 是唯一可写的「当前声明」；原地改指针会让「v3 是当前」与
+       「v3 什么时候被声明为当前」脱节——账本精神是追加式（A5 单线快照链）；
+    2. 直接改指针 = 历史重写嫌疑（同一版本号在不同时刻指向不同语义，对只读快照不可接受）；
+    3. 追加式让「谁在何时回拨了哪一版」在链上自证，无需另立事件日志。
+
+    快照**复用目标版本的 `snapshot_id`**：回拨声明的就是「vN 那份内容」，重新打快照会
+    拍下**当前**子树（与回拨语义相反），复用旧凭证才是如实（同一份底层凭证仍可在账本解析）。
+
+    引用方不联动：`cite` 的 `forked_from` 记的是**具体版本**，回拨/前移只动源卡的
+    `current`，目标网络一个字节都不改（发布者/引用者解耦，01 §2.9.1）。
+    """
+
+    entity = _require_entity(entity)
+    kind = _kind_of(entity)
+    card = card_mod.load_card(entity)
+    archive = card.get("archive") or {}
+    declared = list(archive.get("versions") or [])
+    if version not in declared:
+        raise ArchiveError(
+            f"{kind.name} {entity.entity_id} 的版本链里没有 {version}"
+            f"（既有：{declared or '（空）'}）；用 `sa {kind.name} versions` 看链"
+        )
+    current = archive.get("current")
+    if version == current:
+        raise ArchiveError(
+            f"{version} 已经是当前版本（current={current}）；回拨只对更早的版本有意义"
+        )
+    source = read_slice(entity, version)
+
+    new_version = card_mod.next_archive_version(card)
+    stamp = created_at or card_mod.now_iso()
+    payload = copy.deepcopy(source)
+    payload["version"] = new_version
+    payload["created_at"] = stamp
+    payload["reverted_from"] = version
+    payload["note"] = (
+        note if note is not None else f"回拨：重新声明 {version} 为当前可用切片"
+    )
+    slice_path = entity.archive_slice_path(new_version)
+    if slice_path.exists():
+        raise ArchiveConflict(
+            f"切片文件已存在但卡索引没有 {new_version}：{slice_path}"
+            "（切片不可变；这是卡/磁盘不一致，请人工核对后处理，不要覆盖历史版本）"
+        )
+
+    space = entity.project_ref.space_ref if entity.project_ref is not None else None
+    if space is None:
+        raise ArchiveError(
+            f"{kind.name} 缺少所属项目，回拨声明无落点可写：{entity.entity_id}"
+        )
+    relative = _substrate.rel_posix(space.root, slice_path)
+    _substrate.write_immutable(space, relative, _slice_bytes(payload))
+
+    selection_parts = source["selection"]["parts"]
+    updated = card_mod.with_archive_version(
+        card, new_version, parts=selection_parts, kind=kind
+    )
+    if selection_parts is None:
+        updated = lifecycle.with_archived(updated, at=stamp, kind=kind)
+    card_mod.write_card(entity, updated)
+
+    return {
+        "kind": kind.name,
+        "session_id": entity.entity_id,
+        "entity_id": entity.entity_id,
+        "reverted_from": version,
+        "version": new_version,
+        "previous_current": current,
+        "current": new_version,
+        "slice_path": str(slice_path),
+        "snapshot_id": source["snapshot_id"],
+        "snapshot_scope": source["snapshot_scope"],
+        "full": selection_parts is None,
+        "parts": [entry["part"] for entry in source["parts"]],
+        "nodes": len(source["nodes"]),
+        "edges": len(source["edges"]),
+        "note": payload["note"],
+        "template_sha256": source["template"]["sha256"],
+        "versions": list((updated.get("archive") or {}).get("versions") or []),
+        "lifecycle": lifecycle.derive(updated),
+        "card_path": str(entity.card_path),
     }
 
 
