@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -73,6 +74,28 @@ def _now_iso() -> str:
 
 def _write_json(path: Path, payload: Any) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _write_json_atomic(path: Path, payload: Any) -> None:
+    """先写 `*.tmp` 再 `os.replace`（P3.2 承接 P2.1 P3-10：record 不留半截字节）。
+
+    为什么：`project new` 的 record 是「项目存在」的唯一判据——半截 JSON 会让项目在
+    `project list` 里变成「坏记录」而不是「不存在」，比彻底没有更难收拾。
+    tmp 与目标同目录（同卷），`os.replace` 在单机上是一条改名，失败即旧态不变。
+    """
+
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:  # pragma: no cover - 清理失败不掩盖原始错误
+                pass
 
 
 def _visible_entries(root: Path) -> list[str]:
@@ -317,14 +340,40 @@ def create_space(
 # ---------------------------------------------------------------------------
 
 
-def _project_id_for(title: str, slug: str | None, date: datetime) -> str:
+def _project_slug(title: str, slug: str | None) -> str:
+    """project_id 的 slug 部分（显式 > 标题派生；非 ASCII 走稳定短哈希）。"""
+
     raw = (slug or wiki_fsops.slugify_title(title) or refs.slugify(title)).strip().lower()
+    return raw
+
+
+def _project_id_for(title: str, slug: str | None, date: datetime) -> str:
+    raw = _project_slug(title, slug)
     candidate = f"p-{date:%Y%m%d}-{raw}"
     if not refs.PROJECT_ID_RE.match(candidate):
         raise ArcaError(
             f"project_id 非法：{candidate!r}（应为 p-YYYYMMDD-<小写 slug>；用 --slug 指定 ASCII 短名）"
         )
     return candidate
+
+
+def _suggest_project_slug(
+    space: SpaceRef, title: str, slug: str | None, date: datetime, *, limit: int = 9
+) -> str | None:
+    """同日重名时给出一个可用的 `-N` 后缀建议（P3.2 承接 P2.1 P3-10）。
+
+    口径：**保持拒绝建项目，只把建议写进报错**——静默递增会让「同一天又建了一个同名
+    项目」变成不可见事件（两个 p-20261201-demo 谁是谁？）。建议值让用户一键改用。
+    """
+
+    base = _project_slug(title, slug)
+    for index in range(2, limit + 2):
+        candidate = f"{base}-{index}"
+        if not refs.PROJECT_ID_RE.match(f"p-{date:%Y%m%d}-{candidate}"):
+            continue
+        if not (space.root / f"p-{date:%Y%m%d}-{candidate}").exists():
+            return candidate
+    return None
 
 
 def new_project(
@@ -354,7 +403,16 @@ def new_project(
     project_id = _project_id_for(display_title, slug, stamp)
     project_root = space.root / project_id
     if project_root.exists():
-        raise ArcaError(f"项目目录已存在：{project_root}")
+        suggestion = _suggest_project_slug(space, display_title, slug, stamp)
+        hint = (
+            f"同日重名请显式换 slug（例如 `--slug {suggestion}`）"
+            if suggestion
+            else "同日重名请显式换 slug（--slug）"
+        )
+        raise ArcaError(
+            f"项目已存在：{project_root}；{hint}——不自动递增："
+            "两个同名项目必须由人区分身份（§2.2 身份双轨，slug 是人给的业务短名）"
+        )
 
     loaded = _usable_model(space)
     page_id = mint_id("page")
@@ -383,7 +441,16 @@ def new_project(
         "created_at": _now_iso(),
         "legacy": False,
     }
-    _write_json(project_root / PROJECT_RECORD_NAME, record)
+    record_path = project_root / PROJECT_RECORD_NAME
+    try:
+        _write_json_atomic(record_path, record)
+    except OSError as exc:
+        rollback = _rollback_page(space, page_id)
+        raise ArcaError(
+            f"项目 record 写入失败（{exc}）；根页已创建的清理：{rollback}"
+            "（P3.2 口径：先建页后写 record——失败绝不留孤儿 record；"
+            "根页清理失败时请按 page_id 人工核对）"
+        ) from exc
     return {
         "status": "committed",
         "command": "project new",
@@ -393,8 +460,30 @@ def new_project(
         "space_ref": str(space.root),
         "project_ref": str(project_root),
         "root_page_id": page_id,
-        "record": str((project_root / PROJECT_RECORD_NAME).resolve()),
+        "record": str(record_path.resolve()),
     }
+
+
+def _rollback_page(space: SpaceRef, page_id: str) -> str:
+    """尽力撤销一次刚建的根页（失败路径专用）：`RemovePage` + `save(prune=True)`。
+
+    为什么用 prune：新页的 `page.json`/`index.md` 已在盘上，不 prune 的话目录还在，
+    下次同名 `project new` 会误报「项目已存在」。prune 只删固定布局里的受管文件名
+    （不碰用户文件；有用户文件的目录 rmdir 失败会留目录 + `prune_failed` 提示）。
+    """
+
+    try:
+        loaded = _usable_model(space)
+        model, _receipt = wiki_commands.apply_command(
+            loaded.model, wiki_commands.RemovePage(page_id=page_id)
+        )
+        page_paths = {
+            key: value for key, value in loaded.page_paths.items() if key != page_id
+        }
+        wiki_backend.save_space(model, str(space.root), page_paths=page_paths, prune=True)
+    except Exception as exc:  # noqa: BLE001 - 回滚失败必须如实带出，不能掩盖原始错误
+        return f"失败（{type(exc).__name__}: {exc}），page_id={page_id} 可能残留"
+    return "成功"
 
 
 def list_projects(
