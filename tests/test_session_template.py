@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import unittest
 
+from narrative_support import narrative_template
 from session_support import SessionWorkspaceTest, section, template_data
 
 from study_arca.session import registry as registry_mod
@@ -58,6 +59,17 @@ class TemplateParseTests(unittest.TestCase):
         self.assertEqual(template.constraints, ("evidence.required", "citation.format:[^st-]"))
         self.assertTrue(template.section("archive").versioned)
         self.assertFalse(template.section("body.goal").versioned)
+
+    def test_narrative_template_rejects_features_and_tag(self):
+        """P3-1：features/tag 是 session 层机制——section 性质由持有拓扑决定（A19 §2.10.5）。"""
+
+        for extra in ({"tag": "topic"}, {"features": ["ftl-survey@1"]}):
+            with self.subTest(extra=extra):
+                data = narrative_template("section")
+                data.update(extra)
+                with self.assertRaises(TemplateError) as ctx:
+                    template_mod.parse_template(data)
+                self.assertIn("session 层机制", str(ctx.exception))
 
     def test_skeleton_must_be_complete(self):
         for missing in ("abstract", "body"):

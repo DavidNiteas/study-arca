@@ -202,6 +202,59 @@ class InheritanceMergeTests(SessionWorkspaceTest):
 
 
 class VersionInteractionTests(SessionWorkspaceTest):
+    def test_grandparent_force_overwrite_changes_grandchild_effective_pin(self):
+        """P2-1：extends 深链的祖先内容变化也要进 effective 摘要（P3.0 同类缺口）。"""
+
+        grandparent = template_data(
+            template_id="stl-gp", description="祖父 v1"
+        )
+        self.register(grandparent)
+        self.register(
+            _session_template(
+                "stl-parent",
+                [section("extra.parent", "inline")],
+                extends="stl-gp@1",
+            )
+        )
+        self.register(
+            _session_template(
+                "stl-grandchild",
+                [section("extra.child", "inline")],
+                extends="stl-parent@1",
+            )
+        )
+        old = session_instantiate.instantiate(
+            self.project,
+            template_id="stl-grandchild",
+            title="孙实例",
+            slug="grandchild",
+            date=FIXED_DATE,
+        )
+        before = old["template_sha256"]
+        changed = dict(grandparent, description="祖父 v2（同版本覆盖）")
+        self.registry().register(template_mod.parse_template(changed), force=True)
+        after = self.registry().load("stl-grandchild").effective_sha256
+        self.assertNotEqual(after, before)
+        shown = entity_query.show_entity(self.session_ref(old))
+        self.assertEqual(shown["template_drift"]["drift"], "content_drift")
+        self.assertEqual(shown["template_drift"]["pinned"], before)
+
+    def test_extends_entry_registration_warns_new_paradigm(self):
+        """P3-7：extends 机器保留，但注册期提示新范式应走 features[] 组合。"""
+
+        self.register(template_data(template_id="stl-legacy-base"))
+        receipt = self.register(
+            _session_template(
+                "stl-legacy-child",
+                [section("extra.x", "inline")],
+                extends="stl-legacy-base@1",
+            )
+        )
+        self.assertTrue(
+            any("features[]" in warning for warning in receipt["warnings"]),
+            receipt["warnings"],
+        )
+
     def test_parent_force_overwrite_changes_child_effective_pin(self):
         parent_data = _session_template(
             "stl-base",

@@ -29,7 +29,8 @@ CARD_REQUIRED_KEYS = _card.required_keys(SESSION)
 CARD_OPTIONAL_KEYS = _card.optional_keys(SESSION)
 CARD_KEYS = _card.all_keys(SESSION)
 
-#: part 名形态：骨架四部分 + 归档，或以 `body.*` / `extra.*` 命名的模板扩展 section
+#: part 名形态：骨架 `abstract`/`body` + 归档 + 特征锚点（goal/progress/conclusions/
+#: participants/survey/materials）+ `body.*` / `extra.*` 扩展 section 名
 PART_RE = _card.PART_RE
 
 #: 父持有方式（01 §2.9.1：直接持有 = 子 Page 树内；引用持有 = Relation）

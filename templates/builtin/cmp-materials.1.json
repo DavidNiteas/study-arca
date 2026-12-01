@@ -2,7 +2,7 @@
   "schema": "arca.session-template/1",
   "id": "cmp-materials",
   "name": "材料库（组件）",
-  "description": "材料库组件 session：无自身业务身份（继承宿主），有内部自治。files/ 放原始字节（量大时再下挂子组件——目录树=session 树，底座零改动）；index.md 自维护索引与摘要（每份材料是什么/为何相关）；files/network.json 记材料间关系（矛盾/版本更新）。宿主页只写「材料见 库#FileId」，复杂度封在库内。组件随宿主同步，不单独归档；用 `sa session add-component <宿主> --template cmp-materials` 显式创建。",
+  "description": "材料库组件 session：无自身业务身份（继承宿主），有内部自治。files/ 放原始字节（量大时再下挂子组件——目录树=session 树，底座零改动）；index.md 自维护索引与摘要（每份材料是什么/为何相关）；files/network.json 记材料间关系（矛盾/版本更新）。宿主页只写「材料见 库#FileId」，复杂度封在库内。组件随宿主同步，不单独归档。启用判据（三条同时满足才用组件）：量大到平铺不可读 + 需按内容逻辑分组 + 不配业务身份——少量材料用 materials 段落登记即可。用 `sa session add-component <宿主> --template cmp-materials` 显式创建。",
   "version": "1",
   "entity_kind": "session",
   "role": "component",

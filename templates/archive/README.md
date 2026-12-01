@@ -7,8 +7,10 @@
 report 三级整体下线。
 
 - 注册表只扫 `<arca>/templates/` 与 `<project>/.templates/`；本目录**不被任何运行时扫描**。
-- 这些文件按旧元类骨架（`body.goal` / `body.progress` / `body.conclusions` 为保留字）
-  编写；元类收缩后若强行注册会因缺少 `body` 骨架部分被拒——这是**预期**（存证，不复用）。
+- **不要注册本目录的模板**：`stl` 族按旧元类骨架（`body.goal` / `body.progress` /
+  `body.conclusions` 为保留字）编写，元类收缩后缺 `body` 骨架会被拒；`ntl` 三件按新骨架
+  （abstract+body）**语法上合法**，但属 report 域退役存证（A19 §2.10.7），注册即污染当前
+  设计——请勿使用。旧模板仅为「设计过程可追溯」保留原字节。
 - 保留原字节是为了「设计过程可追溯」：旧模板的 sections/extension 结构是 P3.1 堆砌反例
   的物证（见 `research/p3-lineage-redesign.md` §七）。
 

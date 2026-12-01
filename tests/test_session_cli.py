@@ -201,6 +201,43 @@ class SessionCliTests(CliTestCase):
         self.assertEqual(len(shown["parts"]), 5)
         self.assertEqual(shown["card"]["schema"], "arca.session/1")
 
+    def test_add_component_cli(self):
+        """P3-5：组件挂载的 CLI 面（显式创建、透明、铁律报错）。"""
+
+        self.register()
+        host = self.run_ok(
+            ["session", "new", str(self.project_root), "--template", "stl-demo",
+             "--title", "宿主", "--slug", "host"]
+        )
+        self.register(
+            {
+                "schema": "arca.session-template/1",
+                "id": "cmp-materials",
+                "name": "材料库",
+                "description": "组件",
+                "version": "1",
+                "entity_kind": "session",
+                "role": "component",
+                "component": True,
+                "sections": [
+                    section("abstract", "inline"),
+                    section("body", "inline"),
+                ],
+            }
+        )
+        component = self.run_ok(
+            ["session", "add-component", host["session_ref"],
+             "--template", "cmp-materials", "--title", "材料库", "--slug", "lib"]
+        )
+        self.assertTrue(component["component"])
+        self.assertNotIn("lifecycle_inputs", component["card"])
+        listing = self.run_ok(["session", "list", str(self.project_root)])
+        self.assertEqual([row["session_id"] for row in listing["sessions"]], [host["session_id"]])
+        code, out, err = self.run_cli(["session", "suspend", component["session_ref"]])
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("宿主", err)
+
     def test_show_by_id_from_project_directory(self):
         self.register()
         created = self.run_ok(

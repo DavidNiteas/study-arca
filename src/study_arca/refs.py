@@ -190,10 +190,6 @@ ENTITY_ID_RE = re.compile(
 #: - `stp-` 话题入口 / `tst-` 任务特征 / `ftl-` 特征 / `cmp-` 组件（均为 session 级）；
 #: - `stl-` 旧 session 族（保留形态以便存证解析，旧模板已退役）/ `ntl-` 叙事族。
 TEMPLATE_ID_RE = re.compile(r"^(?:stl|ntl|stp|tst|ftl|cmp)-[a-z0-9][a-z0-9-]{0,63}$")
-#: 旧 session 族模板前缀（P2.2 起；P3.1R 退役，只留形态兼容）
-SESSION_TEMPLATE_PREFIX = "stl-"
-#: 叙事族模板前缀（P2.5；section/chapter/book 共用，级别靠 `entity_kind`）
-NARRATIVE_TEMPLATE_PREFIX = "ntl-"
 #: `network_id` 形态（P2.3 定稿）：`net-YYYYMMDD-<slug>`，与所属 `session_id` 一一对应
 #: （`ses-` ↔ `net-` 只换前缀；单文件一网络，01 §2.9.2）。
 NETWORK_ID_RE = re.compile(r"^net-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")

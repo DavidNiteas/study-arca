@@ -338,6 +338,14 @@ def _check_features(card: dict[str, Any], model: Any) -> dict[str, Any]:
             dependency_issues=issues,
             missing=missing,
         )
+    if model is None:
+        # 与 `parts` 同口径：Space 模型不可用时无法核对锚点，不能谎报 ok
+        return _item(
+            "features",
+            "P3.1R",
+            "skipped",
+            "Space 模型不可用，无法核对段落锚点（依赖序已通过）",
+        )
     if missing:
         return _item(
             "features",

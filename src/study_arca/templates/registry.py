@@ -274,10 +274,19 @@ class TemplateRegistry:
             effective = merge_templates(
                 template, parent_effective, inherited_sha256=_sha256_file(parent_path)
             )
+            # P2-1：extends 祖先链也进 effective 摘要（祖父被 --force 覆盖 → 孙实例漂移可检出）
+            effective = replace(
+                effective,
+                ancestor_sha256=(
+                    (f"{parent_id}@{parent_version}", _sha256_file(parent_path)),
+                )
+                + parent_effective.ancestor_sha256,
+            )
             depth = parent_depth + 1
 
         # 特征组合展开（P3.1R）：模板 sections 覆盖同 part 的特征段落，其余追加。
         feature_tags: list[str] = [effective.tag] if effective.tag else []
+        feature_hashes: list[tuple[str, str]] = list(effective.feature_sha256)
         if effective.features:
             for reference in effective.features:
                 feature_id, feature_version = parse_extends(reference)
@@ -317,14 +326,18 @@ class TemplateRegistry:
                 effective = compose_feature(
                     effective,
                     feature_effective,
-                    inherited_sha256=_sha256_file(path),
                 )
+                feature_hashes.append((reference, _sha256_file(path)))
                 if feature_effective.tag:
                     feature_tags.append(feature_effective.tag)
 
         from ..entity.features import order_tags
 
-        effective = replace(effective, feature_tags=order_tags(feature_tags))
+        effective = replace(
+            effective,
+            feature_tags=order_tags(feature_tags),
+            feature_sha256=tuple(feature_hashes),
+        )
         validate_skeleton(effective)
         return effective, depth
 
@@ -421,6 +434,11 @@ class TemplateRegistry:
 
         validate_template(template)
         warnings: list[str] = []
+        if template.role == "entry" and template.extends is not None:
+            warnings.append(
+                f"模板 {template.template_id}@{template.version} 使用 extends 继承；"
+                "P3.1R 新范式应走 features[] 组合（A19 §2.10.3）——继承机器保留但属旧范式"
+            )
         if template.extends is None and not template.features:
             effective = template
             depth = 0

@@ -97,6 +97,8 @@
   files/network.json（材料间关系）——description 写明用法，宿主只写「材料见 库#FileId」。
 - **显式创建**：`sa session add-component <宿主> --template cmp-materials`，不自动铺
   （避免空容器漂移，与 P2.3 init_network 同款纪律）。
+- **启用判据（三条同时满足才用组件）**：量大到平铺不可读 + 需按内容逻辑分组 + 不配业务身份；
+  少量材料用 `materials` 段落登记即可（§2.10.4）。
 - **不是标签**：组件不进 `features` 词汇；它由组件模板铺设，透明于业务视图。
 
 ## 3. 段落契约与依赖图（实现口径）

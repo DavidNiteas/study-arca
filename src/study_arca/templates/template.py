@@ -166,6 +166,10 @@ class Template:
     extends: str | None = None
     #: 解析时父模板**文件内容** sha256（不落盘；由注册表加载/注册时填入）
     inherited_sha256: str | None = None
+    #: extends 祖先链文件摘要（直接父→祖父…；派生不落盘——祖父被覆盖也能检出）
+    ancestor_sha256: tuple[tuple[str, str], ...] = ()
+    #: 特征组合各特征文件摘要（按 features 声明顺序；派生不落盘——非末位覆盖也检出）
+    feature_sha256: tuple[tuple[str, str], ...] = ()
     #: 特征组合（P3.1R）：启用的特征模板 `<id>@<version>` 清单（组合索引）
     features: tuple[str, ...] = ()
     #: 模板角色：entry / feature / component（P3.1R）
@@ -214,10 +218,17 @@ class Template:
         return payload
 
     def effective_dict(self) -> dict[str, Any]:
-        """生效语义形态（含 `inherited_sha256`；用于计算 `effective_sha256`）。"""
+        """生效语义形态（含祖先/特征哈希映射；用于计算 `effective_sha256`）。
+
+        `inherited_sha256` 只钉**直接父**文件字节（P3.0 旧口径）；P2-1 起生效摘要另带
+        `ancestor_sha256`（完整 extends 链）与 `feature_sha256`（全部参与特征，按声明序），
+        任何祖先或被组合特征被 `--force` 覆盖都会改变 effective 摘要 → 实例漂移可检出。
+        """
 
         payload = self.to_dict()
         payload["inherited_sha256"] = self.inherited_sha256
+        payload["ancestor_sha256"] = [list(item) for item in self.ancestor_sha256]
+        payload["feature_sha256"] = [list(item) for item in self.feature_sha256]
         return payload
 
     def effective_bytes(self) -> bytes:
@@ -410,6 +421,11 @@ def parse_template(data: Any) -> Template:
         raise TemplateError(
             f"只有 entry 模板可以做组合索引（声明 features[]）：{template_id!r} role={role!r}"
         )
+    if entity_kind != SESSION.name and (features or tag is not None):
+        raise TemplateError(
+            f"features/tag 是 session 层机制：{template_id!r} 是 {entity_kind} 级模板。"
+            "section 性质由持有拓扑决定（A19 §2.10.5）——section/chapter/book 不声明特征标签"
+        )
 
     raw_sections = _require_sequence(data.get("sections"), "sections")
     if not raw_sections:
@@ -565,12 +581,13 @@ def merge_templates(child: Template, parent: Template, *, inherited_sha256: str)
     )
 
 
-def compose_feature(base: Template, feature: Template, *, inherited_sha256: str) -> Template:
+def compose_feature(base: Template, feature: Template) -> Template:
     """把特征模板 sections 并进入口模板（P3.1R 组合展开；**不是继承**）。
 
     - 入口模板 sections 保序在前；特征模板只**追加**新 part，同 part 由入口模板覆盖；
     - `allowed_child_templates` / `constraints` 取 base ∪ feature（保序去重）；
-    - 名称/描述/版本/角色/标签/features 全取 base；`inherited_sha256` 记特征文件摘要。
+    - 名称/描述/版本/角色/标签/features 全取 base；`inherited_sha256` **不动**（它只属
+      extends 直接父语义；特征文件摘要由注册表写入 `feature_sha256` 有序映射）。
     """
 
     merged: dict[str, Section] = {section.part: section for section in base.sections}
@@ -589,7 +606,6 @@ def compose_feature(base: Template, feature: Template, *, inherited_sha256: str)
         sections=tuple(merged[part] for part in order),
         allowed_child_templates=allowed,
         constraints=constraints,
-        inherited_sha256=inherited_sha256,
     )
 
 

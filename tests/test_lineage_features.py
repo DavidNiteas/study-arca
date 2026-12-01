@@ -29,6 +29,7 @@ from study_arca.entity import instantiate as entity_instantiate
 from study_arca.entity import lifecycle as entity_lifecycle
 from study_arca.entity import query as query_mod
 from study_arca.entity.errors import SessionError
+from study_arca.templates import template as template_mod
 
 
 class FeatureVocabularyTests(unittest.TestCase):
@@ -57,26 +58,61 @@ class FeatureContractTests(SessionWorkspaceTest):
     def setUp(self) -> None:
         super().setUp()
         # 三个特征模板（项目级即可）
+        self.feature_data = {}
         for tag, part, template_id in (
             ("interactive", "participants", "ftl-interactive"),
             ("survey", "survey", "ftl-survey"),
             ("material", "materials", "ftl-material"),
         ):
-            self.register(
-                {
-                    "schema": "arca.session-template/1",
-                    "id": template_id,
-                    "name": tag,
-                    "description": tag,
-                    "version": "1",
-                    "entity_kind": "session",
-                    "role": "feature",
-                    "tag": tag,
-                    "sections": [
-                        section(part, "inline"),
-                    ],
-                }
+            data = {
+                "schema": "arca.session-template/1",
+                "id": template_id,
+                "name": tag,
+                "description": tag,
+                "version": "1",
+                "entity_kind": "session",
+                "role": "feature",
+                "tag": tag,
+                "sections": [
+                    section(part, "inline"),
+                ],
+            }
+            self.feature_data[template_id] = data
+            self.register(data)
+
+    def test_force_overwrite_of_non_last_feature_is_detected(self):
+        # P2-1：多特征组合只钉最后一个特征的旧实现会漏检；现在全部特征哈希进 effective
+        self.register(
+            self._entry(
+                "stl-combo-hash",
+                tag="topic",
+                features=["ftl-survey@1", "ftl-material@1"],
             )
+        )
+        payload = self.instantiate(
+            template_id="stl-combo-hash", title="组合漂移", slug="combo-hash"
+        )
+        before = payload["template_sha256"]
+        self.assertEqual(
+            self.registry().load("stl-combo-hash").effective_sha256, before
+        )
+        # 覆盖**非末位**特征 ftl-survey
+        changed = dict(self.feature_data["ftl-survey"], description="survey v2")
+        self.registry().register(
+            template_mod.parse_template(changed), force=True
+        )
+        after = self.registry().load("stl-combo-hash").effective_sha256
+        self.assertNotEqual(after, before)
+        drift = query_mod.template_drift(payload["card"], self.project)
+        self.assertIsNotNone(drift)
+        self.assertEqual(drift["drift"], "content_drift")
+
+    def test_features_check_is_skipped_without_space_model(self):
+        item = check_mod._check_features(
+            {"features": ["topic"], "parts": {}}, None
+        )
+        self.assertEqual(item["status"], "skipped")
+        self.assertIn("Space 模型不可用", item["detail"])
 
     def _entry(self, template_id: str, *, tag=None, features=None) -> dict:
         data = template_data(
