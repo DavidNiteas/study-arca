@@ -2,7 +2,7 @@
   "schema": "arca.session-template/1",
   "id": "ftl-survey",
   "name": "调查",
-  "description": "调查特征：这个 session 在围绕疑问系统取证。启用后页内必有 `survey` 规范化段落（锚点 survey，标题可自定义）；来源登记格式（标识 / 定位 / 摘要 / 可信度边界）按 skill:survey-log（待接入）。依赖：话题或任务（以 `entity/features.py` 的 FEATURE_DEPENDS 为准）。",
+  "description": "调查特征：这个 session 在围绕疑问系统取证。启用后页内必有 `survey` 规范化段落（锚点 survey，标题可自定义）；来源登记格式（标识 / 定位 / 摘要 / 可信度边界）按 skill:survey-log 的惯例（随包提供：resources/skills/survey-log/）。依赖：话题或任务（以 `entity/features.py` 的 FEATURE_DEPENDS 为准）。",
   "version": "1",
   "entity_kind": "session",
   "role": "feature",

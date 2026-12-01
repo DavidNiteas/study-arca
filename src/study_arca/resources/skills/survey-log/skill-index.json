@@ -1,0 +1,17 @@
+{
+  "schema": "forge.skill-index/1",
+  "skill_name": "survey-log",
+  "generated": false,
+  "topics": [
+    {
+      "id": "register-format",
+      "title": "survey 段：来源登记四段式",
+      "path": "topics/register-format.md"
+    },
+    {
+      "id": "capture-to-network",
+      "title": "抓取→File→survey→source→basis 全链；冲突与缺口",
+      "path": "topics/capture-to-network.md"
+    }
+  ]
+}

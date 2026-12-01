@@ -1,0 +1,17 @@
+{
+  "schema": "forge.skill-index/1",
+  "skill_name": "material-mount",
+  "generated": false,
+  "topics": [
+    {
+      "id": "naming-and-placement",
+      "title": "files/ 三档：平铺 / 前缀 / 组件 session",
+      "path": "topics/naming-and-placement.md"
+    },
+    {
+      "id": "reference-format",
+      "title": "materials 段引用格式（sha256 / FileId / 文件名）",
+      "path": "topics/reference-format.md"
+    }
+  ]
+}

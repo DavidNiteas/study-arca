@@ -1,0 +1,17 @@
+{
+  "schema": "forge.skill-index/1",
+  "skill_name": "minutes-thread",
+  "generated": false,
+  "topics": [
+    {
+      "id": "main-session",
+      "title": "主 session 脉络写法与三角色拆分教训",
+      "path": "topics/main-session.md"
+    },
+    {
+      "id": "meeting-variant",
+      "title": "会议变体：议程、主持人流程、行动项与重档组件",
+      "path": "topics/meeting-variant.md"
+    }
+  ]
+}
