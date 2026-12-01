@@ -308,7 +308,7 @@ def _check_features(card: dict[str, Any], model: Any) -> dict[str, Any]:
 
     labels = list(card.get("features") or [])
     if not labels:
-        return _item("features", "P3.1R", "ok", "未启用特征标签（普通话题 session）")
+        return _item("features", "P3.1R", "ok", "未启用特征标签（无标签路由）")
     unknown = [label for label in labels if label not in FEATURE_ORDER]
     if unknown:
         return _item(

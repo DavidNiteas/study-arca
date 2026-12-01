@@ -15,6 +15,7 @@ from ..entity.instantiate import (
     _slug_from,
     _substrate,
     add_child_session,
+    add_component,
 )
 from ..entity.kinds import SESSION
 
@@ -29,6 +30,7 @@ def instantiate(project: Any, **kwargs: Any) -> dict[str, Any]:
 __all__ = [
     "CARD_MEDIA_TYPE",
     "add_child_session",
+    "add_component",
     "instantiate",
     "_part_dirname",
     "_slug_from",

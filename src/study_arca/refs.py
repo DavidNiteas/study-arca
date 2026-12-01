@@ -55,6 +55,7 @@ __all__ = [
     "PROJECT_SCHEMA",
     "SESSION_CARD_REL",
     "SESSION_CARD_SCHEMA",
+    "SESSION_ID_PREFIXES",
     "SESSION_ID_RE",
     "SIDECAR_ENTRIES",
     "SPACES_CACHE_SCHEMA",
@@ -704,7 +705,9 @@ def network_id_for_session(session_id: str) -> str:
 
     sid = _text(session_id, "session_id")
     if not SESSION_ID_RE.match(sid):
-        raise RefError(f"session_id 形态非法：{sid!r}（应为 ses-YYYYMMDD-<小写 slug>）")
+        raise RefError(
+            f"session_id 形态非法：{sid!r}（应为 ses-/task-YYYYMMDD-<小写 slug>）"
+        )
     return network_id_for_entity(sid)
 
 

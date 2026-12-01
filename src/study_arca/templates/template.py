@@ -8,18 +8,19 @@
 :mod:`study_arca.templates.registry`，从模板生成实例在
 :mod:`study_arca.entity.instantiate`。
 
-本包是**级别无关**的：session 族（`stl-`）与叙事族（`ntl-`）走同一套解析、校验、
-注册、继承机制；级别差异只由 `entity_kind`（一等字段，取值见
-:mod:`study_arca.entity.kinds`）与骨架常量表达。
+本包是**级别无关**的：session 族与叙事族走同一套解析、校验、注册机制；级别差异只由
+`entity_kind`（一等字段，取值见 :mod:`study_arca.entity.kinds`）与骨架常量表达。
 
-继承与组合（P3.0 口径）：
+继承与组合（P3.1R 口径）：
 
-- `extends: <template_id>@<version>`——子模板在**注册时**解析父模板并合并生效集；
-- 合并：父 sections 保序，子同 `part` 覆盖、新 `part` 追加；`allowed_child_templates`
-  与 `constraints` 取父 ∪ 子（保序去重）；
-- 骨架校验对**合并后的生效集**做（父 + 子仍须覆盖该 `entity_kind` 的骨架）；
-- `inherited_sha256` 记录解析时**父模板文件内容**的 sha256（不落盘，加载时重算）；
-- 父被同版本 `--force` 覆盖后，子模板文件不变，但子模板的生效语义变了——
+- `extends: <template_id>@<version>`（P3.0 继承机器保留，新范式不再使用）；
+- `features: [<template_id>@<version>, ...]`（P3.1R 组合索引）——入口模板实例化时把各
+  特征模板的 sections 并进生效集：入口 sections 保序在前、同 `part` 入口覆盖、其余追加
+  （:func:`compose_feature`）；特征模板是片段（`role=feature`），不做骨架校验；
+- 组件模板 `component: true`（`role=component`）铺出的实体自动为组件 session；
+- 合并顺序：先 `extends` 继承合并，再 `features` 组合展开；骨架对**最终生效集**校验；
+- `inherited_sha256` 记录解析时**父模板/特征模板文件内容**的 sha256（不落盘，加载时重算）；
+- 父/特征被同版本 `--force` 覆盖后，子模板文件不变，但生效语义变了——
   由 `effective_sha256` 检出（沿 P2.4 漂移口径）。
 """
 
