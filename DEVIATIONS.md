@@ -506,3 +506,75 @@ check 按锚点值检查；Rich 页若出现，check 直接按 `ast.block_ids()`
 
 锚点：`templates/archive/README.md`、`test_builtin_templates.py::LegacyArchiveTests`。
 
+## P3.3 业务编排起步（2026-12-02）
+
+### D-1 端到端演示以 **脚本 + 测试双件**交付（`scripts/demo_p33.py` + `tests/test_p33_demo.py`）
+
+任务书允许「`scripts/demo_p33.py` 或 tests 里的演示测试」。实际两件都做：脚本负责人读摘要
+（可 `--workdir` / `--golden` / `--no-golden`），测试直接 import `run_demo` 做机器断言
+（7 项，含 golden 字节哈希与组件透明性）。测试**不依赖 golden**：`golden_root=None` 时用
+脚本内置的 v0 摘录字节（逐字来自 `cycle.json` / `conflicts.json` / ledger），保证干净克隆
+也能跑；本机有 `workspace_backup_v0/` 时额外跑真实字节场景。
+
+理由：演示要「人看得懂」，护栏要「CI 可重跑」，两目标对输出形态要求不同；共用
+`run_demo` 避免两份走通逻辑漂移。
+
+锚点：`tests/test_p33_demo.py`（7 用例）。
+
+### D-2 业务 skill 落 `src/study_arca/resources/skills/`；注入验证用「字节级等价」替代 `af skill inject`
+
+按 P5.1 已定约定（各库 docs/templates/schemas/skills → `src/<pkg>/resources/`）落位；
+但 `arca_forge.skills` 目前硬编码读 **forge 包内** resources，`sa skill` 命令要到 P5.2，
+所以本批无法用 `af skill inject` 直接注入业务 skill。替代验证：
+`test_skill_assets.py` 用 forge 的公开原语 `validate_skill_index` / `content_sha256_of`
+校验内容格式与哈希，并做「复制到目标目录 → 哈希不变 → 改一字节即漂移」的等价测试。
+
+理由：不把业务内容复制进 forge 包（分层：forge 是形态层，不该持有 arca 业务语义）；
+也不在 arca 侧私造第二套 inject 机器（会与 P5.1「forge 收集」重复）。缺口登记在走通报告
+别扭清单 W2，处置归 P5.1。
+
+锚点：`tests/test_skill_assets.py`（8 用例，forge 不可导入时自动 skip 其校验器）。
+
+### D-3 三个特征模板 description 就地更新，**不 bump 版本**
+
+`ftl-interactive` / `ftl-survey` / `ftl-material` 的 description 去掉「（待接入）」，指向
+随包 skill（`resources/skills/<name>/`）。只改语义文案，不改 sections / tag / role。
+
+理由：skill 已随包，保留「待接入」属事实错误；bump 版本会让所有引用 `@1` 的项目级组合
+模板失效，收益不成比例。定义源文件（`templates/builtin/`）不在任何 arca 注册面，无既有
+实例受影响；若未来有实例，改文案会体现为 `content_drift`——这是漂移机器的正确行为，
+不是要回避的事。
+
+锚点：`test_skill_assets.py::TemplateHookTests`（钩子解析 + 不残留「待接入」）。
+
+### D-4 演示的 File 挂载绕行（`_attach_file` 私有 substrate）
+
+产品层没有 File 挂载原语（走通报告 W1）。演示脚本用「wiki `PutFile` + `_substrate.save_model`」
+手搓 20 行（与 session 卡写入同姿势），并在 docstring 明说这是绕行。**不改产品代码**：
+探索期在演示脚本里验证路径，比先造 API 再验证更省。
+
+锚点：`scripts/demo_p33.py::_attach_file`；`test_p33_demo.py` 断言字节 sha256 与来源一致。
+
+### D-5 本批产品代码零改动（评估批口径）
+
+除新增 `scripts/demo_p33.py`、`tests/test_p33_demo.py`、`tests/test_skill_assets.py`、
+`src/study_arca/resources/skills/**` 与三个模板的 description 文案外，`src/study_arca`
+既有模块一行未改。WorkPackage 评估与 v0 退役清单**只写文档**（任务书「评估不是施工」）。
+
+理由：P3.3 是「用新范式跑真实业务」的检验批；跑不通的点应作为反馈回设计，而不是当场改
+原语（范式级改动的决策权在经理/用户）。
+
+### D-6 本批按任务书要求写 `_dev/ark-refoundation/research/`（与既有「不碰 _dev」红线不同）
+
+P2.x/P3.0/P3.1R 各批的偏离登记都写本文件、不碰 `_dev/`；**本批任务书明确要求**产出
+走通报告与退役清单到 `_dev/ark-refoundation/research/`，故照做：
+`p33-business-walkthrough.md`、`v0-retirement.md`，并落 01 §2.10.10、更新 03 P3.3 行。
+`workspace_backup_v0/`、`work-root/`、`docs/` 仍未触碰（golden 只做 `read_bytes`）。
+
+### D-7 提交分块按文件归属（同 P2.4 D-6 口径）
+
+任务书建议「①演示 / ②skill / ③④评估文档」三块；实际按「文件在哪个主题首次必要」拆，
+`p33-business-walkthrough.md` 含 ①② 的证据（别扭清单横跨两件），归演示块；评估文档
+（01 §2.10.10 / 03 / v0-retirement）单独一块。
+
+
