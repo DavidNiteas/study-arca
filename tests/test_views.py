@@ -30,6 +30,93 @@ from study_arca.network import ops as network_ops
 from study_arca.session import archive as archive_mod
 
 
+class BlockMergeConvergenceTests(unittest.TestCase):
+    """P3.2 终修 P3-1：半截块的收敛契约（任何形态 → 下一次刷新回到单块）。"""
+
+    NAME = "demo-block"
+    BODY = "## 区块\n\n> 由命令刷新\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"
+
+    def begin(self) -> str:
+        return views._begin(self.NAME)
+
+    def end(self) -> str:
+        return views._end(self.NAME)
+
+    def counts(self, text: str) -> tuple[int, int]:
+        return text.count(self.begin()), text.count(self.end())
+
+    def merge(self, text: str) -> str:
+        return views.merge_block(text, self.NAME, self.BODY)
+
+    def test_normal_state_is_byte_noop(self):
+        text = f"人工导语\n\n{self.begin()}\n{self.BODY.rstrip()}\n{self.end()}\n\n尾注\n"
+        self.assertEqual(self.merge(text), text, "正常状态必须是逐字节 no-op（幂等的基础）")
+
+    def test_only_end_marker_converges_to_single_block(self):
+        # 手工删掉 begin，只留 end（初审实测的无限堆块场景）
+        text = (
+            "人工导语\n\n## 区块\n\n> 由命令刷新\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"
+            f"{self.end()}\n\n尾注\n"
+        )
+        merged = self.merge(text)
+        self.assertEqual(self.counts(merged), (1, 1))
+        self.assertIn("人工导语", merged)
+        self.assertIn("尾注", merged)
+        self.assertEqual(
+            merged.count("## 区块"), 1, "旧块正文残留必须与游离 end 一起清掉，只剩新块那一份"
+        )
+
+    def test_three_consecutive_refreshes_stay_single_block(self):
+        text = (
+            "人工导语\n\n## 区块\n\n> 由命令刷新\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"
+            f"{self.end()}\n\n尾注\n"
+        )
+        first = self.merge(text)
+        self.assertEqual(self.counts(first), (1, 1))
+        second = self.merge(first)
+        third = self.merge(second)
+        self.assertEqual(self.counts(second), (1, 1))
+        self.assertEqual(self.counts(third), (1, 1))
+        self.assertEqual(second, first, "收敛后不得再变化")
+        self.assertEqual(third, first)
+        self.assertIn("人工导语", third)
+        self.assertIn("尾注", third)
+
+    def test_only_begin_marker_converges(self):
+        text = (
+            "人工导语\n\n"
+            f"{self.begin()}\n## 区块\n\n> 由命令刷新\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"
+            "\n尾注\n"
+        )
+        merged = self.merge(text)
+        self.assertEqual(self.counts(merged), (1, 1))
+        self.assertIn("人工导语", merged)
+        self.assertIn("尾注", merged)
+        self.assertEqual(merged.count("## 区块"), 1)
+
+    def test_duplicate_blocks_collapse_to_first(self):
+        block = f"{self.begin()}\n{self.BODY.rstrip()}\n{self.end()}\n"
+        text = f"导语\n\n{block}\n中间人工\n\n{block}\n尾注\n"
+        merged = self.merge(text)
+        self.assertEqual(self.counts(merged), (1, 1))
+        self.assertIn("导语", merged)
+        self.assertIn("中间人工", merged)
+        self.assertIn("尾注", merged)
+
+    def test_whole_block_deleted_reappends_once(self):
+        text = "人工导语\n\n尾注\n"
+        merged = self.merge(text)
+        self.assertEqual(self.counts(merged), (1, 1))
+        self.assertEqual(self.merge(merged), merged)
+
+    def test_plain_business_text_before_stray_marker_is_preserved(self):
+        # 游离 end 前面是普通段落（不是生成物形状）→ 只删标记，正文不动
+        text = f"人工导语第一段\n普通段落不应被当成残留\n{self.end()}\n尾注\n"
+        merged = self.merge(text)
+        self.assertEqual(self.counts(merged), (1, 1))
+        self.assertIn("普通段落不应被当成残留", merged)
+
+
 class ViewsLibraryTest(NarrativeWorkspaceTest):
     def setUp(self) -> None:
         super().setUp()
@@ -195,6 +282,50 @@ class ViewsLibraryTest(NarrativeWorkspaceTest):
         row = next(item for item in report["rows"] if item["session_id"] == self.session.entity_id)
         self.assertIn(f"{self.chapter.entity_id}@v1", row["signals"]["forks"])
         self.assertEqual(report["by_signal"]["forks"], 1)
+
+    def test_project_view_recovers_from_orphan_end_marker(self):
+        """端到端：手工删掉 begin 行后刷新一次收敛，且块外人工内容保留。"""
+
+        page_id = self.project_root_page_id()
+        views.project_view(self.project)
+        path = self.page_file(page_id)
+        original = path.read_text(encoding="utf-8")
+        begin = views._begin(views.PROJECT_VIEW_BLOCK)
+        end = views._end(views.PROJECT_VIEW_BLOCK)
+        self.assertEqual(original.count(begin), 1)
+
+        damaged = original.replace(begin + "\n", "") + "\n尾注（人工）\n"
+        path.write_bytes(damaged.encode("utf-8"))
+
+        payload = views.project_view(self.project)
+        first = path.read_text(encoding="utf-8")
+        self.assertEqual(first.count(begin), 1, "游离 end 必须收敛回单块")
+        self.assertEqual(first.count(end), 1)
+        self.assertIn("尾注（人工）", first)
+        self.assertEqual(first.count("## 实体清单"), 1, "旧块正文残留必须清理")
+        self.assertEqual(payload["count"], 5)
+
+        views.project_view(self.project)
+        views.project_view(self.project)
+        final = path.read_text(encoding="utf-8")
+        self.assertEqual(final.count(begin), 1)
+        self.assertEqual(final.count(end), 1)
+        self.assertEqual(final, first, "连续刷新不得再变")
+
+    def test_project_index_reports_problems_key_like_project_view(self):
+        """两视图 payload 口径对齐（P3.2 终修 P3-6）：都带 `problems`。
+
+        注意：坏卡（手改字节）会让**整棵 Space 不可加载**，此时刷视图本就该拒绝写
+        （`space_index` / `project_view` 会抛 SessionError）——这是正确行为，不是漏报。
+        这里的 `problems` 只承载「树可加载、但个别卡业务校验不过」的少量情形。
+        """
+
+        index_payload = views.space_index(self.space())
+        view_payload = views.project_view(self.project)
+        self.assertIn("problems", index_payload)
+        self.assertIn("problems", view_payload)
+        self.assertEqual(index_payload["problems"], [])
+        self.assertEqual(view_payload["problems"], [])
 
     def test_coverage_matrix_is_read_only(self):
         before = self.tree_bytes(self.space().root)

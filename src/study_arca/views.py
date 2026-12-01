@@ -52,17 +52,89 @@ def _end(name: str) -> str:
     return f"###### sa:generated:{name}:end"
 
 
+#: 「生成物形状」的行（用于识别半截块留下的正文残留）：
+#: 标题 / 小标题 / 引用说明 / 表格行 / 列表项 / 空行。
+#: 只有连续命中这些形状的行才会被当成残留回滚——业务正文（普通段落）一律不动。
+_GENERATED_LINE_PREFIXES = ("## ", "### ", "> ", "|", "- ")
+
+
+def _generated_shape(line: str) -> bool:
+    stripped = line.strip()
+    return not stripped or stripped.startswith(_GENERATED_LINE_PREFIXES)
+
+
+def _strip_stray(text: str, name: str) -> str:
+    """清理半截块的标记与正文残留，只保留**第一对**完整 begin/end（P3.2 终修 P3-1）。
+
+    半截形态有三种，都必须在下一次刷新收敛回单块：
+
+    - **仅剩 end**（begin 被手工删掉）：删掉游离 end，并把它前面连续的「生成物形状」行
+      一起删掉（那是旧块正文的残留）；遇到普通段落即停手（业务内容不动）；
+    - **仅剩 begin**（end 被删掉）：删掉游离 begin 与其后连续的生成物形状行；
+    - **多块并存**（旧实现每次刷新追加一块）：只保留第一对，其余整对连正文删除。
+
+    正常状态（恰好一对）是**逐字节 no-op**——幂等靠这一点。
+    """
+
+    lines = text.split("\n")
+    keep = [True] * len(lines)
+    begin, end = _begin(name), _end(name)
+    seen_pair = False
+    index = 0
+    while index < len(lines):
+        stripped = lines[index].strip()
+        if stripped == begin:
+            # 找它自己的 end（**从 begin 往后找**：旧实现从 0 找，才会把旧 end 当成
+            # 新块的 end，进而 stop < start 走上追加路径）
+            match = index + 1
+            while match < len(lines) and lines[match].strip() != end:
+                match += 1
+            if match >= len(lines):
+                # 仅剩 begin：删标记 + 其后连续的生成物形状行
+                keep[index] = False
+                cursor = index + 1
+                while cursor < len(lines) and _generated_shape(lines[cursor]):
+                    keep[cursor] = False
+                    cursor += 1
+                index = cursor
+                continue
+            if seen_pair:
+                # 多块并存：其余整对连正文删除
+                for cursor in range(index, match + 1):
+                    keep[cursor] = False
+            else:
+                seen_pair = True
+            index = match + 1
+            continue
+        if stripped == end:
+            # 游离 end（前面没有成对的 begin）：删标记 + 前面连续的生成物形状行
+            keep[index] = False
+            cursor = index - 1
+            while cursor >= 0 and keep[cursor] and _generated_shape(lines[cursor]):
+                keep[cursor] = False
+                cursor -= 1
+            index += 1
+            continue
+        index += 1
+    return "\n".join(line for position, line in enumerate(lines) if keep[position])
+
+
 def merge_block(existing: str, name: str, body: str) -> str:
-    """把 `body` 合并进 `existing` 的生成块（幂等；块外内容原样保留）。"""
+    """把 `body` 合并进 `existing` 的生成块（幂等；块外内容原样保留）。
+
+    收敛契约（P3.2 终修 P3-1）：任何半截块形态（只留 begin / 只留 end / 整块删 /
+    多块并存）都在**下一次刷新**回到且仅回到一个块；之后每次刷新字节不变。
+    """
 
     block = f"{_begin(name)}\n{body.rstrip()}\n{_end(name)}"
-    text = existing or ""
+    text = _strip_stray(existing or "", name)
     start = text.find(_begin(name))
-    stop = text.find(_end(name))
-    if start != -1 and stop != -1 and stop > start:
-        head = text[:start]
-        tail = text[stop + len(_end(name)) :]
-        return head + block + tail
+    if start != -1:
+        stop = text.find(_end(name), start)
+        if stop != -1:
+            head = text[:start]
+            tail = text[stop + len(_end(name)) :]
+            return head + block + tail
     if text.strip():
         return text.rstrip() + "\n\n" + block + "\n"
     return block + "\n"
@@ -169,9 +241,11 @@ def space_index(
     )
     listing = arca_ops.list_projects(space)
     projects: list[dict[str, Any]] = []
+    problems: list[str] = []
     for row in sorted(listing["projects"], key=lambda item: item["project_id"]):
         project = ProjectRef(space_ref=space, project_id=row["project_id"])
-        rows, _problems = _entity_rows(project)
+        rows, row_problems = _entity_rows(project)
+        problems.extend(f"{row['project_id']}: {item}" for item in row_problems)
         totals = _totals(rows)
         projects.append(
             {
@@ -200,6 +274,7 @@ def space_index(
         "root_page_id": root_page_id,
         "count": len(projects),
         "projects": projects,
+        "problems": problems,
         "block": SPACE_INDEX_BLOCK,
         "page_revision": receipt["page_revision"],
         "content_sha256": receipt["content_sha256"],

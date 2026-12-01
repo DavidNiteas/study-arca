@@ -1739,7 +1739,8 @@ def build_parser() -> argparse.ArgumentParser:
             default=None,
             help=(
                 "跨级引用下级实体：<kind>:<id>[:<project_id>]（可重复；"
-                "kind ∈ session/section/chapter；单向，指向上层卡）"
+                "kind ∈ session/section/chapter；严格向下（book→chapter→section→session），"
+                "只写本级卡的 cites[]）"
             ),
         )
         narrative_cli.add_argument(

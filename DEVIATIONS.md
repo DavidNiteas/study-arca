@@ -311,6 +311,11 @@ show` / `check` 都能看到「为什么停在这里」）；不塞进 `note` �
 
 锚点：`tests/test_archive_revert.py::RevertSemanticsTests`、`RevertCitationDecouplingTests`。
 
+**部分归档切片的 lifecycle 口径（终修 P3-2 补注）**：回拨到**部分归档**切片时 `lifecycle`
+不变——`current` 会指向那份 partial 切片，但 `archived_at` 保持原值（partial 发布本身不置
+`archived_at`，P2.4 口径）。理由：回拨是**内容指针**操作，只改「当前声明哪份内容可用」，
+不触碰生命周期输入；要撤销归档态请用 `clear_archive_inputs`（D-3）。
+
 ### D-3 `clear_archive_inputs` 同时把 `archive.current` 置空（版本链与切片保留）
 
 撤销归档时若只清 `archived_at`，卡会自相矛盾（派生 `active` + 「当前可用切片 v2」）。因此
@@ -331,6 +336,11 @@ suspend/resume + 既有 archive），避免发明「unarchive」命令改变归�
 
 手改检测读的是 `files/manifest.json` 的**声明**，而不是模型的 `FileRecord.sha256`：承载层在
 `verify_files` 失败时会把记录填成**实际**字节摘要（差异只留在 `errors`），跟着模型走就检不出手改。
+
+**覆盖面边界（终修 P3-3 补注）**：`card_file_hash` 是**卡级**口径——只比对实体卡的受管字节。
+其他受管文件（`network.json`、归档切片、`record.json`）不做逐文件比对，由 `project check` 的
+`space_model` 项兜底：整棵 Space 一旦有 `file_hash_mismatch`，`space_model` 直接 fail（并给出
+第一个出错文件），所以「某处受管文件被手改」在项目级体检里仍然可见，只是**不定位到单实体条目**。
 
 锚点：`tests/test_entity_check.py`（每项独立可红的九个用例）。
 
