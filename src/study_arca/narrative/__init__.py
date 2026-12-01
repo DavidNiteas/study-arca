@@ -28,7 +28,7 @@ from ..entity.kinds import (
     SECTION,
     EntityKind,
 )
-from .archive import cite, publish, read_slice, validate_slice, versions
+from .archive import cite, publish, read_slice, revert, validate_slice, versions
 from .card import (
     card_bytes,
     load_card,
@@ -38,10 +38,19 @@ from .card import (
     with_archive_version,
     write_card,
 )
+from .cites import add as cite_add
 from .cites import check as check_cites
 from .cites import normalize as normalize_cites
 from .cites import parse_specs as parse_cite_specs
+from .cites import remove as cite_remove
 from .instantiate import instantiate as instantiate_entity
+from .lifecycle import (
+    archive_inputs,
+    clear_archive_inputs,
+    derive as derive_lifecycle,
+    resume,
+    suspend,
+)
 from .query import list_entities, show_entity
 
 #: 级别名 → 常量（CLI 与调用方按名字取）
@@ -59,9 +68,14 @@ __all__ = [
     "SECTION",
     "EntityKind",
     "NarrativeError",
+    "archive_inputs",
     "card_bytes",
     "check_cites",
     "cite",
+    "cite_add",
+    "cite_remove",
+    "clear_archive_inputs",
+    "derive_lifecycle",
     "instantiate_entity",
     "list_entities",
     "load_card",
@@ -71,7 +85,10 @@ __all__ = [
     "parse_cite_specs",
     "publish",
     "read_slice",
+    "resume",
+    "revert",
     "show_entity",
+    "suspend",
     "validate_card",
     "validate_slice",
     "versions",

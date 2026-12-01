@@ -22,6 +22,7 @@ from typing import Any, Mapping, Sequence
 
 from .. import refs
 from ..refs import ProjectRef
+from . import card as card_mod
 from .card import kind_spec_for_schema, validate_cites
 from .errors import NarrativeError
 from .kinds import KINDS, SESSION, EntityKind
@@ -127,3 +128,129 @@ def parse_specs(specs: Sequence[str] | None) -> list[dict[str, Any]]:
             entry["project_id"] = project_id
         entries.append(entry)
     return entries
+
+
+# ---------------------------------------------------------------------------
+# 修订原语（P3.2 承接 P2.5 P3-3：cites 不再「创建期冻结」）
+# ---------------------------------------------------------------------------
+
+
+def _identity(entry: Mapping[str, Any]) -> tuple[str, str, str | None]:
+    """引用的身份三元组（`kind + id + project_id`）；`note` 不是身份。"""
+
+    return (
+        entry.get("kind"),
+        entry.get("id"),
+        entry.get("project_id"),
+    )
+
+
+def _require_narrative(entity: Any) -> tuple[Any, Any]:
+    kind = card_mod.kind_spec_for(entity)
+    if not kind.supports_cites:
+        raise NarrativeError(
+            f"{kind.name} 卡没有 cites 字段：跨级引用只在叙事级（section/chapter/book）"
+            "；session 的对外引用走归档切片（cite/fork）"
+        )
+    return kind, card_mod.load_card(entity)
+
+
+def add(
+    entity: Any,
+    specs: Sequence[str] | None,
+    *,
+    note: str | None = None,
+) -> dict[str, Any]:
+    """**追加式**修改卡的 `cites[]`：本条命令只加不删（删除用 :func:`remove`）。
+
+    校验与创建期同一套（结构 + 方向 + 目标存在性），所以「加进来的引用一定成立」；
+    已存在的同一引用（kind+id+project_id）拒绝并提示——重复条目没有语义，只会让
+    下游按条数统计时虚高。
+    """
+
+    kind, card = _require_narrative(entity)
+    project = getattr(entity, "project_ref", None)
+    entries = normalize(project, parse_specs(specs), host_kind=kind)
+    if not entries:
+        raise NarrativeError(
+            f"{kind.name} cite-add 至少给一个 --cite <kind>:<id>[:<project_id>]"
+        )
+    existing = {_identity(entry) for entry in card.get("cites") or []}
+    added: list[dict[str, Any]] = []
+    for entry in entries:
+        identity = _identity(entry)
+        if identity in existing:
+            raise NarrativeError(
+                f"cite 已存在：{entry['kind']}:{entry['id']}"
+                f"{':' + entry['project_id'] if entry.get('project_id') else ''}"
+                "（同一引用只登记一次；要改说明请先 cite-remove 再加）"
+            )
+        if note is not None:
+            entry["note"] = note
+        existing.add(identity)
+        added.append(entry)
+    updated = dict(card)
+    updated["cites"] = list(card.get("cites") or []) + added
+    card_mod.write_card(entity, updated)
+    return {
+        "kind": kind.name,
+        "entity_id": entity.entity_id,
+        "cites": updated["cites"],
+        "count": len(updated["cites"]),
+        "added": added,
+        "removed": [],
+        "card_path": str(entity.card_path),
+    }
+
+
+def remove(entity: Any, specs: Sequence[str] | None) -> dict[str, Any]:
+    """删除卡的 `cites[]` 条目（**不做存在性检查**——目标没了也必须能删掉坏引用）。
+
+    方向结构仍校验（防手写 `cited_by` 之类塞进来）；匹配键 = `kind+id+project_id`。
+    """
+
+    kind, card = _require_narrative(entity)
+    entries = parse_specs(specs)
+    if not entries:
+        raise NarrativeError(
+            f"{kind.name} cite-remove 至少给一个 --cite <kind>:<id>[:<project_id>]"
+        )
+    removable = {_identity(entry) for entry in entries}
+    validate_cites(entries, kind)
+    current = list(card.get("cites") or [])
+    kept: list[dict[str, Any]] = []
+    removed: list[dict[str, Any]] = []
+    for entry in current:
+        if _identity(entry) in removable:
+            removed.append(entry)
+        else:
+            kept.append(entry)
+    missing = removable - {_identity(entry) for entry in removed}
+    if missing:
+        listing = ", ".join(
+            f"{item[0]}:{item[1]}{':' + item[2] if item[2] else ''}" for item in sorted(missing)
+        )
+        raise NarrativeError(
+            f"卡里没有这些 cites 条目，无法删除：{listing}（现有："
+            + (
+                ", ".join(
+                    f"{entry['kind']}:{entry['id']}" for entry in current
+                )
+                or "（空）"
+            )
+            + "）"
+        )
+    if not removed:
+        raise NarrativeError(f"{kind.name} 的 cites 没有变化（没有匹配到要删除的条目）")
+    updated = dict(card)
+    updated["cites"] = kept
+    card_mod.write_card(entity, updated)
+    return {
+        "kind": kind.name,
+        "entity_id": entity.entity_id,
+        "cites": kept,
+        "count": len(kept),
+        "added": [],
+        "removed": removed,
+        "card_path": str(entity.card_path),
+    }
