@@ -1,0 +1,465 @@
+"""实例引用完整性体检（P3.2 ③）：把分散在各批的校验点**编排**成一份报告。
+
+设计权威：`_dev/ark-refoundation/02-施工路线图.md` P3.2「实例引用完整性检查」+
+01 §2.9（生命周期/归档/引用语义）。**不发明新校验**——每一项都复用已闭合批次的判定：
+
+| 项 | 来源批次 | 判据 |
+|---|---|---|
+| `card_schema` | P2.2 | 卡白名单/字段/schema（:func:`study_arca.entity.card.validate_card`） |
+| `card_file_hash` | P2.2（手改检测） | 卡的物理字节 sha256 vs `files/manifest.json` 的记录 |
+| `parts` | P2.2 初审 P3-4 | 卡里每个 part 的 `page_id` 都要在 Page 树里（**WARN**：卡与物理树不一致） |
+| `cites` | P2.5 | `cites[]` 方向 + 目标存在性（:mod:`study_arca.entity.cites`） |
+| `network` | P2.3 | 迷你网络 lint（结构错误 fail / 悬空 refs warn / 开放矛盾 info） |
+| `template` | P2.4（承接 P2.2 P3-1） | 卡钉住的模板摘要 vs 注册表生效摘要（漂移/已不在注册表 → **WARN**） |
+| `archive_chain` | P2.4 | 卡索引 ↔ 磁盘切片：缺切片 fail / 孤儿切片 warn / 坏切片 fail |
+
+状态四态（机器可读）：`ok` / `warn` / `fail` / `skipped`（前置项不可用时无法判定）。
+CLI 退出码只看 `fail`（与 `sa lint`、`sa network lint` 同口径：**发现问题不是崩溃**）。
+
+不打印、不写盘：本模块是纯只读编排（`check_project` 也是），输出由 CLI 层决定。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+from typing import Any, Iterable, Mapping
+
+from .. import refs
+from ..refs import ProjectRef
+from . import _substrate, card as card_mod, cites as cites_mod
+from .errors import CardError, SessionError
+from .kinds import BOOK, CHAPTER, SECTION, SESSION, EntityKind
+
+#: 状态取值（由坏到好排序用于汇总）
+STATUS_ORDER = ("fail", "warn", "skipped", "ok")
+#: 人类可读前缀
+STATUS_ICON = {"ok": "✓", "warn": "WARN", "fail": "✗", "skipped": "—"}
+
+
+def _item(
+    name: str, batch: str, status: str, detail: str, **extra: Any
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "name": name,
+        "batch": batch,
+        "status": status,
+        "detail": detail,
+    }
+    payload.update(extra)
+    return payload
+
+
+def _overall(checks: Iterable[dict[str, Any]]) -> str:
+    statuses = {check["status"] for check in checks}
+    if "fail" in statuses:
+        return "fail"
+    if "warn" in statuses:
+        return "warn"
+    if "skipped" in statuses:
+        return "skipped"
+    return "ok"
+
+
+# ---------------------------------------------------------------------------
+# 单实体
+# ---------------------------------------------------------------------------
+
+
+def _check_card(entity: Any, kind: EntityKind) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    try:
+        card = card_mod.load_card(entity)
+    except CardError as exc:
+        return _item("card_schema", "P2.2", "fail", f"{kind.label} 卡不可用：{exc}"), None
+    return _item("card_schema", "P2.2", "ok", "卡字段/schema 与白名单一致"), card
+
+
+def _check_file_hash(entity: Any, kind: EntityKind) -> dict[str, Any]:
+    """受管文件哈希：卡字节 sha256 vs `files/manifest.json` 的**声明**（手改卡的唯一可检出点）。
+
+    为什么读 manifest 声明而不是模型的 `FileRecord.sha256`：承载层在 `verify_files`
+    失败时，模型里的记录会带**实际**字节摘要（差异只留在 `errors` 里）；体检要的是
+    「声明 vs 实际」这一对，直接读声明最不容易被同化。
+    """
+
+    manifest_path = entity.root / "files" / "manifest.json"
+    if not manifest_path.is_file():
+        return _item(
+            "card_file_hash",
+            "P2.2",
+            "warn",
+            f"没有 files/manifest.json（{manifest_path}）；卡不在受管文件索引里",
+        )
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return _item("card_file_hash", "P2.2", "fail", f"manifest 不可读：{exc}")
+    entries = data.get("files") if isinstance(data, Mapping) else None
+    if not isinstance(entries, list):
+        return _item("card_file_hash", "P2.2", "fail", "manifest.files 不是数组")
+    declared = None
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        path = str(entry.get("path") or "").replace("\\", "/")
+        if path.split("/")[-1] == kind.card_filename:
+            declared = entry
+            break
+    if declared is None:
+        return _item(
+            "card_file_hash",
+            "P2.2",
+            "warn",
+            f"manifest 没有登记 {kind.card_filename}（卡不在受管文件索引里）",
+        )
+    try:
+        payload = entity.card_path.read_bytes()
+    except OSError as exc:
+        return _item("card_file_hash", "P2.2", "fail", f"卡文件不可读：{exc}")
+    actual = hashlib.sha256(payload).hexdigest()
+    expected = str(declared.get("sha256") or "")
+    expected_size = declared.get("size")
+    if actual != expected or (
+        isinstance(expected_size, int) and expected_size != len(payload)
+    ):
+        return _item(
+            "card_file_hash",
+            "P2.2",
+            "fail",
+            f"卡文件字节与受管声明不一致（手改）：实际 {actual[:12]}…/{len(payload)}B ≠ "
+            f"声明 {expected[:12] or '?'}…/{expected_size}B；文件 {kind.card_filename}",
+            expected=expected,
+            actual=actual,
+        )
+    return _item("card_file_hash", "P2.2", "ok", f"受管哈希一致（{expected[:12]}…）")
+
+
+def _check_parts(
+    card: dict[str, Any], kind: EntityKind, model: Any
+) -> dict[str, Any]:
+    if model is None:
+        return _item("parts", "P2.2 P3-4", "skipped", "Space 模型不可用，无法核对落点")
+    missing = [part for part, descriptor in card["parts"].items() if descriptor["page_id"] not in model.pages]
+    if missing:
+        return _item(
+            "parts",
+            "P2.2 P3-4",
+            "warn",
+            f"{len(missing)} 个 part 的落点页不在 Page 树中：{missing}（卡与物理树不一致）",
+            missing=missing,
+        )
+    return _item("parts", "P2.2 P3-4", "ok", f"{len(card['parts'])} 个 part 落点齐全")
+
+
+def _check_cites(card: dict[str, Any], kind: EntityKind, project: ProjectRef | None) -> dict[str, Any]:
+    if not kind.supports_cites:
+        return _item("cites", "P2.5", "ok", "本级卡无 cites 字段（session 不支持跨级引用）")
+    entries = card.get("cites") or []
+    issues = cites_mod.check(card, project, kind)
+    if issues:
+        return _item(
+            "cites",
+            "P2.5",
+            "fail",
+            f"{len(issues)} 条跨级引用不成立：" + "；".join(issues),
+            issues=issues,
+        )
+    return _item("cites", "P2.5", "ok", f"{len(entries)} 条跨级引用指向的下级实体都存在")
+
+
+def _check_network(entity: Any) -> dict[str, Any]:
+    from ..network import lint as network_lint
+    from ..network.errors import NetworkError
+
+    if not entity.network_path.exists():
+        return _item("network", "P2.3", "ok", "无迷你网络（未 init，可选）")
+    try:
+        report = network_lint.lint_network(entity)
+    except NetworkError as exc:  # pragma: no cover - lint 内部已降级
+        return _item("network", "P2.3", "fail", f"网络 lint 无法执行：{exc}")
+    if report["errors"]:
+        return _item(
+            "network",
+            "P2.3",
+            "fail",
+            f"{len(report['errors'])} 条结构错误：" + "；".join(report["errors"][:3]),
+            network_status=report["status"],
+        )
+    if report["warnings"]:
+        return _item(
+            "network",
+            "P2.3",
+            "warn",
+            f"{len(report['warnings'])} 条告警：" + "；".join(report["warnings"][:3]),
+            network_status=report["status"],
+        )
+    counts = report.get("counts") or {}
+    return _item(
+        "network",
+        "P2.3",
+        "ok",
+        f"结构成立（{counts.get('nodes', 0)} 节点 / {counts.get('edges', 0)} 边，"
+        f"开放矛盾 {report['open_contradiction_count']}）",
+        network_status=report["status"],
+    )
+
+
+def _check_template(card: dict[str, Any], project: ProjectRef | None) -> dict[str, Any]:
+    from .query import template_drift
+
+    drift = template_drift(card, project)
+    if drift is None:
+        return _item("template", "P2.4", "ok", "钉住的模板摘要与注册表生效摘要一致")
+    if drift["drift"] == "unregistered":
+        return _item(
+            "template",
+            "P2.4",
+            "warn",
+            f"模板 {card['template_id']}@{card['template_version']} 已不在注册表中，"
+            f"钉住的摘要 {drift['pinned'][:12]}… 无法复核",
+            drift=drift,
+        )
+    return _item(
+        "template",
+        "P2.4",
+        "warn",
+        f"模板 {card['template_id']}@{card['template_version']} 内容已漂移："
+        f"{drift['pinned'][:12]}… ≠ {drift['current'][:12]}…",
+        drift=drift,
+    )
+
+
+def _check_archive_chain(entity: Any, card: dict[str, Any], kind: EntityKind) -> dict[str, Any]:
+    from .archive import list_slice_versions, read_slice
+    from .errors import ArchiveError
+
+    declared = list((card.get("archive") or {}).get("versions") or [])
+    on_disk = list_slice_versions(entity)
+    missing = [version for version in declared if version not in on_disk]
+    orphan = [version for version in on_disk if version not in declared]
+    invalid: list[dict[str, str]] = []
+    for version in declared:
+        if version in missing:
+            continue
+        try:
+            read_slice(entity, version)
+        except ArchiveError as exc:
+            invalid.append({"version": version, "error": str(exc)})
+    if missing or invalid:
+        detail = []
+        if missing:
+            detail.append(f"卡索引声明但切片缺失：{missing}")
+        if invalid:
+            detail.append(f"切片不可用：{invalid}")
+        return _item(
+            "archive_chain",
+            "P2.4",
+            "fail",
+            "；".join(detail),
+            missing=missing,
+            invalid=invalid,
+            orphan=orphan,
+        )
+    if orphan:
+        return _item(
+            "archive_chain",
+            "P2.4",
+            "warn",
+            f"磁盘上有卡索引未登记的切片：{orphan}（版本链只增不改，人工核对）",
+            orphan=orphan,
+        )
+    current = (card.get("archive") or {}).get("current")
+    return _item(
+        "archive_chain",
+        "P2.4",
+        "ok",
+        f"{len(declared)} 个版本切片齐全（current={current or '无'}）",
+    )
+
+
+def check_entity(entity: Any) -> dict[str, Any]:
+    """单实体体检：返回 `{kind, entity_id, status, checks[]}`（只读，不打印）。"""
+
+    kind = card_mod.kind_spec_for(entity)
+    project = getattr(entity, "project_ref", None)
+    model = None
+    page_paths: dict[str, str] = {}
+    space_note = ""
+    if project is not None:
+        try:
+            model, page_paths, errors, _notices = _substrate.load_model_lenient(
+                project.space_ref
+            )
+            if errors:
+                space_note = (
+                    f"Space 物理树有 {len(errors)} 条结构错误（"
+                    + "; ".join(f"{item.code}" for item in errors[:3])
+                    + "）"
+                )
+        except SessionError as exc:  # pragma: no cover - SpaceRef 非法
+            space_note = str(exc)
+
+    card_item, card = _check_card(entity, kind)
+    checks: list[dict[str, Any]] = [card_item]
+    if card is None:
+        for name, batch in (
+            ("card_file_hash", "P2.2"),
+            ("parts", "P2.2 P3-4"),
+            ("cites", "P2.5"),
+            ("network", "P2.3"),
+            ("template", "P2.4"),
+            ("archive_chain", "P2.4"),
+        ):
+            checks.append(_item(name, batch, "skipped", "卡不可用，无法检查"))
+    else:
+        checks.append(_check_file_hash(entity, kind))
+        checks.append(_check_parts(card, kind, model))
+        checks.append(_check_cites(card, kind, project))
+        checks.append(_check_network(entity))
+        checks.append(_check_template(card, project))
+        checks.append(_check_archive_chain(entity, card, kind))
+
+    payload: dict[str, Any] = {
+        "kind": kind.name,
+        "entity_id": entity.entity_id,
+        "entity_ref": str(entity.root),
+        "status": _overall(checks),
+        "checks": checks,
+    }
+    if kind.name == "session":
+        payload["session_id"] = entity.entity_id
+    if space_note:
+        payload["space_note"] = space_note
+    return payload
+
+
+# ---------------------------------------------------------------------------
+# 项目级批量
+# ---------------------------------------------------------------------------
+
+
+def check_project(project: ProjectRef) -> dict[str, Any]:
+    """遍历项目下四级实体逐个体检，给汇总（只读）。"""
+
+    if not isinstance(project, ProjectRef):
+        raise SessionError(f"project 必须是 ProjectRef：{project!r}")
+
+    model = None
+    space_item: dict[str, Any]
+    try:
+        _model, _page_paths, errors, notices = _substrate.load_model_lenient(
+            project.space_ref
+        )
+    except SessionError as exc:  # pragma: no cover - 防御
+        errors, notices = [], []
+        space_item = _item("space_model", "P1.x", "fail", str(exc))
+    else:
+        if errors:
+            space_item = _item(
+                "space_model",
+                "P1.x",
+                "fail",
+                f"Space 物理树有 {len(errors)} 条结构错误："
+                + "；".join(f"{item.code}: {item.message}" for item in errors[:3]),
+                errors=len(errors),
+            )
+        else:
+            space_item = _item(
+                "space_model",
+                "P1.x",
+                "ok",
+                f"Space 模型可用（notices {len(notices)}）",
+            )
+
+    rows: list[dict[str, Any]] = []
+    for kind in (SESSION, SECTION, CHAPTER, BOOK):
+        for root in sorted(refs.iter_entity_dirs(project.root, kind.name)):
+            try:
+                ref = refs.resolve_entity(str(root))
+            except (refs.RefError, SessionError) as exc:
+                rows.append(
+                    {
+                        "kind": kind.name,
+                        "entity_id": root.name,
+                        "entity_ref": str(root),
+                        "status": "fail",
+                        "checks": [
+                            _item("card_schema", "P2.2", "fail", str(exc))
+                        ],
+                    }
+                )
+                continue
+            rows.append(check_entity(ref))
+
+    counts = {status: 0 for status in STATUS_ORDER}
+    by_kind: dict[str, dict[str, int]] = {}
+    for row in rows:
+        counts[row["status"]] = counts.get(row["status"], 0) + 1
+        bucket = by_kind.setdefault(
+            row["kind"], {status: 0 for status in STATUS_ORDER}
+        )
+        bucket[row["status"]] += 1
+    overall = "fail" if space_item["status"] == "fail" else _overall(
+        [{"status": row["status"]} for row in rows] + [space_item]
+    )
+    return {
+        "project_id": project.project_id,
+        "project_ref": str(project.root),
+        "status": overall,
+        "counts": counts,
+        "by_kind": by_kind,
+        "space": space_item,
+        "entities": rows,
+    }
+
+
+def report_lines(report: dict[str, Any]) -> list[str]:
+    """人读摘要：单实体一份逐项行；项目级给每实体一行 + 汇总行。"""
+
+    lines: list[str] = []
+    if "checks" in report:  # 单实体
+        head = f"{report['kind']} {report['entity_id']}"
+        lines.append(f"== {head} · {report['status']} ==")
+        for check in report["checks"]:
+            icon = STATUS_ICON.get(check["status"], check["status"])
+            lines.append(f"  {icon:4} {check['name']:14} [{check['batch']}] {check['detail']}")
+        if report.get("space_note"):
+            lines.append(f"  [空间] {report['space_note']}")
+        return lines
+
+    space = report["space"]
+    lines.append(
+        f"== project {report['project_id']} · {report['status']}（"
+        f"fail {report['counts'].get('fail', 0)} / warn {report['counts'].get('warn', 0)}"
+        f" / skipped {report['counts'].get('skipped', 0)} / ok {report['counts'].get('ok', 0)}）=="
+    )
+    lines.append(
+        f"  {STATUS_ICON.get(space['status'], space['status']):4} {space['name']:14} "
+        f"[{space['batch']}] {space['detail']}"
+    )
+    for row in report["entities"]:
+        icon = STATUS_ICON.get(row["status"], row["status"])
+        failing = [item["name"] for item in row["checks"] if item["status"] in ("fail", "warn")]
+        suffix = f"（{', '.join(failing)}）" if failing else ""
+        lines.append(
+            f"  {icon:4} {row['kind']:8} {row['entity_id']} · {row['status']}{suffix}"
+        )
+    return lines
+
+
+def print_report(report: dict[str, Any]) -> None:
+    """把体检结果打到 stderr（stdout 留给单行 JSON）。"""
+
+    for line in report_lines(report):
+        print(line, file=sys.stderr)
+
+
+__all__ = [
+    "STATUS_ICON",
+    "STATUS_ORDER",
+    "check_entity",
+    "check_project",
+    "print_report",
+    "report_lines",
+]

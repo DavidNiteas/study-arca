@@ -78,10 +78,13 @@ def list_sessions(project: ProjectRef) -> dict[str, Any]:
     return list_entities(project, SESSION)
 
 
-def _template_drift(
-    card: dict[str, Any], project: ProjectRef | None, kind: EntityKind
+def template_drift(
+    card: dict[str, Any], project: ProjectRef | None
 ) -> dict[str, Any] | None:
-    """卡钉住的模板摘要 vs 当前注册表文件摘要（不一致/已不在注册表 → 返回漂移说明）。"""
+    """卡钉住的模板摘要 vs 当前注册表生效摘要（不一致/已不在注册表 → 返回漂移说明）。
+
+    **不打印**（P3.2：`check` 复用同一判定，输出由调用方决定）；`show_entity` 负责告警。
+    """
 
     pinned = card.get("template_sha256")
     if not pinned or project is None:
@@ -93,23 +96,15 @@ def _template_drift(
             card["template_id"], card["template_version"]
         )
     except TemplateError as exc:
-        print(
-            f"[WARN] {kind.name} {card[kind.id_field]} 的模板 {card['template_id']}@"
-            f"{card['template_version']} 已不在注册表中（{exc}）；卡里钉住的 "
-            f"template_sha256={pinned[:12]}… 无法复核",
-            file=sys.stderr,
-        )
-        return {"drift": "unregistered", "pinned": pinned, "current": None}
+        return {
+            "drift": "unregistered",
+            "pinned": pinned,
+            "current": None,
+            "error": str(exc),
+        }
     current = registered.effective_sha256
     if current == pinned:
         return None
-    print(
-        f"[WARN] {kind.name} {card[kind.id_field]} 的模板 {card['template_id']}@"
-        f"{card['template_version']} 内容已漂移：卡内 {pinned[:12]}… ≠ 当前 "
-        f"{current[:12]}…（{registered.path}）；同版本 --force 覆盖会改变新实例语义，"
-        "历史实例保持钉住的内容",
-        file=sys.stderr,
-    )
     return {
         "drift": "content_drift",
         "pinned": pinned,
@@ -117,6 +112,27 @@ def _template_drift(
         "path": str(registered.path),
         "source": registered.level,
     }
+
+
+def _warn_drift(card: dict[str, Any], kind: EntityKind, drift: dict[str, Any]) -> None:
+    """把漂移判定翻译成 stderr 告警（文案沿用 P2.4 口径）。"""
+
+    pinned = drift["pinned"]
+    if drift["drift"] == "unregistered":
+        print(
+            f"[WARN] {kind.name} {card[kind.id_field]} 的模板 {card['template_id']}@"
+            f"{card['template_version']} 已不在注册表中（{drift.get('error')}）；卡里钉住的 "
+            f"template_sha256={pinned[:12]}… 无法复核",
+            file=sys.stderr,
+        )
+        return
+    print(
+        f"[WARN] {kind.name} {card[kind.id_field]} 的模板 {card['template_id']}@"
+        f"{card['template_version']} 内容已漂移：卡内 {pinned[:12]}… ≠ 当前 "
+        f"{drift['current'][:12]}…（{drift['path']}）；同版本 --force 覆盖会改变新实例语义，"
+        "历史实例保持钉住的内容",
+        file=sys.stderr,
+    )
 
 
 def show_entity(entity: Any, kind: EntityKind | None = None) -> dict[str, Any]:
@@ -153,6 +169,10 @@ def show_entity(entity: Any, kind: EntityKind | None = None) -> dict[str, Any]:
             }
         )
 
+    drift = template_drift(card, getattr(entity, "project_ref", None))
+    if drift:
+        _warn_drift(card, kind_spec, drift)
+
     payload: dict[str, Any] = {
         "kind": kind_spec.name,
         kind_spec.id_field: card[kind_spec.id_field],
@@ -160,7 +180,7 @@ def show_entity(entity: Any, kind: EntityKind | None = None) -> dict[str, Any]:
         "template_id": card["template_id"],
         "template_version": card["template_version"],
         "template_sha256": card.get("template_sha256"),
-        "template_drift": _template_drift(card, getattr(entity, "project_ref", None), kind_spec),
+        "template_drift": drift,
         "lifecycle": lifecycle.derive(card),
         "archive": card["archive"],
         "parts": parts,

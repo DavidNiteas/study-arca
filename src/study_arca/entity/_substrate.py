@@ -6,6 +6,7 @@ import `arca_forge`。P2.5 把 P2.2/P2.4 的 session 底座封装上提到实体
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 from typing import Any, Mapping
@@ -14,6 +15,8 @@ from arca_wiki import fsops as wiki_fsops
 from arca_wiki.actions import snapshot_into_store
 from arca_wiki.adapters.filesystem import backend as wiki_backend
 from arca_wiki.adapters.filesystem.errors import AdapterRejected
+from arca_wiki.core.errors import CommandRejected
+from arca_wiki.core.space import commands as wiki_commands
 from arca_wiki.snapshot.errors import SnapshotError
 from arca_wiki.store import FilesystemStore
 
@@ -53,6 +56,24 @@ def load_model(space: SpaceRef) -> tuple[Any, dict[str, str]]:
     return result.model, dict(result.page_paths)
 
 
+def load_model_lenient(space: SpaceRef) -> tuple[Any, dict[str, str], list[Any], list[Any]]:
+    """**不抛异常**地加载（体检/只读视图用）：返回 `(model|None, page_paths, errors, notices)`。
+
+    为什么需要：`check` 要在「物理树已经坏了」的时候如实报告坏在哪（手改卡触发
+    `file_hash_mismatch` 时 `load_model` 直接抛），而不是把体检变成一次崩溃。
+    结构错误严重到产不出模型时 `model is None`，调用方据此降级。
+    """
+
+    space = require_space(space)
+    result = wiki_backend.load_space(str(space.root))
+    return (
+        result.model,
+        dict(result.page_paths),
+        list(result.errors),
+        list(result.notices),
+    )
+
+
 def save_model(
     space: SpaceRef,
     model: Any,
@@ -76,6 +97,53 @@ def save_model(
         raise SessionError(f"实体落盘被拒绝：{exc.message}{suffix}") from exc
     except OSError as exc:
         raise SessionError(f"实体落盘失败：{exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# 派生视图所需：读/写 Page 正文（P3.2）
+# ---------------------------------------------------------------------------
+
+#: Page 正文的 plain profile（正文权威是 `index.md`；rich 页不在本批范围）
+PLAIN_PROFILE = "plain-markdown/v1"
+
+
+def write_page_text(
+    space: SpaceRef,
+    *,
+    page_id: str,
+    text: str,
+    expected_revision: str | None = None,
+) -> dict[str, Any]:
+    """受管改写一个 plain Page 的正文（`WriteContent` + 全量物化）。
+
+    这是**派生视图**的写入面：正文属呈现面，不是受管 File——手改 `index.md` 不报错
+    （它就是 plain 页的正文权威），下一次受管刷新整体覆盖（命令重刷即覆盖）。
+    `expected_revision` 非空即条件写：顶到别人改过的版本就 `revision_conflict` 拒绝。
+    """
+
+    space = require_space(space)
+    model, page_paths = load_model(space)
+    try:
+        model, receipt = wiki_commands.apply_command(
+            model,
+            wiki_commands.WriteContent(
+                page_id=page_id,
+                content_profile=PLAIN_PROFILE,
+                content=text,
+                expected_revision=expected_revision,
+            ),
+        )
+    except CommandRejected as exc:
+        raise SessionError(f"Page 正文写入被拒绝（{page_id}）：{exc}") from exc
+    save_model(space, model, page_paths=page_paths)
+    return {
+        "page_id": page_id,
+        "page_revision": getattr(
+            model.pages.get(page_id), "revision", None
+        ) or getattr(receipt, "model_revision", None),
+        "content_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "content_bytes": len(text.encode("utf-8")),
+    }
 
 
 # ---------------------------------------------------------------------------
