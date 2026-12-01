@@ -39,6 +39,7 @@ from typing import Any, Mapping
 
 from . import card as card_mod
 from .card import now_iso, validate_card
+from .component import derive_lifecycle, require_business_entity
 from .errors import CardError, LifecycleError
 from .kinds import SESSION, EntityKind
 
@@ -72,6 +73,16 @@ def derive(card: Mapping[str, Any]) -> str:
     if inputs["suspended_at"]:
         return "suspended"
     return "active"
+
+
+def derive_entity(entity: Any) -> str:
+    """实体生命周期（组件沿 parent 链派生自宿主；普通实体读自身卡）。
+
+    与 :func:`derive` 的分工：`derive(card)` 是纯卡函数；本函数需要实体上下文
+    （组件卡不存 lifecycle_inputs，得沿 parent 找宿主）。
+    """
+
+    return derive_lifecycle(entity)
 
 
 def is_suspended(card: Mapping[str, Any]) -> bool:
@@ -233,6 +244,7 @@ def suspend(
 ) -> dict[str, Any]:
     """挂起实体（已挂起时幂等返回 `changed=False`，保留首次时间与原因）。"""
 
+    require_business_entity(entity, action="suspend")
     kind = _entity_kind(entity)
     if note is not None and not str(note).strip():
         raise LifecycleError("suspend 的 --note 不能是空白字符串（不要给就省略）")
@@ -248,6 +260,7 @@ def suspend(
 def resume(entity: Any) -> dict[str, Any]:
     """恢复挂起（未挂起时幂等返回 `changed=False`；归档实体拒绝）。"""
 
+    require_business_entity(entity, action="resume")
     kind = _entity_kind(entity)
     return _apply(
         entity,
@@ -265,6 +278,7 @@ def archive_inputs(entity: Any, *, at: str | None = None) -> dict[str, Any]:
     """
 
     kind = _entity_kind(entity)
+    require_business_entity(entity, action="archive_inputs")
     return _apply(
         entity,
         lambda card: with_archived(card, at, kind=kind),
@@ -281,6 +295,7 @@ def clear_archive_inputs(entity: Any) -> dict[str, Any]:
     """
 
     kind = _entity_kind(entity)
+    require_business_entity(entity, action="clear_archive_inputs")
     return _apply(
         entity,
         lambda card: with_unarchived(card, kind=kind),
@@ -294,6 +309,7 @@ __all__ = [
     "archive_inputs",
     "clear_archive_inputs",
     "derive",
+    "derive_entity",
     "is_archived",
     "is_suspended",
     "lifecycle_inputs",

@@ -256,9 +256,10 @@ def cmd_project(args) -> int:
 
 
 def cmd_session(args) -> int:
-    """`sa session new|list|show|archive|versions|cite|suspend|resume|check`。
+    """`sa session new|add-component|list|show|archive|versions|cite|suspend|resume|check`。
 
     P2.2 元类 + P2.4 归档 + P3.2 生命周期操作/体检（`versions --revert` 回拨）。
+    P3.1R：`add-component` 在宿主下挂组件 session（材料库首个物种；显式创建不自动铺）。
     输出遵循 P2.1 惯例：成功为**单行 JSON**；语义拒绝走 `ProjectError`（退出码 2）；
     `check` 发现问题（fail）退码 1（与 `sa lint` 同口径：问题不是崩溃）。
     """
@@ -275,7 +276,7 @@ def cmd_session(args) -> int:
     try:
         if args.action == "new":
             if not args.template:
-                raise ProjectError("session new 需要 --template <stl-id>（先定义再使用）")
+                raise ProjectError("session new 需要 --template <stp-id>（先定义再使用）")
             if not args.title:
                 raise ProjectError("session new 需要 --title")
             # P3-6：在 session 目录内执行时如实说明「没在父 session 下建」
@@ -298,6 +299,22 @@ def cmd_session(args) -> int:
                 template_version=args.template_version,
             )
             payload = {"status": "committed", "command": "session new", **payload}
+        elif args.action == "add-component":
+            if not args.template:
+                raise ProjectError(
+                    "session add-component 需要 --template <cmp-id>（组件模板，component:true）"
+                )
+            if not args.title:
+                raise ProjectError("session add-component 需要 --title")
+            host = refs_mod.resolve_session(args.target)
+            payload = session_instantiate.add_component(
+                host,
+                template_id=args.template,
+                title=args.title,
+                slug=args.slug,
+                template_version=args.template_version,
+            )
+            payload = {"status": "committed", "command": "session add-component", **payload}
         elif args.action == "list":
             project = refs_mod.resolve_project(args.target)
             payload = {"status": "ok", "command": "session list", **session_query.list_sessions(project)}
@@ -1666,6 +1683,7 @@ def build_parser() -> argparse.ArgumentParser:
         "action",
         choices=[
             "new",
+            "add-component",
             "list",
             "show",
             "archive",

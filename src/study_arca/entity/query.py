@@ -17,6 +17,7 @@ from typing import Any
 from .. import refs
 from ..refs import ProjectRef
 from . import _substrate, card as card_mod, lifecycle
+from .component import is_component_card
 from .errors import CardError, NarrativeError, TemplateError
 from .kinds import SESSION, EntityKind
 
@@ -43,7 +44,10 @@ def _summary(card: dict[str, Any], root: Any, kind: EntityKind) -> dict[str, Any
 
 
 def list_entities(project: ProjectRef, kind: EntityKind = SESSION) -> dict[str, Any]:
-    """列出项目下某一级实体（session 含直接持有的嵌套子 session；按 id 排序）。"""
+    """列出项目下某一级实体（session 含直接持有的嵌套子 session；按 id 排序）。
+
+    组件 session 对业务视图**透明**（P3.1R §2.10.4）：继承宿主身份，不进实体清单。
+    """
 
     if not isinstance(project, ProjectRef):
         raise NarrativeError(f"project 必须是 ProjectRef：{project!r}")
@@ -59,6 +63,8 @@ def list_entities(project: ProjectRef, kind: EntityKind = SESSION) -> dict[str, 
                 f"{root / 'files' / kind.card_filename}（{exc}）",
                 file=sys.stderr,
             )
+            continue
+        if is_component_card(card):
             continue
         rows.append(_summary(card, root, kind))
     rows.sort(key=lambda row: row[kind.id_field])
@@ -181,7 +187,9 @@ def show_entity(entity: Any, kind: EntityKind | None = None) -> dict[str, Any]:
         "template_version": card["template_version"],
         "template_sha256": card.get("template_sha256"),
         "template_drift": drift,
-        "lifecycle": lifecycle.derive(card),
+        "lifecycle": lifecycle.derive_entity(entity),
+        "component": is_component_card(card),
+        "features": list(card.get("features") or []),
         "archive": card["archive"],
         "parts": parts,
         "card": card,

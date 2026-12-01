@@ -39,6 +39,7 @@ from typing import Any, Iterable
 from . import arca as arca_ops
 from . import refs
 from .entity import _substrate, card as card_mod, lifecycle
+from .entity.component import is_component_card
 from .entity.errors import SessionError
 from .entity.kinds import BOOK, CHAPTER, SECTION, SESSION, EntityKind
 from .refs import ProjectRef, SpaceRef
@@ -171,6 +172,9 @@ def _entity_rows(project: ProjectRef) -> tuple[list[dict[str, Any]], list[str]]:
                 card = card_mod.load_card(refs.resolve_entity(str(root)))
             except (SessionError, refs.RefError) as exc:
                 problems.append(f"{kind.name} {root.name}：{exc}")
+                continue
+            if is_component_card(card):
+                # 组件 session 继承宿主身份：业务视图感知不到（P3.1R §2.10.4 透明性）
                 continue
             archive = card.get("archive") or {}
             rows.append(
@@ -561,6 +565,9 @@ def coverage_matrix(project: ProjectRef) -> dict[str, Any]:
                     "covered": False,
                 }
             )
+            continue
+        if is_component_card(card):
+            # 透明性：组件不是业务 session，覆盖矩阵看不见它
             continue
         archive = card.get("archive") or {}
         sessions.append(

@@ -449,6 +449,9 @@ def publish(
 
     entity = _require_entity(entity)
     kind = _kind_of(entity)
+    from .component import require_business_entity
+
+    require_business_entity(entity, action="archive/publish", error_cls=ArchiveError)
     if entity.project_ref is None:
         raise ArchiveError(
             f"{kind.name} 缺少所属项目，归档无落点可写：{entity.entity_id}（需 project_ref）"
@@ -816,6 +819,9 @@ def cite(
     target = _require_entity(target, "target")
     if not isinstance(source, ArchiveRef):
         raise ArchiveError(f"source 必须是 ArchiveRef：{source!r}")
+    from .component import require_business_entity
+
+    require_business_entity(target, action="cite", error_cls=ArchiveError)
     if _is_self_citation(target, source.session_ref):
         same_label = (
             "session"
