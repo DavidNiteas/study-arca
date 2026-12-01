@@ -53,7 +53,10 @@ TEMPLATE_SCHEMA = "arca.session-template/1"
 VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 #: 部分落位策略（P2.2 三形态）
 PAGE_POLICIES = ("inline", "own-page", "sub-pages")
-#: 模板顶层键白名单（P3.0 增补 `extends`：模板继承声明）
+#: 模板角色（P3.1R）：entry = 业务实例化入口；feature = 特征片段（被 features 组合）；
+#: component = 组件 session（随宿主，不直接做业务入口）
+TEMPLATE_ROLES = ("entry", "feature", "component")
+#: 模板顶层键白名单（P3.1R 增补 `features` / `role` / `tag` / `component`）
 TEMPLATE_KEYS = frozenset(
     {
         "schema",
@@ -66,6 +69,10 @@ TEMPLATE_KEYS = frozenset(
         "constraints",
         "entity_kind",
         "extends",
+        "features",
+        "role",
+        "tag",
+        "component",
     }
 )
 #: section 键白名单
@@ -76,10 +83,19 @@ SECTION_KEYS = frozenset(
 DEFAULT_TITLES = {
     "abstract": "摘要",
     "body": "正文",
+    "archive": "归档",
+    # P3.1R 特征段落（标签=受控词汇锚点，标题只是人读面貌）
+    "goal": "目标",
+    "progress": "进展",
+    "conclusions": "结论",
+    "participants": "参与方",
+    "survey": "调查与来源",
+    "materials": "材料",
+    # 旧 sheet 名（body.* 已不是骨架保留字，但仍是合法 section 名；保留默认展示名
+    # 让历史模板/测试数据读起来不失真——纯展示，无校验含义）
     "body.goal": "目标与意图",
     "body.progress": "规划与进展",
     "body.conclusions": "结论与产出",
-    "archive": "归档",
 }
 
 #: `sub-pages` 容器「直接持有」的下一级实体种类（P3.0 跨级方向校验）。
@@ -132,7 +148,7 @@ class Section:
 class Template:
     """一份已解析、已校验的 session-like / 叙事级模板版本。
 
-    `sections` 在注册/加载后是**生效集**（继承已合并）；`extends` 保留声明，
+    `sections` 在注册/加载后是**生效集**（继承与特征组合已合并）；`extends` 保留声明，
     `inherited_sha256` 是解析时父模板文件内容的 sha256（仅内存，不落盘）。
     """
 
@@ -143,12 +159,22 @@ class Template:
     sections: tuple[Section, ...]
     allowed_child_templates: tuple[str, ...] = ()
     constraints: tuple[str, ...] = ()
-    #: 模板服务的实体级别（P2.5）：`session`（stl-）或 section/chapter/book（ntl-）
+    #: 模板服务的实体级别（P2.5）：`session` 或 section/chapter/book
     entity_kind: str = SESSION.name
     #: 模板继承声明（P3.0）：`<template_id>@<version>`；None = 无继承
     extends: str | None = None
     #: 解析时父模板**文件内容** sha256（不落盘；由注册表加载/注册时填入）
     inherited_sha256: str | None = None
+    #: 特征组合（P3.1R）：启用的特征模板 `<id>@<version>` 清单（组合索引）
+    features: tuple[str, ...] = ()
+    #: 模板角色：entry / feature / component（P3.1R）
+    role: str = "entry"
+    #: 特征标签（受控词汇 topic/task/interactive/survey/material；entry 可空）
+    tag: str | None = None
+    #: 组件模板标记（`component: true`；与 role=component 互锁）
+    component: bool = False
+    #: 生效标签（派生，不落盘）：本模板 tag ∪ 各特征模板 tag
+    feature_tags: tuple[str, ...] = ()
 
     @property
     def kind(self) -> EntityKind:
@@ -161,7 +187,7 @@ class Template:
         return None
 
     def to_dict(self) -> dict[str, Any]:
-        """落盘形态（不写 `inherited_sha256`：它是加载时算出的派生值）。"""
+        """落盘形态（不写 `inherited_sha256` / `feature_tags`：它们是派生值）。"""
 
         payload: dict[str, Any] = {
             "schema": TEMPLATE_SCHEMA,
@@ -176,6 +202,14 @@ class Template:
         }
         if self.extends is not None:
             payload["extends"] = self.extends
+        if self.role != "entry":
+            payload["role"] = self.role
+        if self.tag is not None:
+            payload["tag"] = self.tag
+        if self.component:
+            payload["component"] = True
+        if self.features:
+            payload["features"] = list(self.features)
         return payload
 
     def effective_dict(self) -> dict[str, Any]:
@@ -306,10 +340,10 @@ def parse_template(data: Any) -> Template:
         raise TemplateError(
             f"entity_kind 非法：{entity_kind!r}（应为 {'/'.join(KINDS)}）"
         )
-    if template_id.startswith("stl-") and entity_kind != SESSION.name:
+    if template_id.startswith(("stl-", "stp-", "tst-", "ftl-", "cmp-")) and entity_kind != SESSION.name:
         raise TemplateError(
-            f"stl- 模板只能是 session 级：{template_id!r} 声明 entity_kind={entity_kind!r}"
-            "（叙事级模板请用 ntl- 前缀）"
+            f"{template_id.split('-', 1)[0]}- 模板只能是 session 级：{template_id!r} "
+            f"声明 entity_kind={entity_kind!r}（叙事级模板请用 ntl- 前缀）"
         )
     if template_id.startswith("ntl-") and entity_kind not in {
         item.name for item in NARRATIVE_KINDS
@@ -317,14 +351,64 @@ def parse_template(data: Any) -> Template:
         raise TemplateError(
             f"ntl- 模板必须声明叙事级 entity_kind（section/chapter/book）："
             f"{template_id!r} 声明 {entity_kind!r}"
-            "（session 级模板请用 stl- 前缀）"
+            "（session 级模板请用 stp-/tst-/ftl-/cmp- 前缀）"
         )
+
+    component_flag = data.get("component", False)
+    if not isinstance(component_flag, bool):
+        raise TemplateError(f"component 必须是布尔：{component_flag!r}")
+    role = data.get("role", "component" if component_flag else "entry")
+    if role not in TEMPLATE_ROLES:
+        raise TemplateError(
+            f"role 必须是 {'/'.join(TEMPLATE_ROLES)}：{role!r}"
+        )
+    if component_flag != (role == "component"):
+        raise TemplateError(
+            f"component 标记与 role 不一致：component={component_flag!r}, role={role!r}"
+            "（组件模板 = component:true + role=component）"
+        )
+    tag = data.get("tag")
+    if tag is not None:
+        from ..entity.features import FEATURE_ORDER
+
+        if tag not in FEATURE_ORDER:
+            raise TemplateError(
+                f"tag 必须是受控词汇之一 {'/'.join(FEATURE_ORDER)}：{tag!r}"
+            )
+    if role == "feature" and tag is None:
+        raise TemplateError(
+            f"特征模板必须声明 tag（受控词汇标签）：{template_id!r}"
+        )
+    if role == "component" and tag is not None:
+        raise TemplateError(
+            f"组件模板不声明 tag（组件不是标签）：{template_id!r} tag={tag!r}"
+        )
+
+    _check_prefix_role(template_id, role, component=component_flag)
 
     extends_raw = data.get("extends")
     extends = None
     if extends_raw is not None:
         parent_id, parent_version = parse_extends(extends_raw)
         extends = f"{parent_id}@{parent_version}"
+    if role == "feature" and extends is not None:
+        raise TemplateError(
+            f"特征模板不支持 extends（组合即展开，不叠继承）：{template_id!r}"
+        )
+
+    features: list[str] = []
+    for item in _require_sequence(data.get("features"), "features"):
+        feature_id, feature_version = parse_extends(item)
+        reference = f"{feature_id}@{feature_version}"
+        if feature_id == template_id:
+            raise TemplateError(f"features 不能引用模板自身：{reference}")
+        if reference in features:
+            raise TemplateError(f"features 重复：{reference}")
+        features.append(reference)
+    if features and role != "entry":
+        raise TemplateError(
+            f"只有 entry 模板可以做组合索引（声明 features[]）：{template_id!r} role={role!r}"
+        )
 
     raw_sections = _require_sequence(data.get("sections"), "sections")
     if not raw_sections:
@@ -351,13 +435,38 @@ def parse_template(data: Any) -> Template:
         constraints=tuple(constraints),
         entity_kind=entity_kind,
         extends=extends,
+        features=tuple(features),
+        role=role,
+        tag=tag,
+        component=component_flag,
     )
     validate_template(template)
     return template
 
 
+def _check_prefix_role(template_id: str, role: str, *, component: bool) -> None:
+    """前缀 ↔ 角色互锁（P3.1R 前缀表，防「换个前缀就绕开入口/组件限制」）。"""
+
+    prefix = template_id.split("-", 1)[0]
+    expected = {
+        "stp": "entry",
+        "stl": "entry",
+        "ntl": "entry",
+        "tst": "feature",
+        "ftl": "feature",
+        "cmp": "component",
+    }[prefix]
+    if role != expected:
+        raise TemplateError(
+            f"模板前缀 {prefix}- 与角色互锁：应为 role={expected}，实际 role={role!r}"
+            f"（{template_id!r}）"
+        )
+    if prefix == "cmp" and not component:
+        raise TemplateError(f"cmp- 模板必须声明 component:true：{template_id!r}")
+
+
 def validate_structure(template: Template) -> None:
-    """模板自身的结构校验（重复 part、保留目录名；不含骨架完整性）。"""
+    """模板自身的结构校验（重复 part、保留目录名、特征段落契约；不含骨架完整性）。"""
 
     seen: dict[str, Section] = {}
     for section in template.sections:
@@ -375,15 +484,28 @@ def validate_structure(template: Template) -> None:
                 f"{dirname!r} 与载体保留名冲突（保留：{', '.join(sorted(RESERVED_PAGE_ENTRY_NAMES))}）；"
                 "会写进底座自己的条目里（如 files/ 附属文件区），请改 section 名"
             )
+    if template.role == "feature" and template.tag is not None:
+        from ..entity.features import FEATURE_SECTIONS
+
+        required = FEATURE_SECTIONS[template.tag]
+        missing = [part for part in required if part not in seen]
+        if missing:
+            raise TemplateError(
+                f"特征模板 {template.template_id} 的标签 {template.tag!r} 要求段落 "
+                f"{list(required)}，缺少 {missing}（段落契约是标签的形式后果）"
+            )
 
 
 def validate_skeleton(template: Template) -> None:
-    """骨架校验（对**生效集**做；注册即拒；01 §2.9.1「可扩展、不可删减」）。
+    """骨架校验（对**生效集**做；注册即拒；01 §2.10「可扩展、不可删减」）。
 
-    骨架按模板声明的 `entity_kind` 取：session 四部分；叙事级 = 摘要 + 正文
-    （归档可选——骨架校验不要求 archive 部分，模板可自行加上）。
+    骨架按模板声明的 `entity_kind` 取：session 与叙事级同构 = 摘要 + 正文
+    （归档可选——骨架校验不要求 archive 部分，模板可自行加上）。特征模板是**片段**
+    （被组合展开进 entry 模板），不做骨架校验。
     """
 
+    if template.role == "feature":
+        return
     seen = {section.part: section for section in template.sections}
     skeleton = template.kind.skeleton_parts
     missing = [part for part in skeleton if part not in seen]
@@ -442,6 +564,34 @@ def merge_templates(child: Template, parent: Template, *, inherited_sha256: str)
     )
 
 
+def compose_feature(base: Template, feature: Template, *, inherited_sha256: str) -> Template:
+    """把特征模板 sections 并进入口模板（P3.1R 组合展开；**不是继承**）。
+
+    - 入口模板 sections 保序在前；特征模板只**追加**新 part，同 part 由入口模板覆盖；
+    - `allowed_child_templates` / `constraints` 取 base ∪ feature（保序去重）；
+    - 名称/描述/版本/角色/标签/features 全取 base；`inherited_sha256` 记特征文件摘要。
+    """
+
+    merged: dict[str, Section] = {section.part: section for section in base.sections}
+    order: list[str] = [section.part for section in base.sections]
+    for section in feature.sections:
+        if section.part not in merged:
+            order.append(section.part)
+            merged[section.part] = section
+        # 同 part：入口模板的定义优先（组合不覆盖入口骨架与段落策略）
+    allowed = tuple(
+        dict.fromkeys(base.allowed_child_templates + feature.allowed_child_templates)
+    )
+    constraints = tuple(dict.fromkeys(base.constraints + feature.constraints))
+    return replace(
+        base,
+        sections=tuple(merged[part] for part in order),
+        allowed_child_templates=allowed,
+        constraints=constraints,
+        inherited_sha256=inherited_sha256,
+    )
+
+
 def allowed_child_kinds(kind: EntityKind) -> tuple[str, ...]:
     """`sub-pages` 容器允许持有的子实体种类（直接持有下一级；P3.0 方向校验）。"""
 
@@ -469,6 +619,12 @@ def section_for_part(template: Template, part: str) -> Section:
     if section is None:
         raise TemplateError(f"模板 {template.template_id} 没有 part：{part!r}")
     return section
+
+
+def replace_sections(template: Template, sections: Sequence[Section]) -> Template:
+    """返回替换 sections 后的模板副本（其余字段不动；供实例化期预铺段落用）。"""
+
+    return replace(template, sections=tuple(sections))
 
 
 def version_key(version: str) -> tuple[Any, ...]:

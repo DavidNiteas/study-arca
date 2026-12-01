@@ -1,0 +1,144 @@
+"""特征（标签）受控词汇与依赖图（P3.1R · A19 §2.10.3）。
+
+设计权威：`_dev/ark-refoundation/01-目标与设计.md` §2.10.3「特征组合式（标签体系）」
+与 §2.10.4「组件 session」；全稿 `research/p3-lineage-redesign.md` §三。
+
+核心口径（裁定与实现取舍）：
+
+- **标签 = 模板**：一个特征标签对应一个特征模板（`ftl-*` / `tst-*`）；组合索引用
+  模板的 `features[]` 声明启用哪些特征模板，实例化时把各特征模板的 sections
+  **并进生效集**（合并复用 P3.0 `merge_templates`）。
+- **依赖图 = 代码常量**：标签不是孤立开关，是带依赖序的受控词汇图。依赖关系属
+  「规则的世界」（schema 侧），因此定在本模块（代码），特征模板只声明 `tag` 引用
+  受控词汇、不重复写依赖——单一事实源，check 按 :data:`FEATURE_DEPENDS` 的依赖序
+  逐层验（打「互动」→ 先验「话题」→ 再查 `participants` 段）。
+- **段落契约**：标签的形式后果 = 页内必有约定锚点的规范化段落；锚点字面量 =
+  `{#<锚点>}`（见 §2.10.3「block_id 约定字面量方案」）。内容可以空，标记缺席才违规
+  （check 为 warn 级）。
+- **准入判据**：有形式后果才是标签。删掉的伪标签「单口」不进本表（无形式后果，
+  缺席即信息）。
+"""
+
+from __future__ import annotations
+
+from typing import Iterable, Sequence
+
+#: 受控标签词汇（顺序 = 依赖图的展示序）：两支谱系根 + 三个特征标签
+FEATURE_ORDER: tuple[str, ...] = (
+    "topic",
+    "task",
+    "interactive",
+    "survey",
+    "material",
+)
+
+#: 标签 → 段落契约（规范化段落的锚点 = part 名；空元组 = 无段落后果）
+FEATURE_SECTIONS: dict[str, tuple[str, ...]] = {
+    "topic": (),
+    "task": ("goal", "progress", "conclusions"),
+    "interactive": ("participants",),
+    "survey": ("survey",),
+    "material": ("materials",),
+}
+
+#: 标签 → 依赖组（组内任一满足即可；空 = 无依赖）
+#: 互动依赖话题；调查依赖话题或任务；材料依赖任意（无依赖）。两支谱系根无依赖。
+FEATURE_DEPENDS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "topic": (),
+    "task": (),
+    "interactive": (("topic",),),
+    "survey": (("topic", "task"),),
+    "material": (),
+}
+
+#: 规范化段落的默认标题（模板可覆盖；标题可自定义，锚点不变）
+FEATURE_SECTION_TITLES: dict[str, str] = {
+    "goal": "目标",
+    "progress": "进展",
+    "conclusions": "结论",
+    "participants": "参与方",
+    "survey": "调查与来源",
+    "materials": "材料",
+}
+
+#: 规范化段落的默认指引（模板/段落 description 缺省时用）
+FEATURE_SECTION_GUIDANCE: dict[str, str] = {
+    "goal": "要做什么、为了什么；范围与非目标可随进展充实。",
+    "progress": "已经做了什么、下一步做什么；大步骤可另起子任务。",
+    "conclusions": "当前结论与产出；结论可有可无，未定论就如实留白。",
+    "participants": "参与方逐条登记：姓名/称呼、角色、所属方（双方或多方）。",
+    "survey": "来源逐条登记：来源标识、定位（路径或来源 id）、一句话摘要。",
+    "materials": "材料逐条登记：材料标识/FileId、一句话摘要、为何相关。",
+}
+
+#: 留给宿主模板描述里指向 skill 的约定前缀（模板职责收窄：铺骨架 + 指向 skill）
+SKILL_HOOK_PREFIX = "skill:"
+
+
+def validate_tag(tag: object) -> str:
+    """校验一个标签字面量；非法抛 ``ValueError``（模板层会转写为 TemplateError）。"""
+
+    if not isinstance(tag, str) or tag not in FEATURE_ORDER:
+        raise ValueError(
+            f"标签必须是受控词汇之一 {'/'.join(FEATURE_ORDER)}：{tag!r}"
+        )
+    return tag
+
+
+def order_tags(tags: Iterable[str]) -> tuple[str, ...]:
+    """按受控词汇顺序归一（去重保序——用于卡里的 `features` 稳定字节）。"""
+
+    seen = set(tags)
+    return tuple(label for label in FEATURE_ORDER if label in seen)
+
+
+def contracted_sections(tags: Iterable[str]) -> tuple[str, ...]:
+    """启用标签集合 → 需要的规范化段落（按标签顺序、去重保序）。"""
+
+    parts: list[str] = []
+    for label in order_tags(tags):
+        for part in FEATURE_SECTIONS[label]:
+            if part not in parts:
+                parts.append(part)
+    return tuple(parts)
+
+
+def dependency_issues(tags: Sequence[str] | set[str]) -> list[str]:
+    """依赖图检查：返回缺口说明（空 = 依赖成立）。
+
+    判定按**依赖序**：先看根标签是否在场，再看每个标签的依赖组。例：启用「互动」
+    但宿主没有「话题」→ 返回「互动 依赖 话题（当前标签：…）」。
+    """
+
+    present = {label for label in tags if label in FEATURE_ORDER}
+    issues: list[str] = []
+    for label in order_tags(present):
+        for group in FEATURE_DEPENDS[label]:
+            if not (set(group) & present):
+                wanted = " 或 ".join(group)
+                issues.append(
+                    f"标签 `{label}` 依赖 {wanted}，当前标签只有 "
+                    f"{'/'.join(order_tags(present)) or '（空）'}"
+                )
+    return issues
+
+
+def lineage_prefix(tags: Iterable[str]) -> str:
+    """实体 id 前缀由谱系标签决定：带 `task` → `task-`，否则 `ses-`（话题）。"""
+
+    return "task" if "task" in set(tags) else "ses"
+
+
+__all__ = [
+    "FEATURE_DEPENDS",
+    "FEATURE_ORDER",
+    "FEATURE_SECTION_GUIDANCE",
+    "FEATURE_SECTION_TITLES",
+    "FEATURE_SECTIONS",
+    "SKILL_HOOK_PREFIX",
+    "contracted_sections",
+    "dependency_issues",
+    "lineage_prefix",
+    "order_tags",
+    "validate_tag",
+]

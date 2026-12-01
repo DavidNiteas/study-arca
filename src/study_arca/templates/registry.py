@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +43,7 @@ from .template import (
     MAX_INHERITANCE_DEPTH,
     VERSION_RE,
     Template,
+    compose_feature,
     filename_for,
     latest_version,
     merge_templates,
@@ -66,9 +67,9 @@ def _sha256_file(path: Path) -> str:
 
 
 def _effective_sha(template: Template, path: Path) -> str:
-    """实例卡钉住的语义摘要（P3.0）：无继承 = 文件字节；有继承 = 合并生效语义。"""
+    """实例卡钉住的语义摘要（P3.0）：无继承无组合 = 文件字节；否则生效语义哈希。"""
 
-    if template.extends is None:
+    if template.extends is None and not template.features:
         return _sha256_file(path)
     return hashlib.sha256(template.effective_bytes()).hexdigest()
 
@@ -232,40 +233,100 @@ class TemplateRegistry:
         stack: tuple[tuple[str, str], ...] = (),
         self_key: tuple[str, str] | None = None,
         min_level: str | None = None,
+        strict_features: bool = True,
     ) -> tuple[Template, int]:
-        """解析继承链，返回（生效集, 继承层数）。检测成环与跨级别继承。
+        """解析继承链 + 特征组合，返回（生效集, 继承层数）。检测成环与跨级别依赖。
 
-        `min_level="arca"`（注册 arca 级模板时）：链上每个父模板都必须解析到 arca 层；
-        只解析到 project 层 → 硬拒（arca 级模板必须自足于 arca 层，P2-1）。
+        `min_level="arca"`（注册 arca 级模板时）：链上每个父模板/特征模板都必须解析到
+        arca 层；只解析到 project 层 → 硬拒（arca 级模板必须自足于 arca 层，P2-1）。
+        `strict_features=False`（注册期）：不可解析的特征只跳过展开，由
+        :meth:`_check_features` 记 warning（前向声明允许；加载/实例化时硬拒）。
         """
 
-        if template.extends is None:
-            return template, 0
         key = (template.template_id, template.version)
         if self_key is None:
             self_key = key
-        parent_id, parent_version = parse_extends(template.extends)
-        parent_key = (parent_id, parent_version)
-        if parent_key == self_key or parent_key in stack:
-            chain = " → ".join(
-                f"{item_id}@{item_version}" for item_id, item_version in (stack + (key, parent_key))
+        effective = template
+        depth = 0
+        if template.extends is not None:
+            parent_id, parent_version = parse_extends(template.extends)
+            parent_key = (parent_id, parent_version)
+            if parent_key == self_key or parent_key in stack:
+                chain = " → ".join(
+                    f"{item_id}@{item_version}"
+                    for item_id, item_version in (stack + (key, parent_key))
+                )
+                raise TemplateError(f"模板继承成环：{chain}（extends 链不得循环）")
+            parent_raw, parent_level, parent_path = self._locate(parent_id, parent_version)
+            if min_level == "arca" and parent_level != "arca":
+                raise TemplateError(
+                    f"模板 {template.template_id}@{template.version} 注册在 arca 层，但继承的父模板 "
+                    f"{parent_id}@{parent_version} 只解析到 {parent_level} 层；"
+                    "arca 级模板必须自足于 arca 层——依赖的父/子模板须注册在 arca 级"
+                )
+            parent_effective, parent_depth = self._resolve(
+                parent_raw,
+                stack=stack + (key,),
+                self_key=self_key,
+                min_level=min_level,
+                strict_features=strict_features,
             )
-            raise TemplateError(f"模板继承成环：{chain}（extends 链不得循环）")
-        parent_raw, parent_level, parent_path = self._locate(parent_id, parent_version)
-        if min_level == "arca" and parent_level != "arca":
-            raise TemplateError(
-                f"模板 {template.template_id}@{template.version} 注册在 arca 层，但继承的父模板 "
-                f"{parent_id}@{parent_version} 只解析到 {parent_level} 层；"
-                "arca 级模板必须自足于 arca 层——依赖的父/子模板须注册在 arca 级"
+            effective = merge_templates(
+                template, parent_effective, inherited_sha256=_sha256_file(parent_path)
             )
-        parent_effective, parent_depth = self._resolve(
-            parent_raw, stack=stack + (key,), self_key=self_key, min_level=min_level
-        )
-        merged = merge_templates(
-            template, parent_effective, inherited_sha256=_sha256_file(parent_path)
-        )
-        validate_skeleton(merged)
-        return merged, parent_depth + 1
+            depth = parent_depth + 1
+
+        # 特征组合展开（P3.1R）：模板 sections 覆盖同 part 的特征段落，其余追加。
+        feature_tags: list[str] = [effective.tag] if effective.tag else []
+        if effective.features:
+            for reference in effective.features:
+                feature_id, feature_version = parse_extends(reference)
+                feature_key = (feature_id, feature_version)
+                if feature_key == self_key or feature_key in stack + (key,):
+                    chain = " → ".join(
+                        f"{item_id}@{item_version}"
+                        for item_id, item_version in (
+                            stack + (key, feature_key)
+                        )
+                    )
+                    raise TemplateError(f"特征组合成环：{chain}（features 链不得循环）")
+                try:
+                    raw, level, path = self._locate(feature_id, feature_version)
+                except TemplateError:
+                    if strict_features:
+                        raise
+                    continue
+                if min_level == "arca" and level != "arca":
+                    raise TemplateError(
+                        f"模板 {template.template_id}@{template.version} 注册在 arca 层，但组合的"
+                        f"特征模板 {reference} 只解析到 {level} 层；"
+                        "arca 级模板必须自足于 arca 层——依赖的特征模板须注册在 arca 级"
+                    )
+                feature_effective, _feature_depth = self._resolve(
+                    raw,
+                    stack=stack + (key,),
+                    self_key=self_key,
+                    min_level=min_level,
+                    strict_features=strict_features,
+                )
+                if feature_effective.role != "feature":
+                    raise TemplateError(
+                        f"模板 {template.template_id}@{template.version} 的 features 引用 "
+                        f"{reference}，但它不是特征模板（role={feature_effective.role!r}）"
+                    )
+                effective = compose_feature(
+                    effective,
+                    feature_effective,
+                    inherited_sha256=_sha256_file(path),
+                )
+                if feature_effective.tag:
+                    feature_tags.append(feature_effective.tag)
+
+        from ..entity.features import order_tags
+
+        effective = replace(effective, feature_tags=order_tags(feature_tags))
+        validate_skeleton(effective)
+        return effective, depth
 
     def load(self, template_id: str, version: str | None = None) -> RegisteredTemplate:
         """按近优先查找模板；`version=None` 时取该层最高版本。返回**生效集**。"""
@@ -317,6 +378,33 @@ class TemplateRegistry:
             validate_sub_template_direction(template, registered.template)
         return warnings
 
+    def _check_features(self, template: Template, *, register_level: str) -> list[str]:
+        """注册期特征引用校验：可解析 → 必须是特征模板；不可解析 → warning（前向声明）。"""
+
+        warnings: list[str] = []
+        for reference in template.features:
+            feature_id, feature_version = parse_extends(reference)
+            try:
+                registered = self.load(feature_id, feature_version)
+            except TemplateError as exc:
+                warnings.append(
+                    f"features 引用的特征模板 {reference} 尚不可解析"
+                    f"（前向声明允许，实例化时会硬拒）：{exc}"
+                )
+                continue
+            if registered.template.role != "feature":
+                raise TemplateError(
+                    f"模板 {template.template_id} 的 features 引用 {reference}，"
+                    f"但它不是特征模板（role={registered.template.role!r}）"
+                )
+            if register_level == "arca" and registered.level != "arca":
+                raise TemplateError(
+                    f"模板 {template.template_id}@{template.version} 注册在 arca 层，但 features "
+                    f"引用的 {reference} 只解析到 {registered.level} 层；"
+                    "arca 级模板必须自足于 arca 层——依赖的特征模板须注册在 arca 级"
+                )
+        return warnings
+
     def register(
         self,
         template: Template,
@@ -324,15 +412,16 @@ class TemplateRegistry:
         level: str = "project",
         force: bool = False,
     ) -> dict[str, Any]:
-        """解析继承、校验生效骨架后把**本模板自身**写进 `<level>/templates/<id>.<version>.json`。
+        """解析继承/特征组合、校验生效骨架后把**本模板自身**写进 `<level>/templates/<id>.<version>.json`。
 
         `force=True` 覆盖同 id 同版本时回执带 `overwritten`/`previous_sha256`。`extends`
-        必须指向已注册父模板（先父后子）；`sub_template` 未注册只 warning（前向声明）。
+        必须指向已注册父模板（先父后子）；`features` / `sub_template` 未注册只 warning
+        （前向声明），实例化时硬拒。
         """
 
         validate_template(template)
         warnings: list[str] = []
-        if template.extends is None:
+        if template.extends is None and not template.features:
             effective = template
             depth = 0
         else:
@@ -340,12 +429,14 @@ class TemplateRegistry:
                 template,
                 self_key=(template.template_id, template.version),
                 min_level="arca" if level == "arca" else None,
+                strict_features=False,
             )
             if depth > MAX_INHERITANCE_DEPTH:
                 warnings.append(
                     f"模板 {template.template_id}@{template.version} 继承深度 {depth} "
                     f"超过建议阈值 {MAX_INHERITANCE_DEPTH}（lint info，不阻断）"
                 )
+        warnings.extend(self._check_features(template, register_level=level))
         warnings.extend(self._check_sub_templates(template, register_level=level))
 
         directory = self.dir_for(level)
@@ -373,6 +464,11 @@ class TemplateRegistry:
             "extends": template.extends,
             "inherited_sha256": effective.inherited_sha256,
             "depth": depth,
+            "role": template.role,
+            "tag": template.tag,
+            "component": template.component,
+            "features": list(template.features),
+            "feature_tags": list(effective.feature_tags),
             "warnings": warnings,
             "overwritten": previous_sha is not None,
             "previous_sha256": previous_sha,
@@ -413,6 +509,11 @@ class TemplateRegistry:
                             "inherited_sha256": effective.inherited_sha256,
                             "effective_sha256": _effective_sha(effective, path),
                             "depth": depth,
+                            "role": effective.role,
+                            "tag": effective.tag,
+                            "component": effective.component,
+                            "features": list(effective.features),
+                            "feature_tags": list(effective.feature_tags),
                             "sections": [
                                 {"part": section.part, "page_policy": section.page_policy}
                                 for section in effective.sections

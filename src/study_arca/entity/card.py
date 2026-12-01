@@ -75,7 +75,11 @@ def now_iso() -> str:
 
 
 def required_keys(kind: EntityKind = SESSION) -> frozenset[str]:
-    """必填键：session 带 `parent`，叙事级带 `cites`；其余同构。"""
+    """必填键：session 带 `parent`，叙事级带 `cites`；其余同构。
+
+    P3.1R：`lifecycle_inputs` 降为**可选**——组件 session 的卡不存生命周期
+    （状态沿 parent 链派生自宿主，01 §2.10.4 双向铁律）。
+    """
 
     keys = {
         "schema",
@@ -85,7 +89,6 @@ def required_keys(kind: EntityKind = SESSION) -> frozenset[str]:
         "title",
         "parts",
         "archive",
-        "lifecycle_inputs",
         "created_at",
     }
     if kind.supports_parent:
@@ -96,9 +99,17 @@ def required_keys(kind: EntityKind = SESSION) -> frozenset[str]:
 
 
 def optional_keys(kind: EntityKind = SESSION) -> frozenset[str]:
-    """可选键：`template_sha256`（P2.4 承接 P2.2 初审 P3-1，0.x 不 bump schema）。"""
+    """可选键：模板摘要、组件卡缺席的生命周期输入、session 的特征清单。
 
-    return frozenset({"template_sha256"})
+    - `template_sha256`（P2.4 承接 P2.2 初审 P3-1，0.x 不 bump schema）；
+    - `lifecycle_inputs`（P3.1R 组件 session：组件卡不存生命周期）；
+    - `features`（P3.1R 特征组合：仅 session 卡；记录从组合模板展开的标签清单）。
+    """
+
+    keys = {"template_sha256", "lifecycle_inputs"}
+    if kind.name == SESSION.name:
+        keys.add("features")
+    return frozenset(keys)
 
 
 def all_keys(kind: EntityKind = SESSION) -> frozenset[str]:
@@ -225,6 +236,24 @@ def _validate_lifecycle_inputs(inputs: Any) -> None:
             )
 
 
+def _validate_features(features: Any) -> None:
+    """卡的特征清单（标签）：受控词汇内的去重字符串数组（P3.1R）。"""
+
+    from .features import FEATURE_ORDER
+
+    if not isinstance(features, (list, tuple)):
+        raise CardError(f"features 必须是标签数组：{features!r}")
+    seen: set[str] = set()
+    for label in features:
+        if not isinstance(label, str) or label not in FEATURE_ORDER:
+            raise CardError(
+                f"features 含未知标签：{label!r}（受控词汇：{'/'.join(FEATURE_ORDER)}）"
+            )
+        if label in seen:
+            raise CardError(f"features 不得重复：{list(features)}")
+        seen.add(label)
+
+
 def validate_cites(cites: Any, host_kind: EntityKind = SESSION) -> None:
     """校验 `cites[]` 的**结构 + 方向**（存在性属业务校验，见 :mod:`study_arca.entity.cites`）。
 
@@ -330,6 +359,8 @@ def validate_card(data: Any, kind: EntityKind = SESSION) -> None:
 
     _validate_archive(data.get("archive"))
     _validate_lifecycle_inputs(data.get("lifecycle_inputs"))
+    if "features" in data:
+        _validate_features(data["features"])
     _require_timestamp(data.get("created_at"), "created_at")
 
 
@@ -352,8 +383,14 @@ def new_card(
     created_at: str | None = None,
     template_sha256: str | None = None,
     cites: Sequence[Mapping[str, Any]] | None = None,
+    features: Sequence[str] | None = None,
+    component: bool = False,
 ) -> dict[str, Any]:
-    """构造并校验一张新卡（**不含正文**，只有落位索引）。"""
+    """构造并校验一张新卡（**不含正文**，只有落位索引）。
+
+    `component=True`：组件 session 的卡**不写** `lifecycle_inputs`（状态派生自宿主）；
+    同时禁止调用方显式给 `lifecycle_inputs`（铁律：组件卡不得有生命周期输入）。
+    """
 
     card: dict[str, Any] = {
         "schema": kind.card_schema,
@@ -369,13 +406,21 @@ def new_card(
     card["archive"] = (
         dict(archive) if archive is not None else {"current": None, "versions": []}
     )
-    card["lifecycle_inputs"] = (
-        dict(lifecycle_inputs)
-        if lifecycle_inputs is not None
-        else {"suspended_at": None, "archived_at": None}
-    )
+    if component:
+        if lifecycle_inputs:
+            raise CardError(
+                "组件 session 的卡不得存 lifecycle_inputs（状态沿 parent 链派生自宿主）"
+            )
+    else:
+        card["lifecycle_inputs"] = (
+            dict(lifecycle_inputs)
+            if lifecycle_inputs is not None
+            else {"suspended_at": None, "archived_at": None}
+        )
     if kind.supports_cites:
         card["cites"] = [dict(entry) for entry in (cites or ())]
+    if features:
+        card["features"] = list(features)
     card["created_at"] = created_at or now_iso()
     validate_card(card, kind)
     return card

@@ -138,9 +138,9 @@ PROJECT_ID_RE = re.compile(r"^p-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")
 SHORT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 #: `space_id` 形态（wiki 契约：`space_` + 安全后缀；本层只校验不自造）
 _SPACE_ID_RE = re.compile(r"^space_[A-Za-z0-9_-]+$")
-#: `session_id` 形态（P2.2 定稿）：`ses-YYYYMMDD-<slug>`，与 project_id 同一可读前缀风格；
-#: 同时是 session 根页的物理目录名，故限定为文件系统友好的小写 slug。
-SESSION_ID_RE = re.compile(r"^ses-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")
+#: `session_id` 形态（P3.1R 双谱系）：`ses-`（话题）或 `task-`（任务）+ 日期 + slug。
+#: 两种前缀都是 session 元类的实例；谱系由模板标签声明表达（01 §2.10.2）。
+SESSION_ID_RE = re.compile(r"^(?:ses|task)-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")
 
 # ---------------------------------------------------------------------------
 # 四级实体（P2.5 叙事元类：session/section/chapter/book 同构）
@@ -156,6 +156,8 @@ ENTITY_ID_PREFIXES = {
     "chapter": "ch",
     "book": "bk",
 }
+#: session 的谱系前缀（P3.1R）：话题 `ses-` / 任务 `task-`（同一元类，id 即身份速辨）
+SESSION_ID_PREFIXES = ("ses", "task")
 #: 每级的卡 schema（卡是语义权威，File 承载；结构对齐 `arca.session/1`）
 ENTITY_CARD_SCHEMAS = {
     "session": "arca.session/1",
@@ -170,18 +172,24 @@ ENTITY_CARD_FILES = {
     "chapter": "chapter.json",
     "book": "book.json",
 }
-#: 每级实体 id 的形态（`<前缀>-YYYYMMDD-<小写 slug>`）
+#: 每级实体 id 的形态（`<前缀>-YYYYMMDD-<小写 slug>`；session 双谱系前缀）
 ENTITY_ID_RES = {
-    kind: re.compile(rf"^{prefix}-\d{{8}}-[a-z0-9][a-z0-9-]{{0,63}}$")
+    kind: re.compile(
+        rf"^(?:{'|'.join(SESSION_ID_PREFIXES) if kind == 'session' else prefix})"
+        rf"-\d{{8}}-[a-z0-9][a-z0-9-]{{0,63}}$"
+    )
     for kind, prefix in ENTITY_ID_PREFIXES.items()
 }
 #: 任一实体 id（网络/切片的宿主字段沿用 `session_id` 名，值域放宽到四级）
-ENTITY_ID_RE = re.compile(r"^(?:ses|sec|ch|bk)-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")
+ENTITY_ID_RE = re.compile(
+    r"^(?:ses|task|sec|ch|bk)-\d{8}-[a-z0-9][a-z0-9-]{0,63}$"
+)
 
-#: session-like 模板 id 形态（P2.2 定稿 `stl-<slug>`；P2.5 增补叙事级 `ntl-<slug>`）。
-#: 前缀只区分「元类族」（session vs 叙事），具体级别由模板里的 `entity_kind` 声明。
-TEMPLATE_ID_RE = re.compile(r"^(?:stl|ntl)-[a-z0-9][a-z0-9-]{0,63}$")
-#: session 族模板前缀（P2.2 起沿用）
+#: session-like 模板 id 形态（P3.1R 前缀表）：
+#: - `stp-` 话题入口 / `tst-` 任务特征 / `ftl-` 特征 / `cmp-` 组件（均为 session 级）；
+#: - `stl-` 旧 session 族（保留形态以便存证解析，旧模板已退役）/ `ntl-` 叙事族。
+TEMPLATE_ID_RE = re.compile(r"^(?:stl|ntl|stp|tst|ftl|cmp)-[a-z0-9][a-z0-9-]{0,63}$")
+#: 旧 session 族模板前缀（P2.2 起；P3.1R 退役，只留形态兼容）
 SESSION_TEMPLATE_PREFIX = "stl-"
 #: 叙事族模板前缀（P2.5；section/chapter/book 共用，级别靠 `entity_kind`）
 NARRATIVE_TEMPLATE_PREFIX = "ntl-"
@@ -658,7 +666,12 @@ def entity_kind_for_id(value: str) -> str | None:
 
     if not isinstance(value, str):
         return None
+    for prefix in SESSION_ID_PREFIXES:
+        if value.startswith(prefix + "-"):
+            return "session"
     for kind, prefix in ENTITY_ID_PREFIXES.items():
+        if kind == "session":
+            continue
         if value.startswith(prefix + "-"):
             return kind
     return None

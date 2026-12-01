@@ -36,10 +36,23 @@ from ..refs import EntityRef, ProjectRef, SessionRef
 from ..templates import template as template_mod
 from . import _substrate, card as card_mod, kinds
 from .errors import NarrativeError
+from .features import (
+    FEATURE_SECTION_GUIDANCE,
+    FEATURE_SECTION_TITLES,
+    contracted_sections,
+    lineage_prefix,
+    order_tags,
+)
 from .kinds import ABSTRACT_PART, SESSION, EntityKind
 
 #: 卡作为 File 落在实体根页的 `files/` 下
 CARD_MEDIA_TYPE = "application/json"
+#: 需要写约定锚点的段落（标签的形式后果；锚点字面量 `{#part}`，与标题解耦）
+ANCHOR_PARTS = frozenset(
+    part
+    for label in ("task", "interactive", "survey", "material")
+    for part in contracted_sections([label])
+)
 
 
 def _now() -> datetime:
@@ -79,10 +92,16 @@ def _guidance(section: template_mod.Section, template: template_mod.Template) ->
     return (section.description or template.description or "").strip()
 
 
+def _anchor_suffix(part: str) -> str:
+    """约定段落的锚点字面量（`{#part}`）；普通 section 无锚点。"""
+
+    return f" {{#{part}}}" if part in ANCHOR_PARTS else ""
+
+
 def _inline_block(section: template_mod.Section, template: template_mod.Template) -> str:
     """`inline` 部分的占位块（根页内的 section）。"""
 
-    block = f"## {section.display_title}（待填）\n"
+    block = f"## {section.display_title}（待填）{_anchor_suffix(section.part)}\n"
     guidance = _guidance(section, template)
     if guidance:
         block += f"\n{guidance}\n"
@@ -92,9 +111,13 @@ def _inline_block(section: template_mod.Section, template: template_mod.Template
 def _section_placeholder(
     section: template_mod.Section, template: template_mod.Template, kind: EntityKind
 ) -> str:
-    """独立子页/容器页的占位正文（页面标题已在 page.json，正文只放指引）。"""
+    """独立子页/容器页的占位正文（页面标题已在 page.json，正文只放指引）。
 
-    lines = [f"（待填）{section.display_title}"]
+    约定段落若被模板放到独立页，也在正文首行带同样的锚点（人读标题与锚点解耦）。
+    """
+
+    heading = f"## {section.display_title}{_anchor_suffix(section.part)}"
+    lines = [f"{heading}\n", f"（待填）{section.display_title}"]
     if section.page_policy == "sub-pages":
         allowed = (
             f"允许的子模板：`{section.sub_template}`。"
@@ -174,6 +197,52 @@ def _check_template_kind(template: template_mod.Template, kind: EntityKind) -> N
         )
 
 
+def _check_role(template: template_mod.Template) -> None:
+    """实例化入口限制（P3.1R）：特征模板被组合引用，组件模板随宿主，均不是业务入口。"""
+
+    if template.role == "feature":
+        raise NarrativeError(
+            f"模板 {template.template_id}@{template.version} 是特征模板（tag={template.tag!r}），"
+            "不能直接实例化：请用一个声明 features[] 的组合模板（组合索引）创建实例"
+        )
+    if template.role == "component":
+        raise NarrativeError(
+            f"模板 {template.template_id}@{template.version} 是组件模板，不能作为业务入口："
+            "请用 `sa session add-component <宿主> --template ...` 挂到宿主下"
+        )
+
+
+def _ensure_feature_sections(
+    template: template_mod.Template,
+) -> template_mod.Template:
+    """打标签 → 预铺规范化段落（P3.1R 段落契约）。
+
+    构建期（而非事后检查）就保证「标记在」：启用标签后，模板生效集若缺对应段落，
+    补一个 inline（空内容占位）的 section。特征模板本身已声明这些段落时不会被重复添加
+    （模板可自定义标题/落位策略，段落契约只认锚点）。
+    """
+
+    tags = template.feature_tags
+    if not tags:
+        return template
+    parts = contracted_sections(tags)
+    present = {section.part for section in template.sections}
+    added = [
+        template_mod.Section(
+            part=part,
+            page_policy="inline",
+            required=False,
+            title=FEATURE_SECTION_TITLES.get(part),
+            description=FEATURE_SECTION_GUIDANCE.get(part),
+        )
+        for part in parts
+        if part not in present
+    ]
+    if not added:
+        return template
+    return template_mod.replace_sections(template, template.sections + tuple(added))
+
+
 def _check_sub_templates(registry: Any, template: template_mod.Template, kind: EntityKind) -> None:
     """实例化期组合校验（P3.0）：`sub_template` 必须可解析，且方向 = 直接持有下一级。
 
@@ -215,8 +284,13 @@ def instantiate(
     date: datetime | None = None,
     kind: EntityKind = SESSION,
     cites: Sequence[Mapping[str, Any]] | None = None,
+    allow_component: bool = False,
 ) -> dict[str, Any]:
-    """按已注册模板实例化一个实体（模板 → Page 子树 + 卡）。"""
+    """按已注册模板实例化一个实体（模板 → Page 子树 + 卡）。
+
+    `allow_component=True`：只给组件挂载路径用（`session add-component`）；普通业务入口
+    对特征模板/组件模板均硬拒（P3.1R 入口限制）。
+    """
 
     if not isinstance(project, ProjectRef):
         raise NarrativeError(f"project 必须是 ProjectRef：{project!r}")
@@ -243,10 +317,23 @@ def instantiate(
     registered = registry.load(template_id, template_version)
     template = registered.template
     _check_template_kind(template, kind)
+    if allow_component:
+        if template.role != "component":
+            raise NarrativeError(
+                f"模板 {template.template_id}@{template.version} 不是组件模板"
+                f"（role={template.role!r}）；组件挂载只能使用 component:true 模板"
+            )
+        if parent is None:
+            raise NarrativeError("组件 session 必须给宿主（parent）：组件随宿主存在")
+    else:
+        _check_role(template)
     _check_sub_templates(registry, template, kind)
+    template = _ensure_feature_sections(template)
+    tags = order_tags(template.feature_tags)
+    component = template.role == "component"
     # P2.4（承接 P2.2 初审 P3-1）：把模板**生效语义**的 sha256 钉进卡。
-    # 无继承 = 模板文件字节 sha256（P2.4 口径不变）；有继承 = 合并后的生效语义
-    # 摘要（父被 --force 覆盖 → 新实例摘要随之变化，沿 P2.4 漂移检测口径）。
+    # 无继承无组合 = 模板文件字节 sha256；有继承/组合 = 合并后的生效语义摘要
+    # （父被 --force 覆盖 → 新实例摘要随之变化，沿 P2.4 漂移检测口径）。
     template_sha256 = registered.effective_sha256
 
     if parent is not None:
@@ -257,11 +344,14 @@ def instantiate(
         container_page = ""
 
     stamp = date or _now()
-    entity_id = f"{kind.id_prefix}-{stamp:%Y%m%d}-{_slug_from(display_title, slug, kind)}"
+    id_prefix = (
+        lineage_prefix(tags) if kind.name == SESSION.name else kind.id_prefix
+    )
+    entity_id = f"{id_prefix}-{stamp:%Y%m%d}-{_slug_from(display_title, slug, kind)}"
     if not kind.id_re().match(entity_id):
         raise NarrativeError(
             f"{kind.id_field} 非法：{entity_id!r}"
-            f"（应为 {kind.id_prefix}-YYYYMMDD-<小写 slug>）"
+            f"（应为 {id_prefix}-YYYYMMDD-<小写 slug>）"
         )
 
     project_root = project.root
@@ -383,6 +473,8 @@ def instantiate(
             else None
         ),
         cites=cites,
+        features=tags,
+        component=component,
     )
 
     payload_bytes = card_mod.card_bytes(card, kind)
@@ -418,6 +510,9 @@ def instantiate(
         "template_version": template.version,
         "template_sha256": template_sha256,
         "template_source": registered.level,
+        "role": template.role,
+        "component": component,
+        "features": list(tags),
         "root_page_id": root_page_id,
         "pages": pages,
         "parts": payload_parts,
@@ -458,11 +553,41 @@ def add_child_session(
     )
 
 
+def add_component(
+    host: SessionRef,
+    *,
+    template_id: str,
+    title: str,
+    slug: str | None = None,
+    template_version: str | None = None,
+    date: datetime | None = None,
+) -> dict[str, Any]:
+    """在宿主下挂一个组件 session（P3.1R §2.10.4：显式创建、不自动铺）。"""
+
+    if host.project_ref is None:
+        raise NarrativeError(
+            f"宿主 session 缺少所属项目，无法挂组件：{host.session_id}"
+        )
+    return instantiate(
+        host.project_ref,
+        template_id=template_id,
+        title=title,
+        slug=slug,
+        template_version=template_version,
+        parent=host,
+        date=date,
+        kind=SESSION,
+        allow_component=True,
+    )
+
+
 #: 供 narrative 门面使用的显式导出（kind 常量）
 __all__ = [
+    "ANCHOR_PARTS",
     "CARD_MEDIA_TYPE",
     "ABSTRACT_PART",
     "add_child_session",
+    "add_component",
     "instantiate",
     "_part_dirname",
     "_substrate",
