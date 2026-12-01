@@ -198,9 +198,18 @@ def cmd_space(args) -> int:
 
 
 def cmd_project(args) -> int:
-    """`sa project new|list`：项目 = 最小根页 + record.json（sa.project/1）。"""
+    """`sa project new|list|index|view|check|coverage`。
+
+    `new`/`list` = 最小根页 + record.json（P2.1）；`index` = Space 根页索引（P3.2 ④）；
+    `view` = 项目根页实体清单（P3.2 ④，同受管刷新口径）；`check` = 项目级体检（P3.2 ③）；
+    `coverage` = 收编覆盖矩阵（P3.2 ④，**只读**）。
+    """
 
     from . import arca as arca_ops
+    from . import refs as refs_mod
+    from . import views as views_mod
+    from .entity import check as check_mod
+    from .entity.errors import SessionError
 
     try:
         if args.action == "new":
@@ -209,9 +218,25 @@ def cmd_project(args) -> int:
             payload = arca_ops.new_project(args.space_ref, title=args.title, slug=args.slug)
         elif args.action == "list":
             payload = arca_ops.list_projects(args.space_ref)
+        elif args.action == "index":
+            payload = views_mod.space_index(args.space_ref)
+        elif args.action == "view":
+            payload = views_mod.project_view(refs_mod.resolve_project(args.space_ref))
+        elif args.action == "coverage":
+            project = refs_mod.resolve_project(args.space_ref)
+            report = views_mod.coverage_matrix(project)
+            views_mod.print_coverage(report)
+            _emit(report)
+            return 0
+        elif args.action == "check":
+            project = refs_mod.resolve_project(args.space_ref)
+            report = check_mod.check_project(project)
+            check_mod.print_report(report)
+            _emit({"status": report["status"], "command": "project check", **report})
+            return 1 if report["status"] == "fail" else 0
         else:
             raise ProjectError(f"未知 project 操作：{args.action}")
-    except (arca_ops.ArcaError, RefError) as exc:
+    except (arca_ops.ArcaError, RefError, SessionError) as exc:
         raise ProjectError(str(exc)) from exc
     _emit(payload)
     return 0
@@ -219,17 +244,21 @@ def cmd_project(args) -> int:
 
 
 def cmd_session(args) -> int:
-    """`sa session new|list|show|archive|versions|cite`：session 元类（P2.2）+ 归档（P2.4）。
+    """`sa session new|list|show|archive|versions|cite|suspend|resume|check`。
 
-    输出遵循 P2.1 惯例：成功为**单行 JSON**；语义拒绝走 `ProjectError`（退出码 2）。
+    P2.2 元类 + P2.4 归档 + P3.2 生命周期操作/体检（`versions --revert` 回拨）。
+    输出遵循 P2.1 惯例：成功为**单行 JSON**；语义拒绝走 `ProjectError`（退出码 2）；
+    `check` 发现问题（fail）退码 1（与 `sa lint` 同口径：问题不是崩溃）。
     """
 
     from . import refs as refs_mod
+    from .entity import check as check_mod
+    from .entity.errors import SessionError
     from .network.errors import NetworkError
     from .session import archive as session_archive
     from .session import instantiate as session_instantiate
+    from .session import lifecycle as session_lifecycle
     from .session import query as session_query
-    from .session.errors import SessionError
 
     try:
         if args.action == "new":
@@ -271,8 +300,27 @@ def cmd_session(args) -> int:
             payload = {"status": "committed", "command": "session archive", **payload}
         elif args.action == "versions":
             session = refs_mod.resolve_session(args.target)
-            payload = session_archive.versions(session)
-            payload = {"status": "ok", "command": "session versions", **payload}
+            if args.revert:
+                reverted = session_archive.revert(
+                    session, args.revert, note=args.note
+                )
+                payload = {"status": "committed", "command": "session versions", **reverted}
+            else:
+                payload = session_archive.versions(session)
+                payload = {"status": "ok", "command": "session versions", **payload}
+        elif args.action in ("suspend", "resume"):
+            session = refs_mod.resolve_session(args.target)
+            if args.action == "suspend":
+                payload = session_lifecycle.suspend(session, note=args.note)
+            else:
+                payload = session_lifecycle.resume(session)
+            payload = {"status": "committed", "command": f"session {args.action}", **payload}
+        elif args.action == "check":
+            session = refs_mod.resolve_session(args.target)
+            report = check_mod.check_entity(session)
+            check_mod.print_report(report)
+            _emit({"command": "session check", **report})
+            return 1 if report["status"] == "fail" else 0
         elif args.action == "cite":
             if not args.source:
                 raise ProjectError("session cite 需要 --from <源 session>")
@@ -296,18 +344,21 @@ def cmd_session(args) -> int:
 
 
 def cmd_narrative(args) -> int:
-    """`sa section|chapter|book new|list|show|archive|versions|cite`（P2.5 叙事元类）。
+    """`sa section|chapter|book new|list|show|archive|versions|cite|suspend|resume|check`。
 
+    P2.5 叙事元类 + P3.2 生命周期/体检/引用修订（`cite-add`/`cite-remove`）/`versions --revert`。
     与 session 命令族对称；实现是四级共用的一份（`study_arca.entity.*`），本函数只做
     kind 绑定与回执组装。输出纪律同 P2.1：成功为**单行 JSON**；语义拒绝走 `ProjectError`
-    （退出码 2）。
+    （退出码 2）；`check` 的 fail 退码 1。
     """
 
     from . import refs as refs_mod
+    from .entity import check as check_mod
     from .entity.errors import SessionError
     from .network.errors import NetworkError
     from .narrative import archive as narrative_archive
     from .narrative import cites as narrative_cites
+    from .narrative import lifecycle as narrative_lifecycle
     from .narrative import query as narrative_query
     from .narrative.instantiate import instantiate as narrative_instantiate
 
@@ -355,8 +406,38 @@ def cmd_narrative(args) -> int:
             payload = {"status": "committed", "command": f"{kind} archive", **payload}
         elif args.action == "versions":
             entity = refs_mod.resolve_entity(args.target, kind=kind)
-            payload = narrative_archive.versions(entity)
-            payload = {"status": "ok", "command": f"{kind} versions", **payload}
+            if args.revert:
+                reverted = narrative_archive.revert(
+                    entity, args.revert, note=args.note
+                )
+                payload = {"status": "committed", "command": f"{kind} versions", **reverted}
+            else:
+                payload = narrative_archive.versions(entity)
+                payload = {"status": "ok", "command": f"{kind} versions", **payload}
+        elif args.action in ("suspend", "resume"):
+            entity = refs_mod.resolve_entity(args.target, kind=kind)
+            if args.action == "suspend":
+                payload = narrative_lifecycle.suspend(entity, note=args.note)
+            else:
+                payload = narrative_lifecycle.resume(entity)
+            payload = {"status": "committed", "command": f"{kind} {args.action}", **payload}
+        elif args.action == "check":
+            entity = refs_mod.resolve_entity(args.target, kind=kind)
+            report = check_mod.check_entity(entity)
+            check_mod.print_report(report)
+            _emit({"command": f"{kind} check", **report})
+            return 1 if report["status"] == "fail" else 0
+        elif args.action in ("cite-add", "cite-remove"):
+            if not args.cite:
+                raise ProjectError(
+                    f"{kind} {args.action} 需要 --cite <kind>:<id>[:<project_id>]"
+                )
+            entity = refs_mod.resolve_entity(args.target, kind=kind)
+            if args.action == "cite-add":
+                payload = narrative_cites.add(entity, args.cite, note=args.note)
+            else:
+                payload = narrative_cites.remove(entity, args.cite)
+            payload = {"status": "committed", "command": f"{kind} {args.action}", **payload}
         elif args.action == "cite":
             if not args.source:
                 raise ProjectError(f"{kind} cite 需要 --from <源实体>")
@@ -1530,9 +1611,22 @@ def build_parser() -> argparse.ArgumentParser:
     space.add_argument("--force", action="store_true", help="目标目录已有内容时仍初始化 Space")
     space.set_defaults(func=cmd_space)
 
-    project = sub.add_parser("project", help="项目：new 建最小根页 + record.json，list 列出")
-    project.add_argument("action", choices=["new", "list"])
-    project.add_argument("space_ref", nargs="?", default=None, help="Space 目录或短名；省略则自祖先发现")
+    project = sub.add_parser(
+        "project",
+        help=(
+            "项目：new 建最小根页 + record.json，list 列出，index 刷新 Space 根页索引，"
+            "view 刷新项目根页实体清单，check 项目级体检，coverage 收编覆盖矩阵（只读）"
+        ),
+    )
+    project.add_argument(
+        "action", choices=["new", "list", "index", "view", "check", "coverage"]
+    )
+    project.add_argument(
+        "space_ref",
+        nargs="?",
+        default=None,
+        help="Space 目录/短名（new/list/index）或项目目录/ID（view/check/coverage）；省略则自祖先发现",
+    )
     project.add_argument("--title", default=None)
     project.add_argument("--slug", default=None, help="project_id 的 slug（缺省由标题派生）")
     project.set_defaults(func=cmd_project)
@@ -1541,10 +1635,24 @@ def build_parser() -> argparse.ArgumentParser:
         "session",
         help=(
             "session 元类实例：new 按模板实例化，list 列出，show 查看，"
-            "archive 发布归档切片，versions 归档版本链，cite 引用他人归档（fork）"
+            "archive 发布归档切片，versions 归档版本链（--revert 回拨），cite 引用他人归档（fork），"
+            "suspend/resume 生命周期，check 引用完整性体检"
         ),
     )
-    session.add_argument("action", choices=["new", "list", "show", "archive", "versions", "cite"])
+    session.add_argument(
+        "action",
+        choices=[
+            "new",
+            "list",
+            "show",
+            "archive",
+            "versions",
+            "cite",
+            "suspend",
+            "resume",
+            "check",
+        ],
+    )
     session.add_argument(
         "target",
         nargs="?",
@@ -1564,7 +1672,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="部分归档：只归档该 part（可重复；省略 = 整归档）",
     )
-    session.add_argument("--note", default=None, help="发布者声明：这段内容为什么可以拿去用")
+    session.add_argument("--note", default=None, help="发布者声明/挂起原因（按动作取义）")
+    session.add_argument(
+        "--revert", dest="revert", default=None, help="versions：把 current 回拨到 vN（追加式新版本）"
+    )
     session.add_argument("--from", dest="source", default=None, help="cite：源 session")
     session.add_argument(
         "--version", dest="archive_version", default=None, help="cite：引用的归档版本（vN）"
@@ -1583,11 +1694,25 @@ def build_parser() -> argparse.ArgumentParser:
             name,
             help=(
                 f"{name} 叙事元类实例：new 按模板实例化，list 列出，show 查看，"
-                "archive 发布归档切片，versions 归档版本链，cite 引用他人归档（fork）"
+                "archive 发布归档切片，versions 归档版本链（--revert 回拨），cite 引用他人归档（fork），"
+                "cite-add/cite-remove 修订跨级引用，suspend/resume 生命周期，check 体检"
             ),
         )
         narrative_cli.add_argument(
-            "action", choices=["new", "list", "show", "archive", "versions", "cite"]
+            "action",
+            choices=[
+                "new",
+                "list",
+                "show",
+                "archive",
+                "versions",
+                "cite",
+                "cite-add",
+                "cite-remove",
+                "suspend",
+                "resume",
+                "check",
+            ],
         )
         narrative_cli.add_argument(
             "target",
@@ -1623,7 +1748,10 @@ def build_parser() -> argparse.ArgumentParser:
             default=None,
             help="部分归档：只归档该 part（可重复；省略 = 整归档）",
         )
-        narrative_cli.add_argument("--note", default=None, help="发布者声明：这段内容为什么可以拿去用")
+        narrative_cli.add_argument("--note", default=None, help="发布者声明/挂起原因/cite 说明（按动作取义）")
+        narrative_cli.add_argument(
+            "--revert", dest="revert", default=None, help="versions：把 current 回拨到 vN（追加式新版本）"
+        )
         narrative_cli.add_argument("--from", dest="source", default=None, help="cite：源实体")
         narrative_cli.add_argument(
             "--version", dest="archive_version", default=None, help="cite：引用的归档版本（vN）"
