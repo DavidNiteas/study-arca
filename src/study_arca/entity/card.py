@@ -56,7 +56,8 @@ _PART_DESCRIPTOR_KEYS = frozenset({"page_id", "section"})
 _PARENT_KEYS = frozenset({"session_id", "mode"})
 #: 归档索引键：`current` / `versions` 必填；`parts`（P2.4）记录每版覆盖范围
 _ARCHIVE_KEYS = frozenset({"current", "versions", "parts"})
-_LIFECYCLE_KEYS = frozenset({"suspended_at", "archived_at"})
+#: 生命周期输入域（P3.2 增可选 `suspended_note`：挂起原因，只在挂起期间成立）
+_LIFECYCLE_KEYS = frozenset({"suspended_at", "archived_at", "suspended_note"})
 #: 跨级引用条目（叙事级）：`kind` + `id` 定位下级实体；`project_id` 可选（缺省=本项目）；
 #: `note` 是业务说明。**没有**任何反向字段（`cited_by` 之类），单向性是 schema 级事实。
 _CITE_KEYS = frozenset({"kind", "id", "project_id", "note"})
@@ -207,10 +208,21 @@ def _validate_lifecycle_inputs(inputs: Any) -> None:
     unknown = set(inputs) - _LIFECYCLE_KEYS
     if unknown:
         raise CardError(f"lifecycle_inputs 含未知字段：{sorted(unknown)}")
-    for key in _LIFECYCLE_KEYS:
+    for key in ("suspended_at", "archived_at"):
         value = inputs.get(key)
         if value is not None:
             _require_timestamp(value, f"lifecycle_inputs.{key}")
+    note = inputs.get("suspended_note")
+    if note is not None:
+        if not isinstance(note, str) or not note.strip():
+            raise CardError(
+                f"lifecycle_inputs.suspended_note 必须是非空字符串或省略：{note!r}"
+            )
+        if inputs.get("suspended_at") is None:
+            raise CardError(
+                "lifecycle_inputs.suspended_note 只在 suspended_at 有值时成立"
+                "（挂起原因不能脱离挂起状态残留）"
+            )
 
 
 def validate_cites(cites: Any, host_kind: EntityKind = SESSION) -> None:

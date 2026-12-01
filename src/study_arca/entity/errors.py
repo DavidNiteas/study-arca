@@ -19,6 +19,10 @@ class CardError(SessionError):
     """实体卡字段不合法或不可读（`arca.session/1`、`arca.section/1` 等）。"""
 
 
+class LifecycleError(SessionError):
+    """生命周期操作被拒绝（P3.2）：归档态优先、操作与当前状态不相容等。"""
+
+
 class ArchiveError(SessionError):
     """归档操作被拒绝（切片内容、版本链、引用坐标等不成立）。"""
 
@@ -31,6 +35,7 @@ __all__ = [
     "ArchiveConflict",
     "ArchiveError",
     "CardError",
+    "LifecycleError",
     "NarrativeError",
     "SessionError",
     "TemplateError",

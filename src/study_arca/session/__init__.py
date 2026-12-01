@@ -34,8 +34,25 @@ from .card import (
     with_archive_version,
     write_card,
 )
-from .errors import ArchiveConflict, ArchiveError, CardError, SessionError, TemplateError
-from .lifecycle import LIFECYCLE_VALUES, derive, with_archived, with_resumed, with_suspended
+from .errors import (
+    ArchiveConflict,
+    ArchiveError,
+    CardError,
+    LifecycleError,
+    SessionError,
+    TemplateError,
+)
+from .lifecycle import (
+    LIFECYCLE_VALUES,
+    archive_inputs,
+    clear_archive_inputs,
+    derive,
+    resume,
+    suspend,
+    with_archived,
+    with_resumed,
+    with_suspended,
+)
 
 __all__ = [
     "ARCHIVE_PART",
@@ -47,13 +64,18 @@ __all__ = [
     "ArchiveConflict",
     "ArchiveError",
     "CardError",
+    "LifecycleError",
     "SessionError",
     "TemplateError",
+    "archive_inputs",
     "card_bytes",
+    "clear_archive_inputs",
     "derive",
     "load_card",
     "new_card",
     "next_archive_version",
+    "resume",
+    "suspend",
     "with_archive_version",
     "with_archived",
     "with_resumed",
