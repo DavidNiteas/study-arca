@@ -200,8 +200,9 @@ def cmd_space(args) -> int:
 def cmd_project(args) -> int:
     """`sa project new|list|index|view|check|coverage`。
 
-    `new`/`list` = 最小根页 + record.json（P2.1）；`index` = Space 根页索引（P3.2 ④）；
-    `view` = 项目根页实体清单（P3.2 ④，同受管刷新口径）；`check` = 项目级体检（P3.2 ③）；
+    `new`/`list` = 最小根页 + record.json（P2.1）；`index` = Space 根页登记索引（P3.2 ④，
+    只含登记事实）；`view` = 项目根页实体清单（P3.2 ④，同受管刷新口径），
+    `view --space` = Space 级业务汇总（**只读**，P3.2 hotfix）；`check` = 项目级体检（P3.2 ③）；
     `coverage` = 收编覆盖矩阵（P3.2 ④，**只读**）。
     """
 
@@ -212,6 +213,8 @@ def cmd_project(args) -> int:
     from .entity.errors import SessionError
 
     try:
+        if args.space_view and args.action != "view":
+            raise ProjectError("`--space` 只用于 `project view --space <space_ref>`")
         if args.action == "new":
             if not args.title:
                 raise ProjectError("project new 需要 --title")
@@ -221,6 +224,15 @@ def cmd_project(args) -> int:
         elif args.action == "index":
             payload = views_mod.space_index(args.space_ref)
         elif args.action == "view":
+            if args.space_view:
+                if args.space_ref:
+                    raise ProjectError(
+                        "project view 的 `--space` 与项目引用不可同时给出"
+                    )
+                report = views_mod.space_view(args.space_view)
+                views_mod.print_space_view(report)
+                _emit(report)
+                return 0
             payload = views_mod.project_view(refs_mod.resolve_project(args.space_ref))
         elif args.action == "coverage":
             project = refs_mod.resolve_project(args.space_ref)
@@ -1614,8 +1626,9 @@ def build_parser() -> argparse.ArgumentParser:
     project = sub.add_parser(
         "project",
         help=(
-            "项目：new 建最小根页 + record.json，list 列出，index 刷新 Space 根页索引，"
-            "view 刷新项目根页实体清单，check 项目级体检，coverage 收编覆盖矩阵（只读）"
+            "项目：new 建最小根页 + record.json，list 列出，index 刷新 Space 根页登记索引，"
+            "view 刷新项目根页实体清单（--space 输出 Space 级业务汇总，只读），check 项目级体检，"
+            "coverage 收编覆盖矩阵（只读）"
         ),
     )
     project.add_argument(
@@ -1626,6 +1639,16 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         default=None,
         help="Space 目录/短名（new/list/index）或项目目录/ID（view/check/coverage）；省略则自祖先发现",
+    )
+    project.add_argument(
+        "--space",
+        dest="space_view",
+        default=None,
+        metavar="SPACE_REF",
+        help=(
+            "`project view --space`：Space 级业务汇总（只读，不落盘）；"
+            "不可与项目引用同时给出"
+        ),
     )
     project.add_argument("--title", default=None)
     project.add_argument("--slug", default=None, help="project_id 的 slug（缺省由标题派生）")

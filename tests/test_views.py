@@ -7,6 +7,8 @@
 - **块外人工内容保留**：生成块用 H6 标记包住，手写导语不被吃掉；
 - **只写一次块**：重复刷新不会堆出第二个生成块（find 到 markers 就替换）；
 - **覆盖矩阵判定**：cites / 网络 refs / fork 三层信号各自独立可判；未引用的 session 保持未收编；
+- **分层**：Space 根页生成块只写登记事实（名称/project_id/创建时间），不含任何业务词汇
+  （实体计数/lifecycle/归档版本）；业务统计走 `project view --space`（只读、不落盘）；
 - **A18**：覆盖矩阵是**只读视图**（整树字节不变），且 payload 明说不产出编排建议。
 """
 
@@ -166,21 +168,64 @@ class ViewsLibraryTest(NarrativeWorkspaceTest):
 
     # -- Space 根页索引 -----------------------------------------------------
 
-    def test_project_index_renders_project_directory(self):
+    def test_project_index_renders_registry_facts(self):
         payload = views.space_index(self.space())
         self.assertEqual(payload["status"], "committed")
         self.assertEqual(payload["command"], "project index")
         self.assertEqual(payload["count"], 1)
         row = payload["projects"][0]
         self.assertEqual(row["project_id"], self.project.project_id)
-        self.assertIn("5 个实体", row["status_line"])
+        self.assertEqual(row["name"], "Demo Project")
+        self.assertTrue(row["created_at"], "索引只带登记事实：创建时间来自 record.json")
+        self.assertNotIn("status_line", row, "业务统计列已从根页索引删除")
+        self.assertNotIn("totals", row, "业务统计列已从根页索引删除")
 
         text = self.page_text(self.space_root_page_id())
         self.assertIn("###### sa:generated:space-index:begin", text)
         self.assertIn("###### sa:generated:space-index:end", text)
         self.assertIn(self.project.project_id, text)
         self.assertIn("Demo Project", text)
-        self.assertIn("5 个实体", text)
+        self.assertIn(f"创建 {row['created_at'][:10]}", text)
+        self.assertNotIn("个实体", text, "Space 根页不得出现实体计数")
+
+    def test_project_index_does_not_scan_entities(self):
+        """承载层索引只读 record.json：实体卡一次都不加载。"""
+
+        with patch.object(
+            views, "_entity_rows", side_effect=AssertionError("index 不应遍历实体")
+        ):
+            payload = views.space_index(self.space())
+        self.assertEqual(payload["count"], 1)
+
+    def test_project_index_block_has_no_business_vocabulary(self):
+        """护栏：生成块内容不得含业务层词汇（Space = 承载层书架）。"""
+
+        views.space_index(self.space())
+        text = self.page_text(self.space_root_page_id())
+        begin = views._begin(views.SPACE_INDEX_BLOCK)
+        end = views._end(views.SPACE_INDEX_BLOCK)
+        block = text[text.index(begin) + len(begin) : text.index(end)]
+        lowered = block.lower()
+        for word in (
+            "active",
+            "suspended",
+            "archived",
+            "lifecycle",
+            "archive_versions",
+            "by_lifecycle",
+            "session",
+            "section",
+            "chapter",
+            "book",
+            "totals",
+            "实体",
+            "挂起",
+            "归档",
+            "活动",
+            "生命周期",
+        ):
+            self.assertNotIn(word, lowered, f"Space 根页生成块出现业务词汇：{word!r}")
+        self.assertIn("项目登记", block, "标题应表明这是登记清单")
 
     def test_project_index_is_idempotent(self):
         first = views.space_index(self.space())
@@ -243,6 +288,46 @@ class ViewsLibraryTest(NarrativeWorkspaceTest):
         self.assertEqual(bytes_one, bytes_two)
         self.assertIn("项目根页的人工说明", bytes_two.decode("utf-8"))
         self.assertEqual(bytes_two.count(b"sa:generated:project-entities:begin"), 1)
+
+    # -- Space 级业务汇总（只读；原根页索引的业务内容迁到这里） -------------
+
+    def test_space_view_summarizes_business_state(self):
+        report = views.space_view(self.space())
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(report["command"], "project view")
+        self.assertEqual(report["scope"], "space")
+        self.assertEqual(report["project_count"], 1)
+        self.assertEqual(report["count"], 5)
+        self.assertEqual(
+            report["totals"]["by_kind"],
+            {"session": 2, "section": 1, "chapter": 1, "book": 1},
+        )
+        row = report["projects"][0]
+        self.assertEqual(row["project_id"], self.project.project_id)
+        self.assertEqual(row["totals"]["total"], 5)
+        self.assertIn("只读", report["note"])
+
+    def test_space_view_aggregates_multiple_projects(self):
+        from study_arca import arca as arca_ops
+
+        arca_ops.new_project(self.space(), title="Empty", slug="empty")
+        report = views.space_view(self.space())
+        self.assertEqual(report["project_count"], 2)
+        self.assertEqual(report["count"], 5, "空项目不改变实体总数")
+        empty = next(item for item in report["projects"] if item["name"] == "Empty")
+        self.assertEqual(empty["totals"]["total"], 0)
+
+    def test_space_view_is_read_only_and_does_not_touch_root_page(self):
+        before = self.tree_bytes(self.space().root)
+        report = views.space_view(self.space())
+        after = self.tree_bytes(self.space().root)
+        self.assertEqual(before, after, "Space 级业务汇总是只读视图，不落盘")
+        self.assertEqual(report["status"], "ok")
+        self.assertNotIn(
+            "sa:generated:space-index:begin",
+            self.page_text(self.space_root_page_id()),
+            "业务汇总不得写进承载层根页",
+        )
 
     # -- 覆盖矩阵 -----------------------------------------------------------
 
@@ -399,6 +484,32 @@ class ViewsCliTest(unittest.TestCase):
         self.assertEqual(report["command"], "project coverage")
         self.assertEqual(report["sessions"], 0)
         self.assertIn("覆盖矩阵", err)
+
+    def test_project_view_space_cli(self):
+        code, out, err = self.run_cli(
+            ["project", "view", "--space", str(self.space_root)]
+        )
+        self.assertEqual(code, 0, err)
+        report = self.single_json(out)
+        self.assertEqual(report["command"], "project view")
+        self.assertEqual(report["scope"], "space")
+        self.assertEqual(report["project_count"], 1)
+        self.assertEqual(report["count"], 0)
+        self.assertIn("业务汇总", err)
+
+    def test_project_view_space_rejects_project_ref_together(self):
+        code, _out, err = self.run_cli(
+            ["project", "view", str(self.project_root), "--space", str(self.space_root)]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("不可同时给出", err)
+
+    def test_space_flag_is_view_only(self):
+        code, _out, err = self.run_cli(
+            ["project", "index", str(self.space_root), "--space", str(self.space_root)]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("只用于", err)
 
 
 if __name__ == "__main__":

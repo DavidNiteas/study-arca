@@ -393,3 +393,24 @@ Space 根页索引与项目根页实体清单都用 `###### sa:generated:<name>:
 
 任务书红线；偏离与口径登记落本仓根级 `DEVIATIONS.md`。
 
+## P3.2 hotfix Space 根页索引瘦身（2026-12-02，用户裁定）
+
+### D-1 Space 根页只登记物理/登记事实；业务统计迁至 `project view --space`（只读）
+
+原 P3.2 ④ 的 `sa project index` 把实体计数、活动/挂起/归档、归档版本数写进 Space 根页。
+**实际改为**：根页生成块（仍为 `sa:generated:space-index:begin/end`，机制不动）只含
+**项目登记清单**——名称 + `project_id` + 创建时间（`record.json.created_at`，取 ISO 日期段）；
+标题「项目登记」。代码侧 `space_index` 只读各项目 `record.json`，**不遍历实体卡**（顺带
+省掉整树加载）。原业务统计整体迁到新增的 `sa project view --space <space_ref>`：只读输出
+（JSON + stderr 摘要），**不落盘**。
+
+理由（层级污染教训）：Space 是承载层（书架），其根页是**承载层视图**；「实体 / 活动 /
+挂起 / 归档版本」是业务层词汇，写进根页等于让承载层认识业务概念，破坏组件 session 的
+透明性前提（承载层与业务视图分离后，两边查询都无需感知组件概念）。业务汇总是**查询需求**
+而不是**页面需求**——查询按需输出即可，落根页就再次污染。视图设计先问「这个视图属于哪一层」。
+
+锚点：`tests/test_views.py::ViewsLibraryTest::test_project_index_renders_registry_facts`、
+`test_project_index_does_not_scan_entities`、`test_project_index_block_has_no_business_vocabulary`、
+`test_space_view_summarizes_business_state`、`test_space_view_is_read_only_and_does_not_touch_root_page`；
+CLI：`ViewsCliTest::test_project_view_space_cli`、`test_project_view_space_rejects_project_ref_together`。
+

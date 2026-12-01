@@ -1,15 +1,22 @@
 """派生视图（P3.2 ④）：**根页即索引** + 项目实体清单 + 收编覆盖矩阵。
 
-设计权威：01 §2.2「根页即索引」（Space 根 Page 正文 = 项目目录，派生；与飞书同构）
+设计权威：01 §2.2「根页即索引」（Space 根 Page 正文 = 项目登记，派生；与飞书同构）
 + 01 §2.9.3 引 v4 遗留概念「覆盖矩阵」+ A18（框架只给机制，不教下游做事）。
 
-三个交付：
+四个交付：
 
-| 视图 | 落点 | 性质 |
-|---|---|---|
-| `project index <space>` | **Space 根页正文**的项目目录块 | 派生写入（受管刷新） |
-| `project view <project>` | **项目根页正文**的实体清单块 | 派生写入（受管刷新） |
-| `project coverage <project>` | 不落盘 | **只读**视图（JSON + stderr 摘要） |
+| 视图 | 落点 | 层 | 性质 |
+|---|---|---|---|
+| `project index <space>` | **Space 根页正文**的项目登记块 | 承载层 | 派生写入（受管刷新；只含登记事实） |
+| `project view <project>` | **项目根页正文**的实体清单块 | 业务层 | 派生写入（受管刷新） |
+| `project view --space <space>` | 不落盘 | 业务层 | **只读**视图（Space 业务汇总，JSON + stderr） |
+| `project coverage <project>` | 不落盘 | 业务层 | **只读**视图（JSON + stderr 摘要） |
+
+**分层口径（P3.2 hotfix，2026-12-02 用户裁定）**：Space 属于承载层（书架），根页是登记
+入口，只允许出现**物理/登记事实**（名称、project_id、创建时间）；实体计数、lifecycle、
+归档版本数等统计是业务层词汇，一律不得写进 Space 根页（否则组件 session 的透明性前提
+被破坏）。业务统计的需求归 `project view`（项目级）与 `project view --space`（Space 级
+只读汇总）——查询需求不等于页面需求，汇总不落盘就不污染承载层。
 
 派生视图的写入口径（三条不变量）：
 
@@ -36,7 +43,7 @@ from .entity.errors import SessionError
 from .entity.kinds import BOOK, CHAPTER, SECTION, SESSION, EntityKind
 from .refs import ProjectRef, SpaceRef
 
-#: 生成块名（Space 根页的项目目录 / 项目根页的实体清单）
+#: 生成块名（Space 根页的项目登记 / 项目根页的实体清单）
 SPACE_INDEX_BLOCK = "space-index"
 PROJECT_VIEW_BLOCK = "project-entities"
 
@@ -212,27 +219,35 @@ def _project_status_line(totals: dict[str, Any]) -> str:
 
 
 def project_index_body(projects: list[dict[str, Any]]) -> str:
-    """根页索引正文（项目的确定性渲染：按 project_id 排序由调用方保证）。"""
+    """根页索引正文（**只含登记事实**：名称 / project_id / 创建时间）。
+
+    业务统计（实体计数、lifecycle、归档版本）**不进本块**——Space 是承载层，
+    业务汇总见 `sa project view --space`。
+    """
 
     lines = [
-        "## 项目目录",
+        "## 项目登记",
         "",
-        "> 本段由 `sa project index` 受管刷新（根页即索引，01 §2.2）；块外内容原样保留。",
+        "> 本段由 `sa project index` 受管刷新；业务汇总见 `sa project view --space`。",
         "",
     ]
     if not projects:
         lines.append("- （暂无项目）")
     for row in projects:
-        lines.append(
-            f"- **{row['name']}** — `{row['project_id']}` — {row['status_line']}"
-        )
+        created = row.get("created_at")
+        stamp = created[:10] if isinstance(created, str) and len(created) >= 10 else "未知"
+        lines.append(f"- **{row['name']}** — `{row['project_id']}` — 创建 {stamp}")
     return "\n".join(lines) + "\n"
 
 
 def space_index(
     space_ref: str | None = None, *, start: Any = None, cache_path: Any = None
 ) -> dict[str, Any]:
-    """生成/刷新 Space 根页正文的项目目录（受管写 Page 正文）。"""
+    """生成/刷新 Space 根页正文的项目登记（受管写 Page 正文）。
+
+    只读各项目 `record.json` 的登记字段，**不遍历实体卡**——索引不承载业务状态，
+    也不再为统计而付出整树加载的代价。
+    """
 
     space = (
         space_ref
@@ -240,21 +255,18 @@ def space_index(
         else refs.resolve_space(space_ref, start=start, cache_path=cache_path)
     )
     listing = arca_ops.list_projects(space)
-    projects: list[dict[str, Any]] = []
-    problems: list[str] = []
-    for row in sorted(listing["projects"], key=lambda item: item["project_id"]):
-        project = ProjectRef(space_ref=space, project_id=row["project_id"])
-        rows, row_problems = _entity_rows(project)
-        problems.extend(f"{row['project_id']}: {item}" for item in row_problems)
-        totals = _totals(rows)
-        projects.append(
-            {
-                "project_id": row["project_id"],
-                "name": row["name"],
-                "status_line": _project_status_line(totals),
-                "totals": totals,
-            }
-        )
+    projects: list[dict[str, Any]] = [
+        {
+            "project_id": row["project_id"],
+            "name": row["name"],
+            "created_at": row.get("created_at"),
+        }
+        for row in sorted(listing["projects"], key=lambda item: item["project_id"])
+    ]
+    problems = [
+        f"{item['code']}: {item['message']}"
+        for item in listing.get("structure_errors") or []
+    ]
 
     body = project_index_body(projects)
     model, page_paths, errors, _notices = _substrate.load_model_lenient(space)
@@ -281,6 +293,93 @@ def space_index(
         "content_bytes": receipt["content_bytes"],
         "root_page": f"{relative}/index.md" if relative else "index.md",
     }
+
+
+# ---------------------------------------------------------------------------
+# Space 级业务汇总（只读；原根页索引的业务内容迁到这里）
+# ---------------------------------------------------------------------------
+
+
+def space_view(
+    space_ref: str | None = None, *, start: Any = None, cache_path: Any = None
+) -> dict[str, Any]:
+    """Space 级业务汇总（**只读，不落盘**）：各项目实体计数 + lifecycle 统计。
+
+    这是查询需求的去处，不是页面需求：结果只走 JSON + stderr，不写 Space 根页，
+    承载层因此不必认识「实体 / 活动 / 归档」这些业务词汇。
+    """
+
+    space = (
+        space_ref
+        if isinstance(space_ref, SpaceRef)
+        else refs.resolve_space(space_ref, start=start, cache_path=cache_path)
+    )
+    listing = arca_ops.list_projects(space)
+    problems = [
+        f"{item['code']}: {item['message']}"
+        for item in listing.get("structure_errors") or []
+    ]
+    aggregate: dict[str, Any] = {
+        "total": 0,
+        "by_kind": {kind.name: 0 for kind in VIEW_KINDS},
+        "by_lifecycle": {state: 0 for state in lifecycle.LIFECYCLE_VALUES},
+        "archive_versions": 0,
+    }
+    projects: list[dict[str, Any]] = []
+    for row in sorted(listing["projects"], key=lambda item: item["project_id"]):
+        project = ProjectRef(space_ref=space, project_id=row["project_id"])
+        entity_rows, row_problems = _entity_rows(project)
+        problems.extend(f"{row['project_id']}: {item}" for item in row_problems)
+        totals = _totals(entity_rows)
+        aggregate["total"] += totals["total"]
+        aggregate["archive_versions"] += totals["archive_versions"]
+        for kind_name, value in totals["by_kind"].items():
+            aggregate["by_kind"][kind_name] += value
+        for state, value in totals["by_lifecycle"].items():
+            aggregate["by_lifecycle"][state] += value
+        projects.append(
+            {
+                "project_id": row["project_id"],
+                "name": row["name"],
+                "totals": totals,
+            }
+        )
+    return {
+        "status": "ok",
+        "command": "project view",
+        "scope": "space",
+        "space_id": space.space_id,
+        "space_ref": str(space.root),
+        "project_count": len(projects),
+        "count": aggregate["total"],
+        "totals": aggregate,
+        "projects": projects,
+        "problems": problems,
+        "note": (
+            "只读视图：Space 级业务汇总不落盘；承载层根页只登记物理/登记事实"
+            "（project index），业务统计走本视图（按需查询）"
+        ),
+    }
+
+
+def space_view_lines(report: dict[str, Any]) -> list[str]:
+    """Space 级业务汇总的人读摘要（stderr）。"""
+
+    lines = [
+        f"== Space 业务汇总 {report['space_id']}：{report['project_count']} 个项目 / "
+        f"{report['count']} 个实体 =="
+    ]
+    for row in report["projects"]:
+        lines.append(f"  {row['project_id']}（{row['name']}）：{_project_status_line(row['totals'])}")
+    lines.append(f"  [合计] {_project_status_line(report['totals'])}")
+    if report["problems"]:
+        lines.append(f"  [WARN] {len(report['problems'])} 项读取问题：{report['problems'][:3]}")
+    return lines
+
+
+def print_space_view(report: dict[str, Any]) -> None:
+    for line in space_view_lines(report):
+        print(line, file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------
@@ -570,8 +669,11 @@ __all__ = [
     "coverage_matrix",
     "merge_block",
     "print_coverage",
+    "print_space_view",
     "project_index_body",
     "project_view",
     "project_view_body",
     "space_index",
+    "space_view",
+    "space_view_lines",
 ]
