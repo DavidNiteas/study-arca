@@ -1,0 +1,274 @@
+"""派生视图（P3.2 ④）：Space 根页索引 / 项目实体清单 / 收编覆盖矩阵。
+
+护栏：
+
+- **落点**：索引进 Space 根页正文、清单进项目根页正文（根页即索引，01 §2.2）；
+- **幂等**：同一状态两次生成 → `content_sha256` 与磁盘字节都一致（无时间戳/无随机/排序固定）；
+- **块外人工内容保留**：生成块用 H6 标记包住，手写导语不被吃掉；
+- **只写一次块**：重复刷新不会堆出第二个生成块（find 到 markers 就替换）；
+- **覆盖矩阵判定**：cites / 网络 refs / fork 三层信号各自独立可判；未引用的 session 保持未收编；
+- **A18**：覆盖矩阵是**只读视图**（整树字节不变），且 payload 明说不产出编排建议。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
+
+from narrative_support import NarrativeWorkspaceTest
+
+from study_arca import views
+from study_arca.cli import main
+from study_arca.entity import _substrate as entity_substrate
+from study_arca.network import ops as network_ops
+from study_arca.session import archive as archive_mod
+
+
+class ViewsLibraryTest(NarrativeWorkspaceTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.session_payload = self.new_session(title="会话甲", slug="a")
+        self.session = self.entity_ref(self.session_payload)
+        self.other = self.entity_ref(self.new_session(title="会话乙", slug="b"))
+        self.section = self.entity_ref(
+            self.new_entity(
+                "section",
+                title="第一节",
+                slug="s1",
+                cites=[{"kind": "session", "id": self.session.entity_id}],
+            )
+        )
+        self.chapter = self.entity_ref(self.new_entity("chapter", title="第一章", slug="c1"))
+        self.book = self.entity_ref(self.new_entity("book", title="书", slug="b1"))
+
+    # -- 工具 ---------------------------------------------------------------
+
+    def space(self):
+        return self.project.space_ref
+
+    def project_root_page_id(self) -> str:
+        from study_arca import refs
+
+        return refs.read_project_record(self.project.root)["root_page_id"]
+
+    def space_root_page_id(self) -> str:
+        model, _page_paths = entity_substrate.load_model(self.space())
+        return model.root_page_id
+
+    def page_text(self, page_id: str) -> str:
+        model, _page_paths = entity_substrate.load_model(self.space())
+        return model.pages[page_id].content
+
+    def tree_bytes(self, root: Path) -> dict[str, bytes]:
+        return {
+            path.relative_to(root).as_posix(): path.read_bytes()
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
+        }
+
+    def page_file(self, page_id: str) -> Path:
+        model, page_paths = entity_substrate.load_model(self.space())
+        relative = page_paths[page_id]
+        return self.space().root / relative / "index.md"
+
+    # -- Space 根页索引 -----------------------------------------------------
+
+    def test_project_index_renders_project_directory(self):
+        payload = views.space_index(self.space())
+        self.assertEqual(payload["status"], "committed")
+        self.assertEqual(payload["command"], "project index")
+        self.assertEqual(payload["count"], 1)
+        row = payload["projects"][0]
+        self.assertEqual(row["project_id"], self.project.project_id)
+        self.assertIn("5 个实体", row["status_line"])
+
+        text = self.page_text(self.space_root_page_id())
+        self.assertIn("###### sa:generated:space-index:begin", text)
+        self.assertIn("###### sa:generated:space-index:end", text)
+        self.assertIn(self.project.project_id, text)
+        self.assertIn("Demo Project", text)
+        self.assertIn("5 个实体", text)
+
+    def test_project_index_is_idempotent(self):
+        first = views.space_index(self.space())
+        text_one = self.page_file(self.space_root_page_id()).read_bytes()
+        second = views.space_index(self.space())
+        text_two = self.page_file(self.space_root_page_id()).read_bytes()
+        self.assertEqual(first["content_sha256"], second["content_sha256"])
+        self.assertEqual(text_one, text_two, "同一状态两次生成必须字节一致")
+        self.assertEqual(text_two.count(b"sa:generated:space-index:begin"), 1)
+
+    def test_project_index_preserves_content_outside_block(self):
+        entity_substrate.write_page_text(
+            self.space(), page_id=self.space_root_page_id(), text="# 我的导语\n\n人工写的内容。\n"
+        )
+        views.space_index(self.space())
+        first = self.page_text(self.space_root_page_id())
+        views.space_index(self.space())
+        second = self.page_text(self.space_root_page_id())
+        self.assertIn("人工写的内容", first)
+        self.assertEqual(first, second)
+        self.assertEqual(second.count("sa:generated:space-index:begin"), 1)
+        self.assertTrue(second.index("人工写的内容") < second.index("sa:generated:space-index:begin"))
+
+    # -- 项目实体清单 -------------------------------------------------------
+
+    def test_project_view_lists_all_four_kinds(self):
+        payload = views.project_view(self.project)
+        self.assertEqual(payload["count"], 5)
+        self.assertEqual(
+            payload["totals"]["by_kind"],
+            {"session": 2, "section": 1, "chapter": 1, "book": 1},
+        )
+        text = self.page_text(self.project_root_page_id())
+        for kind in ("session", "section", "chapter", "book"):
+            self.assertIn(f"| {kind} |", text)
+        self.assertIn(self.session.entity_id, text)
+        self.assertIn(self.book.entity_id, text)
+        self.assertIn("| **合计** | 5 |", text)
+
+    def test_project_view_reports_lifecycle_and_versions(self):
+        archive_mod.publish(self.section, note="拿去用")
+        payload = views.project_view(self.project)
+        row = next(item for item in payload["entities"] if item["kind"] == "section")
+        self.assertEqual(row["lifecycle"], "archived")
+        self.assertEqual(row["archive_versions"], 1)
+        self.assertEqual(row["archive_current"], "v1")
+        text = self.page_text(self.project_root_page_id())
+        self.assertIn("归档 v1（共 1 版）", text)
+
+    def test_project_view_is_idempotent_and_keeps_manual_text(self):
+        page_id = self.project_root_page_id()
+        entity_substrate.write_page_text(
+            self.space(), page_id=page_id, text="项目根页的人工说明。\n"
+        )
+        first = views.project_view(self.project)
+        bytes_one = self.page_file(page_id).read_bytes()
+        second = views.project_view(self.project)
+        bytes_two = self.page_file(page_id).read_bytes()
+        self.assertEqual(first["content_sha256"], second["content_sha256"])
+        self.assertEqual(bytes_one, bytes_two)
+        self.assertIn("项目根页的人工说明", bytes_two.decode("utf-8"))
+        self.assertEqual(bytes_two.count(b"sa:generated:project-entities:begin"), 1)
+
+    # -- 覆盖矩阵 -----------------------------------------------------------
+
+    def test_coverage_matrix_marks_cited_sessions(self):
+        report = views.coverage_matrix(self.project)
+        self.assertEqual(report["sessions"], 2)
+        self.assertEqual(report["covered"], 1)
+        self.assertEqual(report["uncovered"], [self.other.entity_id])
+        row = next(item for item in report["rows"] if item["session_id"] == self.session.entity_id)
+        self.assertTrue(row["covered"])
+        self.assertEqual(row["signals"]["cites"], [self.section.entity_id])
+        self.assertIn("A18", report["note"])
+
+    def test_coverage_matrix_counts_network_refs(self):
+        network_ops.init_network(self.chapter)
+        network_ops.add_node(
+            self.chapter,
+            type="structured",
+            label="章节里的会话引用",
+            refs=[{"kind": "session", "value": self.other.entity_id}],
+        )
+        report = views.coverage_matrix(self.project)
+        row = next(item for item in report["rows"] if item["session_id"] == self.other.entity_id)
+        self.assertTrue(row["covered"])
+        self.assertEqual(row["signals"]["net_refs"], [self.chapter.entity_id])
+        self.assertEqual(report["by_signal"]["net_refs"], 1)
+
+    def test_coverage_matrix_counts_forks_with_version(self):
+        from study_arca import refs as refs_mod
+
+        network_ops.init_network(self.chapter)
+        network_ops.init_network(self.session)
+        network_ops.add_node(self.session, type="structured", label="结论节点")
+        archive_mod.publish(self.session, note="v1")
+        archive_mod.cite(self.chapter, refs_mod.ArchiveRef(self.session, "v1"))
+        report = views.coverage_matrix(self.project)
+        row = next(item for item in report["rows"] if item["session_id"] == self.session.entity_id)
+        self.assertIn(f"{self.chapter.entity_id}@v1", row["signals"]["forks"])
+        self.assertEqual(report["by_signal"]["forks"], 1)
+
+    def test_coverage_matrix_is_read_only(self):
+        before = self.tree_bytes(self.space().root)
+        report = views.coverage_matrix(self.project)
+        after = self.tree_bytes(self.space().root)
+        self.assertEqual(before, after, "覆盖矩阵是只读视图（A18）")
+        self.assertEqual(report["status"], "ok")
+
+    def test_coverage_without_any_narrative_layer(self):
+        from study_arca import arca as arca_ops
+        from study_arca import refs
+
+        payload = arca_ops.new_project(self.space(), title="Empty Project", slug="empty")
+        project = refs.resolve_project(str(self.space().root / payload["project_id"]))
+        report = views.coverage_matrix(project)
+        self.assertEqual(report["sessions"], 0)
+        self.assertEqual(report["covered"], 0)
+        self.assertEqual(report["rows"], [])
+
+
+class ViewsCliTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.cache = self.root / "cfg" / "spaces.json"
+        env = patch.dict(os.environ, {"SA_SPACES_CACHE": str(self.cache)}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+
+        self.arca_root = self.root / "arca"
+        self.space_root = self.arca_root / "research"
+        self.run_ok(["arca", "init", str(self.arca_root), "--name", "demo"])
+        self.run_ok(["space", "create", str(self.arca_root), "--name", "research"])
+        payload = self.run_ok(
+            ["project", "new", str(self.space_root), "--title", "Demo", "--slug", "demo"]
+        )
+        self.project_root = self.space_root / payload["project_id"]
+
+    def run_cli(self, argv: list[str]) -> tuple[int, str, str]:
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def run_ok(self, argv: list[str]) -> dict:
+        code, out, err = self.run_cli(argv)
+        self.assertEqual(code, 0, err)
+        return self.single_json(out)
+
+    def single_json(self, text: str) -> dict:
+        line = text.strip()
+        self.assertEqual(line.count("\n"), 0, f"新 CLI 输出必须是单行 JSON：{line!r}")
+        return json.loads(line)
+
+    def test_project_index_cli(self):
+        payload = self.run_ok(["project", "index", str(self.space_root)])
+        self.assertEqual(payload["command"], "project index")
+        self.assertEqual(payload["count"], 1)
+        text = (self.space_root / "index.md").read_text(encoding="utf-8")
+        self.assertIn("sa:generated:space-index:begin", text)
+
+    def test_project_view_and_coverage_cli(self):
+        view = self.run_ok(["project", "view", str(self.project_root)])
+        self.assertEqual(view["command"], "project view")
+        self.assertEqual(view["count"], 0)
+
+        code, out, err = self.run_cli(["project", "coverage", str(self.project_root)])
+        self.assertEqual(code, 0, err)
+        report = self.single_json(out)
+        self.assertEqual(report["command"], "project coverage")
+        self.assertEqual(report["sessions"], 0)
+        self.assertIn("覆盖矩阵", err)
+
+
+if __name__ == "__main__":
+    unittest.main()
