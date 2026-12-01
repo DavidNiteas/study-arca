@@ -1,0 +1,48 @@
+{
+  "schema": "arca.session-template/1",
+  "id": "stl-consolidation",
+  "name": "整理对齐",
+  "description": "跨来源信息整合与对齐：复盘目标 → 复盘与修正过程 → 对齐结论与出口决定 → 基线与快照。来源 = v0 `synthesis/ledger.json` 的记录类（round / review / question / answer / correction / alignment / snapshot / decision，v0-inventory §2.2-D）与 `sa synthesis alignment|decision|snapshot` 活动面。用于：把多轮调研/口述材料整理成一份可复核的对齐结论，并显式决定下一步（exit/continue/drill_down/park）。",
+  "version": "1",
+  "entity_kind": "session",
+  "extends": "stl-base@1",
+  "sections": [
+    {
+      "part": "abstract",
+      "required": true,
+      "page_policy": "inline",
+      "title": "摘要",
+      "description": "对齐摘要：本轮复盘要解决什么、对齐后的一句话判断（含仍未对齐的部分）。"
+    },
+    {
+      "part": "body.goal",
+      "required": true,
+      "page_policy": "inline",
+      "title": "复盘目标与主题",
+      "description": "对应 round：goal / topic / topic_title；子主题必须写明 parent_topic 与 parent_snapshot。"
+    },
+    {
+      "part": "body.progress",
+      "required": true,
+      "page_policy": "own-page",
+      "title": "复盘与修正过程",
+      "description": "对应 review / question / answer / correction：复盘摘要、变更与缺口、逐条问答、对被修正对象的修正说明；涉及基线时记 model_sha256 时点。"
+    },
+    {
+      "part": "body.conclusions",
+      "required": true,
+      "page_policy": "own-page",
+      "title": "对齐结论与决定",
+      "description": "对应 alignment + decision：confirmed / disputed / unknown / next_steps 四栏，外加出口决定（exit/continue/drill_down/park）与理由、恢复条件。"
+    },
+    {
+      "part": "extra.snapshots",
+      "required": false,
+      "page_policy": "own-page",
+      "title": "基线与快照",
+      "description": "对应 snapshot 记录：快照 id、轮次、标签、基线类别（knowledge/design/mixed）；设计基线附 proposals / advisory_panels / specialist_tasks 清单。"
+    }
+  ],
+  "allowed_child_templates": [],
+  "constraints": []
+}
