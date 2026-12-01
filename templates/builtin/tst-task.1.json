@@ -1,0 +1,35 @@
+{
+  "schema": "arca.session-template/1",
+  "id": "tst-task",
+  "name": "任务",
+  "description": "任务特征：一个被追踪的工作。目标 / 进展 / 结论三段是规范化段落（锚点 goal/progress/conclusions），页策略可被组合索引覆盖；推进惯例见 skill:task-progress（待接入）。本模板是特征片段，不能直接实例化——请用声明 features[] 的组合模板（如话题 ⊕ 任务）。",
+  "version": "1",
+  "entity_kind": "session",
+  "role": "feature",
+  "tag": "task",
+  "sections": [
+    {
+      "part": "goal",
+      "required": true,
+      "page_policy": "inline",
+      "title": "目标",
+      "description": "要做什么、为了什么；范围与非目标可随进展充实。"
+    },
+    {
+      "part": "progress",
+      "required": true,
+      "page_policy": "inline",
+      "title": "进展",
+      "description": "已经做了什么、下一步做什么；大步骤可另起子任务。"
+    },
+    {
+      "part": "conclusions",
+      "required": true,
+      "page_policy": "inline",
+      "title": "结论",
+      "description": "当前结论与产出；未定论就如实留白，不冒充完成。"
+    }
+  ],
+  "allowed_child_templates": [],
+  "constraints": []
+}

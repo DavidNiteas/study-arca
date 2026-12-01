@@ -1,0 +1,21 @@
+{
+  "schema": "arca.session-template/1",
+  "id": "ftl-interactive",
+  "name": "互动",
+  "description": "互动特征：这个 session 的正文记录多方参与（对话 / 会议 / 访谈）。启用后页内必有 `participants` 规范化段落（锚点 participants，标题可自定义）；参与方规模（双方 / 多方）不落 schema 字段，写在段落里、按 skill:interactive-writing（待接入）的惯例。依赖：话题。",
+  "version": "1",
+  "entity_kind": "session",
+  "role": "feature",
+  "tag": "interactive",
+  "sections": [
+    {
+      "part": "participants",
+      "required": true,
+      "page_policy": "inline",
+      "title": "参与方",
+      "description": "参与方逐条登记：姓名/称呼、角色、所属方（双方或多方）。名单再大也是一段；逐条长记录重档时用框架组件 session。"
+    }
+  ],
+  "allowed_child_templates": [],
+  "constraints": []
+}

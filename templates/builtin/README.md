@@ -1,22 +1,65 @@
-# builtin · 首批内置模板（P3.1）
+# builtin · 新范式首批内置模板（P3.1R · A19 谱系落地）
 
-本目录是 **P3.1 首批模板的定义源文件**（`arca.session-template/1`）。它保存的是**未注册状态**的
-模板文档，不是某个 arca 的运行时状态——模板要注册进 `<arca>/templates/` 才能被使用
-（「先定义再使用」，01 §2.9.1）。
+本目录是 **P3.1R 谱系首批模板的定义源文件**（`arca.session-template/1`）。保存的是
+**未注册状态**的模板文档，不是某个 arca 的运行时状态——模板要注册进 `<arca>/templates/`
+才能被使用（「先定义再使用」，01 §2.9）。
 
-来源与逐模板映射见 [SOURCES.md](SOURCES.md)。
+设计权威：`_dev/ark-refoundation/01-目标与设计.md` §2.10 + `research/p3-lineage-redesign.md`。
+来源与逐模板取舍见 [SOURCES.md](SOURCES.md)；旧范式 7 模板的存证见
+[../archive/README.md](../archive/README.md)。
+
+## 前缀表
+
+| 前缀 | 角色 | 用途 |
+|---|---|---|
+| `stp-` | entry（话题谱系入口） | 话题 session（`ses-`），骨架三件全 inline |
+| `tst-` | feature（任务谱系根标签） | 任务三段（goal/progress/conclusions），组合进 entry |
+| `ftl-` | feature（特征标签） | 互动 / 调查 / 材料（各自规范化段落） |
+| `cmp-` | component（组件 session） | 材料库等；`component:true`，随宿主 |
+| `stl-` / `ntl-` | 旧范式前缀 | **已退役**，只留形态兼容以便 `templates/archive/` 存证解析 |
+
+注册规则把前缀与角色互锁（`stp-`→entry、`tst-/ftl-`→feature、`cmp-`→component），
+防止「换个前缀就绕开入口/组件限制」。
 
 ## 清单
 
-| 文件 | id | entity_kind | extends | 用途 |
+| 文件 | id | 角色 / 标签 | 段落契约 | 说明 |
 |---|---|---|---|---|
-| `stl-base.1.json` | `stl-base` | session | — | 会话骨架基线（继承用，也可直接实例化） |
-| `stl-minutes.1.json` | `stl-minutes` | session | `stl-base@1` | 会议纪要：议题 / 讨论 / 决议 / 行动项 |
-| `stl-research-round.1.json` | `stl-research-round` | session | `stl-base@1` | 调研轮次：协议 / 输入 / 讨论执行 / 回答 |
-| `stl-consolidation.1.json` | `stl-consolidation` | session | `stl-base@1` | 整理对齐：复盘 / 修正 / 对齐 / 出口决定 |
-| `ntl-report-section.1.json` | `ntl-report-section` | section | — | 报告小节 |
-| `ntl-report-chapter.1.json` | `ntl-report-chapter` | chapter | — | 报告章（持有小节） |
-| `ntl-report-book.1.json` | `ntl-report-book` | book | — | 报告编排（持有章） |
+| `stp-topic.1.json` | `stp-topic` | entry / topic | 骨架 abstract+body（archive 可选） | 话题：一次疑问及其定论的实录；全 inline 单页、零 extra |
+| `tst-task.1.json` | `tst-task` | feature / task | `goal` / `progress` / `conclusions` | 任务三段；不能直接实例化 |
+| `ftl-interactive.1.json` | `ftl-interactive` | feature / interactive | `participants` | 互动（依赖话题） |
+| `ftl-survey.1.json` | `ftl-survey` | feature / survey | `survey` | 调查（依赖话题或任务） |
+| `ftl-material.1.json` | `ftl-material` | feature / material | `materials` | 材料（依赖任意） |
+| `cmp-materials.1.json` | `cmp-materials` | component | — | 材料库组件（files 分区 / index 自治 / 内部 network） |
+
+## 组合索引（怎么用特征）
+
+具体业务模板 = 一个 entry 模板 + `features[]` 特征模板清单。组合**不是继承**：
+实例化时把各特征模板的 sections 并进生效集（同 part 由入口模板覆盖，其余追加），
+卡里 `features` 记录展开后的标签清单。
+
+示例（项目级或 arca 级注册；`features` 引用 `id@version`，实例化时硬拒不可解析引用）：
+
+```json
+{
+  "schema": "arca.session-template/1",
+  "id": "stp-topic-material-survey",
+  "name": "带料调研话题",
+  "description": "话题 ⊕ 调查 ⊕ 材料：一次取证型讨论。",
+  "version": "1",
+  "entity_kind": "session",
+  "role": "entry",
+  "tag": "topic",
+  "features": ["ftl-survey@1", "ftl-material@1"],
+  "sections": [
+    { "part": "abstract", "required": true, "page_policy": "inline" },
+    { "part": "body", "required": true, "page_policy": "inline" }
+  ]
+}
+```
+
+任务实例同理：`tag: "task"` + `features: ["tst-task@1", ...]`（`task` 标签让实体 id
+前缀变成 `task-`）。任务特征模板本身**不可**直接实例化。
 
 ## 注册（运行时，arca 级）
 
@@ -24,60 +67,42 @@
 $arca = "D:\path\to\my-arca"          # 含 arca.json 的目录
 $builtin = "study-arca/templates/builtin"
 
-# 顺序：先父后子（extends），先被引用后引用（sub_template）
+# 顺序：先被引用后引用（features 的目标先注册；未注册只 warning，实例化时硬拒）
 foreach ($f in @(
-  "stl-base.1.json",
-  "stl-minutes.1.json",
-  "stl-research-round.1.json",
-  "stl-consolidation.1.json",
-  "ntl-report-section.1.json",
-  "ntl-report-chapter.1.json",
-  "ntl-report-book.1.json"
+  "ftl-interactive.1.json",
+  "ftl-survey.1.json",
+  "ftl-material.1.json",
+  "tst-task.1.json",
+  "stp-topic.1.json",
+  "cmp-materials.1.json"
 )) {
   sa template register $arca --file "$builtin/$f"
 }
 
-# 单级视图（target = arca 目录）：levels=["arca"]、count=7
-sa template list $arca
-# 两级视图（target = 项目目录）：levels=["project","arca"]
-#   count = 7 + 项目级已注册条数；同 id 被项目级遮蔽时 arca 行 shadowed=true
-sa template list $project
+sa template list $arca          # count=6
 ```
 
-> 注：`template list` 的 `levels` 由 target 决定——arca 目录只有单一 arca 层（实测 `count=7`）；
-> 项目目录才是「项目级 → arca 级」两级合并视图（实测本项目无项目级模板时 `count=7`、
-> 内置 7 条 `shadowed=false`；在项目级注册 1 条后 `count=8`）。
-
-等价做法：把本目录 `*.json` 全部复制到 `<arca>/templates/`（注册表按
-`<id>.<version>.json` 命名识别，随后 `sa template list` 即可见）——**语义等价，但摘要口径不等价**：
-`register` 会把模板规范化重写（`json.dumps(..., indent=2)`）后落盘，复制则保留原始字节。两者
-`effective_sha256` 不同（实测 `stl-base`：register = `ca1db207…`，直接复制 = `62476147…`），
-**换注册方式后既有实例会整批报 `content_drift`**。因此统一走 `sa template register`；已复制过的
-环境请保持一种方式，不要混用。
-
-> 升级/覆盖：同 id 同版本必须显式 `--force`；覆盖后**新实例**语义改变，既有实例卡里的
-> `template_sha256` 会与当前生效摘要不一致（漂移告警）。同 id 改内容请改 `version`。
->
-> **层级遮蔽**：项目级（`<project>/.templates/`）注册同 id 模板会**完全遮蔽** arca 级内置模板
-> （近层优先，按整 id 遮蔽）——想用内置版请勿在项目级注册同 id；需要定制请换 id 或先看清
-> `sa template list <project>` 的 `shadowed` 列。
+> 等价做法：把本目录 `*.json` 全部复制到 `<arca>/templates/`。但 `register` 会规范化重写
+> 字节，两者 `effective_sha256` 不同——**不要混用**（混用会让既有实例整批 `content_drift`）。
 
 ## 使用
 
 ```powershell
-# session 族
-sa session new $project --template stl-research-round --title "轮次：XX 机制" --slug "round-xx"
-sa session new $project --template stl-minutes        --title "决策会：发布范围" --slug "decide-scope"
-sa session new $project --template stl-consolidation  --title "对齐：MVP 结论" --slug "align-mvp"
-
-# 叙事族（报告编排：先建章/节，再在建 book 后用 cites 引用）
-sa section new $project --template ntl-report-section --title "小节：成本口径" --slug "cost-basis"
-sa chapter new $project --template ntl-report-chapter --title "章：市场结构" --slug "market-structure"
-sa book    new $project --template ntl-report-book    --title "报告：XX 市场评估" --slug "market-report"
+# 话题
+sa session new $project --template stp-topic --title "话题：如何选底座" --slug "choose-base"
+# 组合索引：话题 ⊕ 调查 ⊕ 材料（先在项目级注册该组合模板）
+sa session new $project --template stp-topic-material-survey --title "带料调研" --slug "survey-1"
+# 组件：材料库挂在宿主下（显式创建，不自动铺）
+sa session add-component <宿主 session 目录> --template cmp-materials --title "材料库" --slug "library"
 ```
+
+标签的形式后果（段落锚点 `{#participants}` / `{#survey}` / `{#materials}` /
+`{#goal}` / `{#progress}` / `{#conclusions}`）由 `sa session check` 按依赖序验证：
+打互动 → 先验话题，再查 participants 段；内容可空，标记缺席才 warn。
 
 ## 冒烟与防漂移
 
-- `tests/test_builtin_templates.py` 直接读取本目录 JSON：逐个 `parse_template` + 骨架校验，
-  并在临时 arca → Space → 项目夹具里按 arca 级注册、逐个实例化（四个 `entity_kind` 全覆盖）。
-- 模板 JSON 被改坏、`extends` 指向不存在的版本、`SOURCES.md` 漏列模板 → 测试变红。
+- `tests/test_builtin_templates.py` 直接读取本目录 JSON：逐个 `parse_template` + 角色/段落
+  契约校验，在临时 arca → Space → 项目夹具里按 arca 级注册、实例化话题、组合展开、
+  组件挂载，并断言 `templates/archive/` 不被注册表加载。
+- 模板 JSON 被改坏、`features` 指向不存在的版本、`SOURCES.md` 漏列模板 → 测试变红。
