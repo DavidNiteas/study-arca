@@ -341,5 +341,80 @@ class CompositionTests(SessionWorkspaceTest):
         self.assertIn("只能直接持有", str(ctx.exception))
 
 
+class ArcaSelfContainmentTests(SessionWorkspaceTest):
+    """P2-1：arca 级模板必须自足于 arca 层（依赖的父/子模板须注册在 arca 级）。"""
+
+    def _base_sections(self) -> list[dict]:
+        return template_data()["sections"]
+
+    def _with_sub_template(self, template_id: str, sub_id: str) -> dict:
+        return _session_template(
+            template_id,
+            [
+                section("abstract", "inline"),
+                section("body.goal", "inline"),
+                section("body.progress", "sub-pages", sub_template=sub_id),
+                section("body.conclusions", "own-page"),
+            ],
+        )
+
+    def test_arca_extends_project_parent_is_refused(self):
+        self.register(_session_template("stl-projonly", self._base_sections()))
+        with self.assertRaises(template_mod.TemplateError) as ctx:
+            self.register(
+                _session_template(
+                    "stl-arcachild",
+                    [section("extra.x", "inline")],
+                    extends="stl-projonly@1",
+                ),
+                level="arca",
+            )
+        self.assertIn("自足", str(ctx.exception))
+        self.assertFalse((self.arca_root / "templates" / "stl-arcachild.1.json").exists())
+
+    def test_arca_sub_template_project_target_is_refused(self):
+        self.register(_session_template("stl-round", self._base_sections()))
+        with self.assertRaises(template_mod.TemplateError) as ctx:
+            self.register(
+                self._with_sub_template("stl-arcahost", "stl-round"), level="arca"
+            )
+        self.assertIn("自足", str(ctx.exception))
+        self.assertFalse((self.arca_root / "templates" / "stl-arcahost.1.json").exists())
+
+    def test_arca_extends_arca_parent_is_allowed(self):
+        self.register(_session_template("stl-arcabase", self._base_sections()), level="arca")
+        receipt = self.register(
+            _session_template(
+                "stl-arcachild",
+                [section("extra.x", "inline")],
+                extends="stl-arcabase@1",
+            ),
+            level="arca",
+        )
+        self.assertEqual(receipt["source"], "arca")
+        self.assertEqual(receipt["depth"], 1)
+
+    def test_arca_unresolved_sub_template_still_warns(self):
+        receipt = self.register(
+            self._with_sub_template("stl-arcahost", "stl-ghost"), level="arca"
+        )
+        self.assertTrue(
+            any("stl-ghost" in warning for warning in receipt["warnings"]),
+            receipt["warnings"],
+        )
+
+    def test_project_extends_arca_parent_is_allowed(self):
+        self.register(_session_template("stl-arcabase", self._base_sections()), level="arca")
+        receipt = self.register(
+            _session_template(
+                "stl-projchild",
+                [section("extra.x", "inline")],
+                extends="stl-arcabase@1",
+            )
+        )
+        self.assertEqual(receipt["source"], "project")
+        self.assertEqual(receipt["depth"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

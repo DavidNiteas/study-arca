@@ -142,6 +142,10 @@ P2.2 的模板机器（`session/template.py` + `session/registry.py`）仍是唯
 import `session.template`（模板机器未搬，见 D-4）——该临时分层取向已由 P3.0 消解：
 现在 import `..templates`，entity → session 反向依赖归零。
 
+**P3.0 终修措辞订正（P3-1）**：P2.2 `__all__` 公开面不变；旧模块文件内 import 漏出的
+非公开名（`PART_RE`/`KINDS` 等）不再从 `session.template`/`session.registry` 可取，
+外部脚本如有依赖应改走 `study_arca.templates`。
+
 理由：四级卡/生命周期/归档只允许一份实现（任务书「一个通用实体卡实现 + 四个类型常量」）；
 不移动 P2.2/P2.4 代码位置可把回归面压到测试可覆盖的最小范围。
 
@@ -198,6 +202,8 @@ CLI → 测试 → 偏离登记），保证每个 commit 可独立构建/测试�
 - 结果：父同版本 `--force` 覆盖 → **子模板文件不变**，但新实例摘要随之变化，旧实例经
   `show` 报 `content_drift`（与 P2.4 漂移检测同一口径）。这比「钉父内容 sha」更贴近
   「实例钉住的是它实际拿到的语义」。
+- 严格度说明（P3-3）：继承深度 ≥2 时祖先不参与合并的字段（`name`/`description`）
+  不进入 `effective_sha256` 摘要——漂移检测的严格度随深度变化属预期。
 
 ### D-4 `sub_template` 方向校验用「直接持有下一级」映射，比 `allowed_cite_kinds` 更严
 

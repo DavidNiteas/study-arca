@@ -231,8 +231,13 @@ class TemplateRegistry:
         *,
         stack: tuple[tuple[str, str], ...] = (),
         self_key: tuple[str, str] | None = None,
+        min_level: str | None = None,
     ) -> tuple[Template, int]:
-        """解析继承链，返回（生效集, 继承层数）。检测成环与跨级别继承。"""
+        """解析继承链，返回（生效集, 继承层数）。检测成环与跨级别继承。
+
+        `min_level="arca"`（注册 arca 级模板时）：链上每个父模板都必须解析到 arca 层；
+        只解析到 project 层 → 硬拒（arca 级模板必须自足于 arca 层，P2-1）。
+        """
 
         if template.extends is None:
             return template, 0
@@ -246,9 +251,15 @@ class TemplateRegistry:
                 f"{item_id}@{item_version}" for item_id, item_version in (stack + (key, parent_key))
             )
             raise TemplateError(f"模板继承成环：{chain}（extends 链不得循环）")
-        parent_raw, _level, parent_path = self._locate(parent_id, parent_version)
+        parent_raw, parent_level, parent_path = self._locate(parent_id, parent_version)
+        if min_level == "arca" and parent_level != "arca":
+            raise TemplateError(
+                f"模板 {template.template_id}@{template.version} 注册在 arca 层，但继承的父模板 "
+                f"{parent_id}@{parent_version} 只解析到 {parent_level} 层；"
+                "arca 级模板必须自足于 arca 层——依赖的父/子模板须注册在 arca 级"
+            )
         parent_effective, parent_depth = self._resolve(
-            parent_raw, stack=stack + (key,), self_key=self_key
+            parent_raw, stack=stack + (key,), self_key=self_key, min_level=min_level
         )
         merged = merge_templates(
             template, parent_effective, inherited_sha256=_sha256_file(parent_path)
@@ -277,8 +288,12 @@ class TemplateRegistry:
 
     # -- 注册 ---------------------------------------------------------------
 
-    def _check_sub_templates(self, template: Template) -> list[str]:
-        """注册期组合校验：可解析 → 验方向（错则拒）；不可解析 → warning（前向声明）。"""
+    def _check_sub_templates(self, template: Template, *, register_level: str) -> list[str]:
+        """注册期组合校验：可解析 → 验方向（错则拒）；不可解析 → warning（前向声明）。
+
+        `register_level="arca"` 时，解析到的目标必须是 arca 层；只解析到 project 层 → 硬拒
+        （arca 级模板必须自足于 arca 层，P2-1）。
+        """
 
         warnings: list[str] = []
         for section in template.sections:
@@ -286,14 +301,20 @@ class TemplateRegistry:
             if not target_id:
                 continue
             try:
-                target = self.load(target_id).template
+                registered = self.load(target_id)
             except TemplateError as exc:
                 warnings.append(
                     f"section {section.part!r} 的 sub_template {target_id} 尚不可解析"
                     f"（前向声明允许，实例化时会硬拒）：{exc}"
                 )
                 continue
-            validate_sub_template_direction(template, target)
+            if register_level == "arca" and registered.level != "arca":
+                raise TemplateError(
+                    f"模板 {template.template_id}@{template.version} 注册在 arca 层，但 section "
+                    f"{section.part!r} 的 sub_template {target_id} 只解析到 {registered.level} 层；"
+                    "arca 级模板必须自足于 arca 层——依赖的父/子模板须注册在 arca 级"
+                )
+            validate_sub_template_direction(template, registered.template)
         return warnings
 
     def register(
@@ -316,14 +337,16 @@ class TemplateRegistry:
             depth = 0
         else:
             effective, depth = self._resolve(
-                template, self_key=(template.template_id, template.version)
+                template,
+                self_key=(template.template_id, template.version),
+                min_level="arca" if level == "arca" else None,
             )
             if depth > MAX_INHERITANCE_DEPTH:
                 warnings.append(
                     f"模板 {template.template_id}@{template.version} 继承深度 {depth} "
                     f"超过建议阈值 {MAX_INHERITANCE_DEPTH}（lint info，不阻断）"
                 )
-        warnings.extend(self._check_sub_templates(template))
+        warnings.extend(self._check_sub_templates(template, register_level=level))
 
         directory = self.dir_for(level)
         path = directory / filename_for(template.template_id, template.version)
