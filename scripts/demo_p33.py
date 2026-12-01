@@ -14,9 +14,8 @@
 cd study-arca
 $env:PYTHONPATH = "src"
 $env:TEMP = "F:\\working\\study-arca-dev\\.tmp"; $env:TMP = $env:TEMP
-python scripts/demo_p33.py                       # 默认读 ../workspace_backup_v0（存在时）
-python scripts/demo_p33.py --workdir <dir>       # 指定演示根目录（默认系统临时目录下）
-python scripts/demo_p33.py --no-golden           # 不读 golden，用内置摘录字节（自测用）
+.\.venv\Scripts\python.exe scripts/demo_p33.py            # 用成员 venv（依赖 arca_wiki）
+.\.venv\Scripts\python.exe scripts/demo_p33.py --no-golden # 不读 golden，用内置摘录
 ```
 
 设计口径：`.tmp` 姿态来自 AGENTS（项目领地 ReFS，避 WinError 5）；日期固定
