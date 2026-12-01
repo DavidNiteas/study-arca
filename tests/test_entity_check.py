@@ -73,7 +73,17 @@ class CheckTest(NarrativeWorkspaceTest):
         self.assertEqual(report["status"], "ok")
         self.assertEqual(
             set(self.statuses(report)),
-            {"card_schema", "card_file_hash", "parts", "cites", "network", "template", "archive_chain"},
+            {
+                "card_schema",
+                "card_file_hash",
+                "parts",
+                "cites",
+                "network",
+                "template",
+                "archive_chain",
+                "features",
+                "component_lifecycle",
+            },
         )
         for name, status in self.statuses(report).items():
             self.assertEqual(status, "ok", f"{name}: {self.item(report, name)['detail']}")
@@ -180,7 +190,15 @@ class CheckPartsAndArchiveTests(CheckTest):
         report = check_mod.check_entity(self.section)
         statuses = self.statuses(report)
         self.assertEqual(statuses["card_schema"], "fail")
-        for name in ("cites", "network", "template", "archive_chain", "card_file_hash"):
+        for name in (
+            "cites",
+            "network",
+            "template",
+            "archive_chain",
+            "card_file_hash",
+            "features",
+            "component_lifecycle",
+        ):
             self.assertEqual(statuses[name], "skipped", name)
         self.assertEqual(report["status"], "fail")
 

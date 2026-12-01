@@ -12,6 +12,8 @@
 | `network` | P2.3 | 迷你网络 lint（结构错误 fail / 悬空 refs warn / 开放矛盾 info） |
 | `template` | P2.4（承接 P2.2 P3-1） | 卡钉住的模板摘要 vs 注册表生效摘要（漂移/已不在注册表 → **WARN**） |
 | `archive_chain` | P2.4 | 卡索引 ↔ 磁盘切片：缺切片 fail / 孤儿切片 warn / 坏切片 fail |
+| `features` | P3.1R | 卡 `features` 标签：依赖序（互动→话题…）+ 段落锚点存在性（缺席 **WARN**） |
+| `component_lifecycle` | P3.1R | 组件卡出现 `lifecycle_inputs` → **FAIL**（状态必须派生自宿主） |
 
 状态四态（机器可读）：`ok` / `warn` / `fail` / `skipped`（前置项不可用时无法判定）。
 CLI 退出码只看 `fail`（与 `sa lint`、`sa network lint` 同口径：**发现问题不是崩溃**）。
@@ -29,6 +31,7 @@ from typing import Any, Iterable, Mapping
 from .. import refs
 from ..refs import ProjectRef
 from . import _substrate, card as card_mod, cites as cites_mod
+from .component import is_component_card
 from .errors import CardError, SessionError
 from .kinds import BOOK, CHAPTER, SECTION, SESSION, EntityKind
 
@@ -278,6 +281,108 @@ def _check_archive_chain(entity: Any, card: dict[str, Any], kind: EntityKind) ->
     )
 
 
+def _page_has_anchor(content: Any, anchor: str) -> bool:
+    """页正文里是否有约定锚点。
+
+    Plain 页的正文是 Markdown 字符串：锚点 = 字面量 `{#<anchor>}`（块锚点的约定字面量
+    方案；Plain profile 本身没有 AST block_id）。Rich 页的正文是 AST Document：直接查
+    `block_ids`（同一锚点值，未来切 Rich 不用改契约）。
+    """
+
+    if isinstance(content, str):
+        return f"{{#{anchor}}}" in content
+    try:
+        from arca_wiki.core.content import ast as wiki_ast
+
+        if isinstance(content, wiki_ast.Document):
+            return anchor in wiki_ast.block_ids(content)
+    except Exception:  # pragma: no cover - 底座版本差异时退化为「无锚点」
+        return False
+    return False
+
+
+def _check_features(card: dict[str, Any], model: Any) -> dict[str, Any]:
+    """特征标签体检（P3.1R）：依赖序 + 段落契约（标记存在性，warn 级）。"""
+
+    from .features import FEATURE_ORDER, contracted_sections, dependency_issues
+
+    labels = list(card.get("features") or [])
+    if not labels:
+        return _item("features", "P3.1R", "ok", "未启用特征标签（普通话题 session）")
+    unknown = [label for label in labels if label not in FEATURE_ORDER]
+    if unknown:
+        return _item(
+            "features",
+            "P3.1R",
+            "fail",
+            f"卡里有未知特征标签：{unknown}（受控词汇 {'/'.join(FEATURE_ORDER)}）",
+            unknown=unknown,
+        )
+    missing: list[str] = []
+    if model is not None:
+        for part in contracted_sections(labels):
+            descriptor = card["parts"].get(part)
+            if descriptor is None:
+                missing.append(part)
+                continue
+            page = model.pages.get(descriptor["page_id"])
+            if page is None or not _page_has_anchor(page.content, part):
+                missing.append(part)
+    issues = dependency_issues(labels)
+    if issues:
+        return _item(
+            "features",
+            "P3.1R",
+            "warn",
+            "标签依赖不成立（先验谱系根，再查段落）：" + "；".join(issues),
+            dependency_issues=issues,
+            missing=missing,
+        )
+    if missing:
+        return _item(
+            "features",
+            "P3.1R",
+            "warn",
+            f"启用的标签缺少规范化段落锚点：{missing}"
+            "（内容可空，标记缺席才违规；锚点字面量 {#<part>}）",
+            missing=missing,
+        )
+    return _item(
+        "features",
+        "P3.1R",
+        "ok",
+        f"标签 {'/'.join(labels)} 的依赖与段落锚点齐全",
+    )
+
+
+def _check_component(card: dict[str, Any]) -> dict[str, Any]:
+    """组件卡铁律（P3.1R §2.10.4）：组件卡不得存 lifecycle_inputs（fail 级）。"""
+
+    if is_component_card(card):
+        if "lifecycle_inputs" in card:
+            return _item(
+                "component_lifecycle",
+                "P3.1R",
+                "fail",
+                "组件 session 的卡出现 lifecycle_inputs：组件无自身生命周期，状态必须沿 "
+                "parent 链派生自宿主（双向铁律 4）",
+            )
+        return _item(
+            "component_lifecycle",
+            "P3.1R",
+            "ok",
+            "组件卡不存 lifecycle_inputs（状态派生自宿主）",
+        )
+    if "lifecycle_inputs" not in card:
+        return _item(
+            "component_lifecycle",
+            "P3.1R",
+            "warn",
+            "非组件卡缺少 lifecycle_inputs（生命周期输入无法派生；老卡或手工构造）",
+        )
+    return _item("component_lifecycle", "P3.1R", "ok", "非组件卡有生命周期输入域")
+
+
 def check_entity(entity: Any) -> dict[str, Any]:
     """单实体体检：返回 `{kind, entity_id, status, checks[]}`（只读，不打印）。"""
 
@@ -310,6 +415,8 @@ def check_entity(entity: Any) -> dict[str, Any]:
             ("network", "P2.3"),
             ("template", "P2.4"),
             ("archive_chain", "P2.4"),
+            ("features", "P3.1R"),
+            ("component_lifecycle", "P3.1R"),
         ):
             checks.append(_item(name, batch, "skipped", "卡不可用，无法检查"))
     else:
@@ -319,6 +426,8 @@ def check_entity(entity: Any) -> dict[str, Any]:
         checks.append(_check_network(entity))
         checks.append(_check_template(card, project))
         checks.append(_check_archive_chain(entity, card, kind))
+        checks.append(_check_features(card, model))
+        checks.append(_check_component(card))
 
     payload: dict[str, Any] = {
         "kind": kind.name,
