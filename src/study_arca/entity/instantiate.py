@@ -43,7 +43,7 @@ from .features import (
     lineage_prefix,
     order_tags,
 )
-from .kinds import ABSTRACT_PART, SESSION, EntityKind
+from .kinds import ABSTRACT_PART, BODY_PART, SESSION, EntityKind
 
 #: 卡作为 File 落在实体根页的 `files/` 下
 CARD_MEDIA_TYPE = "application/json"
@@ -273,10 +273,45 @@ def _ref_for(kind: EntityKind, entity_id: str, project: ProjectRef, root: Any):
     return EntityRef(kind=kind.name, entity_id=entity_id, project_ref=project, root_dir=root)
 
 
+def _meta_skeleton_template(kind: EntityKind) -> template_mod.Template:
+    """叙事级裸骨架模板（P3.3 W3）：不查注册表，直接按元类骨架铺页。
+
+    设计依据：A19 §2.10.5——chapter/book「不发模板不发标签（永缓）」，section 的性质
+    由持有拓扑决定；`section/chapter/book new` 因此**不需要**业务模板。骨架 = 摘要
+    （inline）+ 正文（inline）；归档可选、不预铺（`sa <entity> archive` 照常可用）。
+    """
+
+    sections = (
+        template_mod.Section(
+            part=ABSTRACT_PART,
+            page_policy="inline",
+            required=True,
+            title=template_mod.DEFAULT_TITLES[ABSTRACT_PART],
+            description="一页以内说清这是什么、为什么存在；编排层不承诺业务结构。",
+        ),
+        template_mod.Section(
+            part=BODY_PART,
+            page_policy="inline",
+            required=True,
+            title=template_mod.DEFAULT_TITLES[BODY_PART],
+            description="自由正文：编排说明、持有人脉络；语义规范见对应 skill。",
+        ),
+    )
+    return template_mod.Template(
+        template_id="",
+        name=f"{kind.label} 元类骨架",
+        description="叙事级裸骨架（由元类直接铺页，不依赖注册模板）。",
+        version="0",
+        sections=sections,
+        entity_kind=kind.name,
+        role="entry",
+    )
+
+
 def instantiate(
     project: ProjectRef,
     *,
-    template_id: str,
+    template_id: str | None,
     title: str,
     slug: str | None = None,
     template_version: str | None = None,
@@ -290,6 +325,9 @@ def instantiate(
 
     `allow_component=True`：只给组件挂载路径用（`session add-component`）；普通业务入口
     对特征模板/组件模板均硬拒（P3.1R 入口限制）。
+
+    `template_id=None`（P3.3 W3）：叙事级裸骨架实例——不查模板注册表，直接按元类骨架
+    （摘要 + 正文）铺页；session 仍必须给模板。
     """
 
     if not isinstance(project, ProjectRef):
@@ -314,34 +352,49 @@ def instantiate(
     from ..templates.registry import TemplateRegistry
 
     registry = TemplateRegistry(project=project)
-    registered = registry.load(template_id, template_version)
-    template = registered.template
-    _check_template_kind(template, kind)
-    if allow_component:
-        if template.role != "component":
+    if template_id is None:
+        if kind.name == SESSION.name:
             raise NarrativeError(
-                f"模板 {template.template_id}@{template.version} 不是组件模板"
-                f"（role={template.role!r}）；组件挂载只能使用 component:true 模板"
+                "session new 需要 --template（session 由模板铺出）；"
+                "裸骨架实例只对 section/chapter/book 开放（编排层不发业务模板）"
             )
-        if parent is None:
-            raise NarrativeError("组件 session 必须给宿主（parent）：组件随宿主存在")
-    else:
-        _check_role(template)
-    _check_sub_templates(registry, template, kind)
-    template = _ensure_feature_sections(template)
-    tags = order_tags(template.feature_tags)
-    component = template.role == "component"
-    # P2.4（承接 P2.2 初审 P3-1）：把模板**生效语义**的 sha256 钉进卡。
-    # 无继承无组合 = 模板文件字节 sha256；有继承/组合 = 合并后的生效语义摘要
-    # （父被 --force 覆盖 → 新实例摘要随之变化，沿 P2.4 漂移检测口径）。
-    template_sha256 = registered.effective_sha256
-
-    if parent is not None:
-        _parent_card, _parent_template, container_page = _parent_context(
-            project, parent, template.template_id, registry
-        )
-    else:
+        if parent is not None:  # pragma: no cover - 叙事级不支持 parent，前面已拒
+            raise NarrativeError(f"{kind.name} 不支持 parent")
+        registered = None
+        template = _meta_skeleton_template(kind)
+        tags: tuple[str, ...] = ()
+        component = False
+        template_sha256: str | None = None
         container_page = ""
+    else:
+        registered = registry.load(template_id, template_version)
+        template = registered.template
+        _check_template_kind(template, kind)
+        if allow_component:
+            if template.role != "component":
+                raise NarrativeError(
+                    f"模板 {template.template_id}@{template.version} 不是组件模板"
+                    f"（role={template.role!r}）；组件挂载只能使用 component:true 模板"
+                )
+            if parent is None:
+                raise NarrativeError("组件 session 必须给宿主（parent）：组件随宿主存在")
+        else:
+            _check_role(template)
+        _check_sub_templates(registry, template, kind)
+        template = _ensure_feature_sections(template)
+        tags = order_tags(template.feature_tags)
+        component = template.role == "component"
+        # P2.4（承接 P2.2 初审 P3-1）：把模板**生效语义**的 sha256 钉进卡。
+        # 无继承无组合 = 模板文件字节 sha256；有继承/组合 = 合并后的生效语义摘要
+        # （父被 --force 覆盖 → 新实例摘要随之变化，沿 P2.4 漂移检测口径）。
+        template_sha256 = registered.effective_sha256
+
+        if parent is not None:
+            _parent_card, _parent_template, container_page = _parent_context(
+                project, parent, template.template_id, registry
+            )
+        else:
+            container_page = ""
 
     stamp = date or _now()
     id_prefix = (
@@ -462,8 +515,8 @@ def instantiate(
     card = card_mod.new_card(
         kind,
         entity_id=entity_id,
-        template_id=template.template_id,
-        template_version=template.version,
+        template_id=(template.template_id if registered is not None else None),
+        template_version=(template.version if registered is not None else None),
         template_sha256=template_sha256,
         title=display_title,
         parts=parts,
@@ -506,10 +559,10 @@ def instantiate(
         "entity_ref": str(entity_root),
         "project_id": project.project_id,
         "title": display_title,
-        "template_id": template.template_id,
-        "template_version": template.version,
+        "template_id": (template.template_id if registered is not None else None),
+        "template_version": (template.version if registered is not None else None),
         "template_sha256": template_sha256,
-        "template_source": registered.level,
+        "template_source": (registered.level if registered is not None else "meta-skeleton"),
         "role": template.role,
         "component": component,
         "features": list(tags),

@@ -211,6 +211,14 @@ def _check_network(entity: Any) -> dict[str, Any]:
 def _check_template(card: dict[str, Any], project: ProjectRef | None) -> dict[str, Any]:
     from .query import template_drift
 
+    if card.get("template_id") is None:
+        # P3.3 W3：叙事级裸骨架实例（编排层不发业务模板）——没有钉住的模板，无漂移可比
+        return _item(
+            "template",
+            "P2.4",
+            "ok",
+            "无模板（按元类骨架直接实例化；编排层不发业务模板）",
+        )
     drift = template_drift(card, project)
     if drift is None:
         return _item("template", "P2.4", "ok", "钉住的模板摘要与注册表生效摘要一致")

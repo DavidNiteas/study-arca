@@ -27,8 +27,8 @@ def _summary(card: dict[str, Any], root: Any, kind: EntityKind) -> dict[str, Any
         "kind": kind.name,
         kind.id_field: card[kind.id_field],
         "title": card["title"],
-        "template_id": card["template_id"],
-        "template_version": card["template_version"],
+        "template_id": card.get("template_id"),
+        "template_version": card.get("template_version"),
         "lifecycle": lifecycle.derive(card),
         "created_at": card["created_at"],
     }
@@ -99,7 +99,7 @@ def template_drift(
 
     try:
         registered = TemplateRegistry(project=project).load(
-            card["template_id"], card["template_version"]
+            card.get("template_id"), card.get("template_version")
         )
     except TemplateError as exc:
         return {
@@ -183,8 +183,8 @@ def show_entity(entity: Any, kind: EntityKind | None = None) -> dict[str, Any]:
         "kind": kind_spec.name,
         kind_spec.id_field: card[kind_spec.id_field],
         "title": card["title"],
-        "template_id": card["template_id"],
-        "template_version": card["template_version"],
+        "template_id": card.get("template_id"),
+        "template_version": card.get("template_version"),
         "template_sha256": card.get("template_sha256"),
         "template_drift": drift,
         "lifecycle": lifecycle.derive_entity(entity),

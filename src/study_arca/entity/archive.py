@@ -72,6 +72,8 @@ SLICE_REQUIRED_KEYS = SLICE_KEYS - SLICE_OPTIONAL_KEYS
 _ORIGIN_KEYS = frozenset({"project_id", "space_id"})
 _TEMPLATE_KEYS = frozenset({"id", "version", "sha256"})
 _PART_ENTRY_KEYS = frozenset({"part", "page_id", "section"})
+#: `selection.node_ids`（P3.3 W8）：显式归档节点集（null = 按 props.part 或整归档）
+_SELECTION_OPTIONAL_KEYS = frozenset({"node_ids"})
 _SELECTION_KEYS = frozenset({"parts", "node_count", "edge_count", "closure_node_ids"})
 _NETWORK_KEYS = frozenset({"id", "present"})
 
@@ -190,10 +192,23 @@ def _check_structure(data: Any) -> None:
     template = data.get("template")
     if not isinstance(template, Mapping) or set(template) != _TEMPLATE_KEYS:
         raise ArchiveError(f"切片 template 必须是对象 {sorted(_TEMPLATE_KEYS)}：{template!r}")
-    if not isinstance(template["id"], str) or not refs.TEMPLATE_ID_RE.match(template["id"]):
-        raise ArchiveError(f"切片 template.id 形态非法：{template['id']!r}")
-    if not isinstance(template["version"], str) or not template["version"].strip():
-        raise ArchiveError(f"切片 template.version 必须是非空字符串：{template['version']!r}")
+    template_id = template["id"]
+    if template_id is None:
+        # P3.3 W3：叙事级裸骨架实例没有模板——session 切片仍必须钉模板
+        if kind.name == "session":
+            raise ArchiveError(
+                f"session 切片的 template.id 不能为 null（session 由模板铺出）：{template!r}"
+            )
+    elif not isinstance(template_id, str) or not refs.TEMPLATE_ID_RE.match(template_id):
+        raise ArchiveError(f"切片 template.id 形态非法：{template_id!r}")
+    template_version = template["version"]
+    if template_version is None:
+        if template_id is not None:
+            raise ArchiveError(
+                f"切片 template.version 不能为 null（template.id 已给）：{template!r}"
+            )
+    elif not isinstance(template_version, str) or not template_version.strip():
+        raise ArchiveError(f"切片 template.version 必须是非空字符串：{template_version!r}")
     sha = template["sha256"]
     if sha is not None and (not isinstance(sha, str) or not _SHA256_RE.match(sha)):
         raise ArchiveError(f"切片 template.sha256 必须是 64 位 hex 或 null：{sha!r}")
@@ -214,10 +229,13 @@ def _check_structure(data: Any) -> None:
             raise ArchiveError(f"切片 parts.section 必须是字符串或 null：{entry['section']!r}")
 
     selection = data.get("selection")
-    if not isinstance(selection, Mapping) or set(selection) != _SELECTION_KEYS:
+    if not isinstance(selection, Mapping) or not _SELECTION_KEYS <= set(selection):
         raise ArchiveError(
-            f"切片 selection 必须是对象 {sorted(_SELECTION_KEYS)}：{selection!r}"
+            f"切片 selection 必须是对象（含 {sorted(_SELECTION_KEYS)}）：{selection!r}"
         )
+    unknown_selection = set(selection) - _SELECTION_KEYS - _SELECTION_OPTIONAL_KEYS
+    if unknown_selection:
+        raise ArchiveError(f"切片 selection 含未知字段：{sorted(unknown_selection)}")
     selected = selection["parts"]
     if selected is not None:
         if not isinstance(selected, list):
@@ -232,6 +250,16 @@ def _check_structure(data: Any) -> None:
     closure = selection["closure_node_ids"]
     if not isinstance(closure, list) or any(not isinstance(item, str) for item in closure):
         raise ArchiveError(f"切片 selection.closure_node_ids 必须是字符串数组：{closure!r}")
+    explicit = selection.get("node_ids")
+    if explicit is not None:
+        if not isinstance(explicit, list) or any(not isinstance(item, str) for item in explicit):
+            raise ArchiveError(f"切片 selection.node_ids 必须是 null 或字符串数组：{explicit!r}")
+        known = {node.get("node_id") for node in data.get("nodes") or ()}
+        missing = [item for item in explicit if item not in known]
+        if missing:
+            raise ArchiveError(
+                f"切片 selection.node_ids 声明了切片里没有的节点：{missing}"
+            )
 
     network = data.get("network")
     if not isinstance(network, Mapping) or set(network) != _NETWORK_KEYS:
@@ -384,29 +412,59 @@ def _node_belongs(
     return False
 
 
+def _normalize_nodes(network: Mapping[str, Any] | None, nodes: Sequence[str] | None) -> list[str] | None:
+    """`--nodes` 归一（P3.3 W8）：去重保序，并按网络实际节点校验（未知即拒）。"""
+
+    if nodes is None:
+        return None
+    requested: list[str] = []
+    known = {node["node_id"] for node in (network or {}).get("nodes") or ()}
+    for node_id in nodes:
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise ArchiveError(f"节点 id 形态非法：{node_id!r}")
+        if node_id not in known:
+            raise ArchiveError(
+                f"网络里没有节点 {node_id!r}"
+                f"（可用：{sorted(known)[:8]}… 共 {len(known)} 个）"
+            )
+        if node_id not in requested:
+            requested.append(node_id)
+    if not requested:
+        raise ArchiveError("--nodes 至少要给一个节点 id（整归档请省略 --nodes）")
+    return requested
+
+
 def _select(
     network: Mapping[str, Any] | None,
     card: Mapping[str, Any],
     selected_parts: Sequence[str] | None,
+    selected_nodes: Sequence[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
-    """切片内容选择：整归档 = 全网络；部分归档 = 归属节点 + **依据闭包**（basis 下行）。"""
+    """切片内容选择：整归档 = 全网络；`--nodes` 显式集；`--part` = 归属节点 + 依据闭包。
+
+    显式 `--nodes` 优先于 `props.part` 自动收集（W8），但**依据闭包照旧下行**：切片里
+    有结论没证据不是合法交付（basis 沿边向下取，与部分归档同口径）。
+    """
 
     if network is None:
         return [], [], []
-    if selected_parts is None:
+    if selected_nodes is not None:
+        direct = set(selected_nodes)
+    elif selected_parts is None:
         return (
             [copy.deepcopy(node) for node in network["nodes"]],
             [copy.deepcopy(edge) for edge in network["edges"]],
             [],
         )
-    part_page_ids = {
-        card["parts"][part]["page_id"] for part in selected_parts if part in card["parts"]
-    }
-    direct = {
-        node["node_id"]
-        for node in network["nodes"]
-        if _node_belongs(node, selected_parts, part_page_ids)
-    }
+    else:
+        part_page_ids = {
+            card["parts"][part]["page_id"] for part in selected_parts if part in card["parts"]
+        }
+        direct = {
+            node["node_id"]
+            for node in network["nodes"]
+            if _node_belongs(node, selected_parts, part_page_ids)
+        }
     keep = set(direct)
     stack = list(direct)
     while stack:
@@ -433,10 +491,29 @@ def _load_network_or_none(entity: Any) -> dict[str, Any] | None:
     return network_model.load_network(entity)
 
 
+def _archive_summary(
+    version: str, full: bool, covered: Sequence[Mapping[str, Any]], state: str
+) -> str:
+    """归档摘要的一句话（P3.3 W12）：把「已发布切片」与「生命周期」分开说。
+
+    旧文案 `archive v1 / active` 让读者误以为「归档了却还 active」是矛盾；实际部分归档
+    只声明「这一片可以拿去用」，不改 lifecycle。摘要因此写成两个维度：
+    `已发布 v1（部分：conclusions）｜lifecycle: active`。
+    """
+
+    if full:
+        scope = "全部"
+    else:
+        parts = [str(entry["part"]) for entry in covered]
+        scope = f"部分：{', '.join(parts)}" if parts else "部分：显式节点"
+    return f"已发布 {version}（{scope}）｜lifecycle: {state}"
+
+
 def publish(
     entity: Any,
     *,
     parts: Sequence[str] | None = None,
+    nodes: Sequence[str] | None = None,
     note: str | None = None,
     created_at: str | None = None,
 ) -> dict[str, Any]:
@@ -445,6 +522,10 @@ def publish(
     写入顺序（失败时的可见后果写在报告里）：① 打子树快照（账本追加）→ ② 写切片
     （`MATCH_ABSENT`，不可变）→ ③ 更新卡（受管写）。切片里必须含快照 id，所以快照只能
     先打；卡索引最后写，保证「卡说有的版本，切片一定已在盘上」。
+
+    `nodes`（P3.3 W8）：显式归档节点集，优先于 `props.part` 自动收集；`parts` 可与
+    `nodes` 并存（只用于记录覆盖范围），两者都给时以 `nodes` 定内容、`parts` 定 coverage。
+    只有「整归档」（既无 parts 又无 nodes）才推进 lifecycle（`archived_at`）。
     """
 
     entity = _require_entity(entity)
@@ -459,6 +540,9 @@ def publish(
     space = entity.project_ref.space_ref
     card = card_mod.load_card(entity)
     selected_parts = _normalize_parts(card, parts, kind)
+    network = _load_network_or_none(entity)
+    selected_nodes = _normalize_nodes(network, nodes)
+    full_archive = selected_parts is None and selected_nodes is None
     version = card_mod.next_archive_version(card)
     slice_path = entity.archive_slice_path(version)
     if slice_path.exists():
@@ -467,13 +551,15 @@ def publish(
             "（切片不可变；这是卡/磁盘不一致，请人工核对后处理，不要覆盖历史版本）"
         )
 
-    network = _load_network_or_none(entity)
-    nodes, edges, closure = _select(network, card, selected_parts)
-    if selected_parts is not None and network is not None and not nodes:
+    nodes_selected, edges, closure = _select(
+        network, card, selected_parts, selected_nodes
+    )
+    if not full_archive and network is not None and not nodes_selected:
         print(
-            f"[WARN] 部分归档 {list(selected_parts)} 选中 0 个节点"
-            f"（网络 {network['network_id']} 存在，但没有节点以 props.part 或 refs 归属这些 part）；"
-            "切片只含正文子树快照，引用方将无可 cite 的节点",
+            f"[WARN] 部分归档 {list(selected_parts or ()) or list(selected_nodes or ())} "
+            f"选中 0 个节点（网络 {network['network_id']} 存在，但没有节点以 props.part 或 "
+            "refs 归属这些 part / 显式 --nodes 命中）；切片只含正文子树快照，"
+            "引用方将无可 cite 的节点",
             file=sys.stderr,
         )
     stamp = created_at or card_mod.now_iso()
@@ -491,12 +577,12 @@ def publish(
         trigger="archive",
     )
 
-    if selected_parts is None:
+    if full_archive:
         covered = [
             {"part": part, "page_id": descriptor["page_id"], "section": descriptor["section"]}
             for part, descriptor in card["parts"].items()
         ]
-    else:
+    elif selected_parts is not None:
         covered = [
             {
                 "part": part,
@@ -505,6 +591,9 @@ def publish(
             }
             for part in selected_parts
         ]
+    else:
+        # 只给了 --nodes：coverage 记空列表（没有按 part 归属的选择）
+        covered = []
 
     payload = {
         "schema": SCHEMA,
@@ -518,22 +607,23 @@ def publish(
             "space_id": space.space_id or refs.space_id_at(space.root) or "",
         },
         "template": {
-            "id": card["template_id"],
-            "version": card["template_version"],
+            "id": card.get("template_id"),
+            "version": card.get("template_version"),
             "sha256": card.get("template_sha256"),
         },
         "parts": covered,
         "selection": {
             "parts": list(selected_parts) if selected_parts is not None else None,
-            "node_count": len(nodes),
+            "node_count": len(nodes_selected),
             "edge_count": len(edges),
             "closure_node_ids": closure,
+            "node_ids": list(selected_nodes) if selected_nodes is not None else None,
         },
         "network": {
             "id": network["network_id"] if network is not None else None,
             "present": network is not None,
         },
-        "nodes": nodes,
+        "nodes": nodes_selected,
         "edges": edges,
         "snapshot_id": snapshot["snapshot_id"],
         "snapshot_scope": snapshot["scope"],
@@ -544,7 +634,7 @@ def publish(
     _substrate.write_immutable(space, relative, _slice_bytes(payload))
 
     updated = card_mod.with_archive_version(card, version, parts=selected_parts, kind=kind)
-    if selected_parts is None:
+    if full_archive:
         updated = lifecycle.with_archived(updated, at=stamp, kind=kind)
     card_mod.write_card(entity, updated)
 
@@ -557,15 +647,18 @@ def publish(
         "snapshot_id": snapshot["snapshot_id"],
         "snapshot_scope": snapshot["scope"],
         "snapshot_seq": snapshot["seq"],
-        "full": selected_parts is None,
+        "full": full_archive,
+        "selection": ("full" if full_archive else ("nodes" if selected_nodes else "parts")),
+        "explicit_nodes": list(selected_nodes or ()),
         "parts": [entry["part"] for entry in covered],
-        "nodes": len(nodes),
+        "nodes": len(nodes_selected),
         "edges": len(edges),
         "closure_nodes": len(closure),
         "network_present": network is not None,
         "note": note,
         "template_sha256": card.get("template_sha256"),
         "lifecycle": lifecycle.derive(updated),
+        "summary": _archive_summary(version, full_archive, covered, lifecycle.derive(updated)),
         "card_path": str(entity.card_path),
     }
 
@@ -704,10 +797,11 @@ def revert(
     _substrate.write_immutable(space, relative, _slice_bytes(payload))
 
     selection_parts = source["selection"]["parts"]
+    full_source = selection_parts is None and not source["selection"].get("node_ids")
     updated = card_mod.with_archive_version(
         card, new_version, parts=selection_parts, kind=kind
     )
-    if selection_parts is None:
+    if full_source:
         updated = lifecycle.with_archived(updated, at=stamp, kind=kind)
     card_mod.write_card(entity, updated)
 
@@ -722,7 +816,7 @@ def revert(
         "slice_path": str(slice_path),
         "snapshot_id": source["snapshot_id"],
         "snapshot_scope": source["snapshot_scope"],
-        "full": selection_parts is None,
+        "full": full_source,
         "parts": [entry["part"] for entry in source["parts"]],
         "nodes": len(source["nodes"]),
         "edges": len(source["edges"]),
@@ -730,6 +824,12 @@ def revert(
         "template_sha256": source["template"]["sha256"],
         "versions": list((updated.get("archive") or {}).get("versions") or []),
         "lifecycle": lifecycle.derive(updated),
+        "summary": _archive_summary(
+            new_version,
+            full_source,
+            source["parts"],
+            lifecycle.derive(updated),
+        ),
         "card_path": str(entity.card_path),
     }
 

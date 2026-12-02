@@ -79,18 +79,23 @@ def required_keys(kind: EntityKind = SESSION) -> frozenset[str]:
 
     P3.1R：`lifecycle_inputs` 降为**可选**——组件 session 的卡不存生命周期
     （状态沿 parent 链派生自宿主，01 §2.10.4 双向铁律）。
+
+    P3.3 W3：模板三键按 kind 区分——session **必有**（会话是模板铺出的受规范原子），
+    叙事级（section/chapter/book）**可选**：编排层不发业务模板（A19 §2.10.5），
+    `section/chapter/book new` 可省略 `--template` 直接按元类骨架实例化。
     """
 
     keys = {
         "schema",
         kind.id_field,
-        "template_id",
-        "template_version",
         "title",
         "parts",
         "archive",
         "created_at",
     }
+    if kind.name == SESSION.name:
+        keys.add("template_id")
+        keys.add("template_version")
     if kind.supports_parent:
         keys.add("parent")
     if kind.supports_cites:
@@ -103,12 +108,16 @@ def optional_keys(kind: EntityKind = SESSION) -> frozenset[str]:
 
     - `template_sha256`（P2.4 承接 P2.2 初审 P3-1，0.x 不 bump schema）；
     - `lifecycle_inputs`（P3.1R 组件 session：组件卡不存生命周期）；
-    - `features`（P3.1R 特征组合：仅 session 卡；记录从组合模板展开的标签清单）。
+    - `features`（P3.1R 特征组合：仅 session 卡；记录从组合模板展开的标签清单）；
+    - `template_id` / `template_version`（P3.3 W3：叙事级裸骨架实例——无模板时三键缺席）。
     """
 
     keys = {"template_sha256", "lifecycle_inputs"}
     if kind.name == SESSION.name:
         keys.add("features")
+    else:
+        keys.add("template_id")
+        keys.add("template_version")
     return frozenset(keys)
 
 
@@ -325,9 +334,12 @@ def validate_card(data: Any, kind: EntityKind = SESSION) -> None:
             f"（应为 {kind.id_prefix}-YYYYMMDD-<小写 slug>）"
         )
     template_id = data.get("template_id")
-    if not isinstance(template_id, str) or not refs.TEMPLATE_ID_RE.match(template_id):
-        raise CardError(f"template_id 形态非法：{template_id!r}（应为 stl-/ntl-<slug>）")
-    _require_text(data.get("template_version"), "template_version")
+    if template_id is not None:
+        if not isinstance(template_id, str) or not refs.TEMPLATE_ID_RE.match(template_id):
+            raise CardError(f"template_id 形态非法：{template_id!r}（应为 stl-/ntl-<slug>）")
+    template_version = data.get("template_version")
+    if template_version is not None:
+        _require_text(template_version, "template_version")
     _require_text(data.get("title"), "title")
     template_sha = data.get("template_sha256")
     if template_sha is not None and (
@@ -373,8 +385,8 @@ def new_card(
     kind: EntityKind = SESSION,
     *,
     entity_id: str,
-    template_id: str,
-    template_version: str,
+    template_id: str | None = None,
+    template_version: str | None = None,
     title: str,
     parts: Mapping[str, Mapping[str, Any]],
     parent: Mapping[str, Any] | None = None,
@@ -390,16 +402,24 @@ def new_card(
 
     `component=True`：组件 session 的卡**不写** `lifecycle_inputs`（状态派生自宿主）；
     同时禁止调用方显式给 `lifecycle_inputs`（铁律：组件卡不得有生命周期输入）。
+
+    `template_id=None`（P3.3 W3）：叙事级裸骨架实例——模板三键整组缺席；
+    session 仍必须给模板（session 是模板铺出的受规范原子）。
     """
 
     card: dict[str, Any] = {
         "schema": kind.card_schema,
         kind.id_field: entity_id,
-        "template_id": template_id,
-        "template_version": template_version,
-        "template_sha256": template_sha256,
         "title": title,
     }
+    if template_id is not None:
+        card["template_id"] = template_id
+        if template_version is None:
+            raise CardError(f"{kind.label} 卡给了 template_id 就必须给 template_version")
+        card["template_version"] = template_version
+        card["template_sha256"] = template_sha256
+    elif template_version is not None:
+        raise CardError(f"{kind.label} 卡给了 template_version 就必须给 template_id")
     if kind.supports_parent:
         card["parent"] = dict(parent) if parent is not None else None
     card["parts"] = {part: dict(descriptor) for part, descriptor in parts.items()}
