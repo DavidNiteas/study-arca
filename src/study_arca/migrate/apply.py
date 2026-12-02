@@ -32,13 +32,17 @@ P1-1 两阶段执行
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 from arca_wiki.adapters.filesystem import backend as wiki_backend
 from arca_wiki.core.errors import CommandRejected
+from arca_wiki.core.identity.ids import mint_id
 from arca_wiki.core.space import commands as wiki_commands
 
 from .. import arca as arca_ops
@@ -155,7 +159,7 @@ def _project_date_slug(plan_project: dict, created_at: str | None) -> tuple[date
     for v0_id in candidates:
         if not isinstance(v0_id, str):
             continue
-        match = __import__("re").match(r"^p-(\d{8})-(.+)$", v0_id)
+        match = re.match(r"^p-(\d{8})-(.+)$", v0_id)
         if not match:
             continue
         try:
@@ -163,7 +167,7 @@ def _project_date_slug(plan_project: dict, created_at: str | None) -> tuple[date
         except ValueError:
             continue
         slug = match.group(2).strip().lower()
-        if __import__("re").match(r"^[a-z0-9][a-z0-9-]{0,63}$", slug):
+        if re.match(r"^[a-z0-9][a-z0-9-]{0,63}$", slug):
             return stamp, slug
     if created_at:
         try:
@@ -298,6 +302,47 @@ def _part_body(text: str, part: str, title: str | None) -> str:
     return "\n".join(lines[start + 1 : end]).strip()
 
 
+def _heading_matches(line: str, part: str, title: str) -> bool:
+    stripped = line.strip()
+    if not stripped.startswith("## "):
+        return False
+    content = stripped[3:].strip()
+    if f"{{#{part}}}" in content:
+        return True
+    plain = content.replace(f"{{#{part}}}", "").strip()
+    return bool(title) and plain.startswith(title)
+
+
+def _replace_section(text: str, part: str, title: str, body: str) -> str:
+    """把 `text` 里 part 对应 `##` 段整段替换为 body（inline part 用）。"""
+
+    from ..entity.page import ANCHOR_PARTS
+
+    anchor = f" {{#{part}}}" if part in ANCHOR_PARTS else ""
+    heading = f"## {title}{anchor}"
+    block_lines = [heading, ""] + body.rstrip("\n").splitlines()
+    lines = text.splitlines()
+    start = next(
+        (index for index, line in enumerate(lines) if _heading_matches(line, part, title)),
+        None,
+    )
+    if start is None:
+        head = lines if text.strip() else []
+        if head:
+            return "\n".join(head).rstrip("\n") + "\n\n" + "\n".join(block_lines) + "\n"
+        return "\n".join(block_lines) + "\n"
+    end = len(lines)
+    for index in range(start + 1, len(lines)):
+        stripped = lines[index].strip()
+        if stripped.startswith("# ") or stripped.startswith("## "):
+            end = index
+            break
+    new_lines = lines[:start] + block_lines
+    if end < len(lines):
+        new_lines += [""] + lines[end:]
+    return "\n".join(new_lines).rstrip("\n") + "\n"
+
+
 def _display_title(entity: Any, card: dict, part: str) -> str:
     template_id = card.get("template_id")
     if template_id:
@@ -311,41 +356,6 @@ def _display_title(entity: Any, card: dict, part: str) -> str:
         except Exception:  # noqa: BLE001
             pass
     return template_mod.DEFAULT_TITLES.get(part, part)
-
-
-def _append_block(entity: Any, part: str, block: str) -> bool:
-    """把 block 追加到实体某 part；该 part 已有 legacy marker 即 no-op。"""
-
-    card = card_mod.load_card(entity)
-    descriptor = card["parts"].get(part)
-    if descriptor is None:
-        return False
-    space = entity.project_ref.space_ref
-    current = page_mod.read_page_text(space, descriptor["page_id"])
-    title = _display_title(entity, card, part)
-    body = _part_body(current, part, title)
-    # 该 part 已有本块头 marker → 已写过，幂等跳过
-    if body and "<!-- legacy:" in body and block.splitlines()[0] in body:
-        return False
-    updated = (body.rstrip() + "\n" + block).strip() if body.strip() else block
-    page_mod.write_body(entity, updated + "\n", part=part)
-    return True
-
-
-def _append_line(entity: Any, part: str, line: str) -> dict:
-    card = card_mod.load_card(entity)
-    descriptor = card["parts"].get(part)
-    if descriptor is None:
-        raise ApplyError(
-            f"{entity.entity_id} 没有 part {part!r}（可用：{sorted(card['parts'])}）"
-        )
-    space = entity.project_ref.space_ref
-    current = page_mod.read_page_text(space, descriptor["page_id"])
-    title = _display_title(entity, card, part)
-    body = _part_body(current, part, title)
-    updated = (body.rstrip() + "\n" + line).strip() if body.strip() else line
-    receipt = page_mod.write_body(entity, updated + "\n", part=part)
-    return receipt
 
 
 def _format_value(field: str, value: Any) -> str:
@@ -397,17 +407,6 @@ def _payload_block(item: dict, part: str, fields: tuple[str, ...]) -> str:
     return "\n".join(lines)
 
 
-def _write_payload(entity: Any, item: dict, *, only_part: str | None = None) -> list[str]:
-    written: list[str] = []
-    for part, fields in BODY_FIELDS.get(item["kind"], {}).items():
-        if only_part is not None and part != only_part:
-            continue
-        block = _payload_block(item, part, fields)
-        if block and _append_block(entity, part, block):
-            written.append(part)
-    return written
-
-
 def _node_props(item: dict) -> dict[str, Any]:
     data = item.get("payload") if isinstance(item.get("payload"), dict) else {}
     props: dict[str, Any] = {
@@ -423,110 +422,333 @@ def _node_props(item: dict) -> dict[str, Any]:
     return props
 
 
-def _attach_parent(entity: Any, parent: Any) -> Any:
-    """P1-1 第二阶段：把已建 session 物理挂到父 session 根页下。"""
+class _BatchWriter:
+    """阶段 B 的内存批量写：一次 load、多次命令、最后一次 save_space。
 
-    card = card_mod.load_card(entity)
-    current_parent = card.get("parent") or {}
-    if current_parent.get("session_id") == parent.entity_id:
-        return entity
-    space = entity.project_ref.space_ref
-    model, page_paths = _substrate.load_model(space)
-    child_page = _substrate.owner_page_id(space, page_paths, entity.root)
-    parent_page = _substrate.owner_page_id(space, page_paths, parent.root)
-    if child_page is None or parent_page is None:
-        raise ApplyError(
-            f"挂父失败：{entity.entity_id} 或父 {parent.entity_id} 的根页不在 Page 树"
-        )
-    child_rel = page_paths[child_page]
-    parent_rel = page_paths[parent_page]
-    new_rel = f"{parent_rel}/{entity.entity_id}" if parent_rel else entity.entity_id
+    为什么需要：逐实体 `PutFile + save_space` 在 21 session 规模就 20s+；批量把
+    全部卡/正文/网络/材料变更累积到同一 SpaceModel，最后一次物化。
+    """
 
-    card["parent"] = {"session_id": parent.entity_id, "mode": "direct"}
-    kind = card_mod.kind_spec_for(entity)
-    payload_bytes = card_mod.card_bytes(card, kind)
-    import hashlib
+    def __init__(self, project: refs.ProjectRef):
+        self.project = project
+        self.space = project.space_ref
+        self.model, self.page_paths = _substrate.load_model(self.space)
+        self.blobs: dict[str, bytes] = {}
+        self.roots: dict[str, Path] = {}
+        self.disk_roots: dict[str, Path] = {}
+        self.old_roots: list[Path] = []
+        self.networks: dict[str, tuple[dict, str]] = {}
 
-    card_record = next(
-        (
-            record
-            for record in model.files.values()
-            if record.owner_page_id == child_page and record.filename == kind.card_filename
-        ),
-        None,
-    )
-    if card_record is not None:
-        card_file_id = card_record.file_id
-    else:
-        from arca_wiki.core.identity.ids import mint_id
+    def register(self, entity: Any) -> None:
+        self.roots[entity.entity_id] = Path(entity.root)
+        self.disk_roots[entity.entity_id] = Path(entity.root)
 
-        card_file_id = mint_id("file")
-    try:
-        model, _receipt = wiki_commands.apply_command(
-            model,
-            wiki_commands.PutFile(
-                owner_page_id=child_page,
-                filename=kind.card_filename,
-                media_type="application/json",
-                size=len(payload_bytes),
-                sha256=hashlib.sha256(payload_bytes).hexdigest(),
-                file_id=card_file_id,
+    def ref(self, entity_id: str) -> refs.SessionRef:
+        root = self.roots.get(entity_id)
+        if root is None:
+            entity = refs.resolve_entity(entity_id, project=self.project)
+            root = Path(entity.root)
+            self.roots[entity_id] = root
+            self.disk_roots[entity_id] = root
+        return refs.SessionRef(entity_id, self.project, root)
+
+    def card_ref(self, entity_id: str) -> refs.SessionRef:
+        """卡仍在**未移动的旧根**上（flush 前不删），读卡必须走旧根。"""
+
+        if entity_id not in self.roots:
+            self.ref(entity_id)
+        root = self.disk_roots.get(entity_id) or self.roots[entity_id]
+        return refs.SessionRef(entity_id, self.project, root)
+
+    def _page_id(self, root: Path) -> str:
+        page_id = _substrate.owner_page_id(self.space, self.page_paths, root)
+        if page_id is None:
+            raise ApplyError(f"实体根页不在 Page 树：{root}")
+        return page_id
+
+    def _put_file(
+        self,
+        page_id: str,
+        filename: str,
+        payload: bytes,
+        media_type: str,
+        *,
+        file_id: str | None = None,
+    ) -> str:
+        existing = next(
+            (
+                record
+                for record in self.model.files.values()
+                if record.owner_page_id == page_id and record.filename == filename
             ),
+            None,
         )
-        model, _receipt = wiki_commands.apply_command(
-            model,
-            wiki_commands.MovePage(page_id=child_page, new_parent_id=parent_page),
-        )
-    except CommandRejected as exc:
-        raise ApplyError(
-            f"挂父被拒绝：{entity.entity_id} → {parent.entity_id}（{exc}）"
-        ) from exc
-    for page_id, relative in list(page_paths.items()):
-        if relative == child_rel or relative.startswith(child_rel + "/"):
-            page_paths[page_id] = new_rel + relative[len(child_rel) :]
-    try:
-        wiki_backend.save_space(
-            model,
-            str(space.root),
-            page_paths=dict(page_paths),
-            blobs={card_file_id: payload_bytes},
-            prune=True,
-        )
-    except Exception as exc:  # noqa: BLE001 - 落盘失败必须中断（不留半移状态）
-        raise ApplyError(
-            f"挂父落盘失败：{entity.entity_id} → {parent.entity_id}（{exc}）"
-        ) from exc
-    # prune 会清掉旧页面元数据但可能留下旧 files/ 目录；显式删除旧实体根（新根已写全）
-    old_root = space.root / child_rel
-    if old_root.exists():
-        import shutil
+        target = file_id or (existing.file_id if existing is not None else mint_id("file"))
 
-        shutil.rmtree(old_root, ignore_errors=True)
-    return refs.SessionRef(entity.entity_id, entity.project_ref, space.root / new_rel)
+        try:
+            self.model, _receipt = wiki_commands.apply_command(
+                self.model,
+                wiki_commands.PutFile(
+                    owner_page_id=page_id,
+                    filename=filename,
+                    media_type=media_type,
+                    size=len(payload),
+                    sha256=hashlib.sha256(payload).hexdigest(),
+                    file_id=target,
+                ),
+            )
+        except CommandRejected as exc:
+            raise ApplyError(f"批量 File 写入被拒绝（{filename}）：{exc}") from exc
+        self.blobs[target] = payload
+        return target
 
+    def attach_parent(self, entity_id: str, parent_id: str) -> None:
+        self.ref(entity_id)
+        self.ref(parent_id)
+        card = card_mod.load_card(self.card_ref(entity_id))
+        current = card.get("parent") or {}
+        if current.get("session_id") == parent_id:
+            return
+        child_page = self._page_id(self.roots[entity_id])
+        parent_page = self._page_id(self.roots[parent_id])
+        child_rel = self.page_paths[child_page]
+        parent_rel = self.page_paths[parent_page]
+        new_rel = f"{parent_rel}/{entity_id}" if parent_rel else entity_id
+        if child_rel == new_rel:
+            return
+        card["parent"] = {"session_id": parent_id, "mode": "direct"}
+        kind = card_mod.kind_spec_for(self.ref(entity_id))
+        payload = card_mod.card_bytes(card, kind)
+        self._put_file(child_page, kind.card_filename, payload, "application/json")
+        try:
+            self.model, _receipt = wiki_commands.apply_command(
+                self.model,
+                wiki_commands.MovePage(page_id=child_page, new_parent_id=parent_page),
+            )
+        except CommandRejected as exc:
+            raise ApplyError(
+                f"批量挂父被拒绝：{entity_id} → {parent_id}（{exc}）"
+            ) from exc
+        old_root = self.roots[entity_id]
+        new_root = self.space.root / new_rel
+        moved: dict[str, tuple[Path, Path]] = {}
+        for known, root in list(self.roots.items()):
+            rel = _substrate.rel_posix(self.space.root, root)
+            if rel == child_rel or rel.startswith(child_rel + "/"):
+                target_root = (
+                    new_root
+                    if rel == child_rel
+                    else new_root / rel[len(child_rel) :].lstrip("/")
+                )
+                moved[known] = (root, target_root)
+        for page_id, relative in list(self.page_paths.items()):
+            if relative == child_rel or relative.startswith(child_rel + "/"):
+                self.page_paths[page_id] = new_rel + relative[len(child_rel) :]
+        for known, (old, new) in moved.items():
+            self.disk_roots[known] = old
+            self.roots[known] = new
+        self.old_roots.append(old_root)
 
-def _ensure_network(entity: Any) -> None:
-    if not entity.network_path.exists():
-        network_ops.init_network(entity)
+    def write_part(self, entity_id: str, part: str, block: str) -> bool:
+        entity = self.card_ref(entity_id)
+        card = card_mod.load_card(entity)
+        descriptor = card["parts"].get(part)
+        if descriptor is None:
+            return False
+        page_id = descriptor["page_id"]
+        record = self.model.pages.get(page_id)
+        current = record.content if record is not None and isinstance(record.content, str) else ""
+        title = _display_title(entity, card, part)
+        body = _part_body(current, part, title)
+        if body and block.splitlines()[0] in body:
+            return False
+        updated = (body.rstrip() + "\n" + block).strip() if body.strip() else block
+        final = _replace_section(current, part, title, updated)
+        try:
+            self.model, _receipt = wiki_commands.apply_command(
+                self.model,
+                wiki_commands.WriteContent(
+                    page_id=page_id,
+                    content_profile=_substrate.PLAIN_PROFILE,
+                    content=final,
+                ),
+            )
+        except CommandRejected as exc:
+            raise ApplyError(f"批量正文写入被拒绝（{entity_id}/{part}）：{exc}") from exc
+        return True
 
+    def write_payload(self, entity_id: str, item: dict, *, only_part: str | None = None) -> list[str]:
+        written: list[str] = []
+        for part, fields in BODY_FIELDS.get(item["kind"], {}).items():
+            if only_part is not None and part != only_part:
+                continue
+            block = _payload_block(item, part, fields)
+            if block and self.write_part(entity_id, part, block):
+                written.append(part)
+        return written
 
-def _existing_node(entity: Any, domain: str, legacy_id: str) -> bool:
-    try:
-        network = network_ops.model.load_network(entity)
-    except Exception:  # noqa: BLE001 - 网络不存在
+    def append_line(self, entity_id: str, part: str, line: str) -> None:
+        self.write_part(entity_id, part, line)
+
+    def clear_parent_note(self, entity_id: str, domain: str, legacy_id: str) -> None:
+        marker = f"<!-- parent-unresolved:{domain}:{legacy_id} -->"
+        entity = self.card_ref(entity_id)
+        card = card_mod.load_card(entity)
+        for part, descriptor in card["parts"].items():
+            page_id = descriptor["page_id"]
+            record = self.model.pages.get(page_id)
+            current = record.content if record is not None and isinstance(record.content, str) else ""
+            title = _display_title(entity, card, part)
+            body = _part_body(current, part, title)
+            if marker not in body:
+                continue
+            lines = body.splitlines()
+            cleaned: list[str] = []
+            skip_next = False
+            for line in lines:
+                if skip_next:
+                    skip_next = False
+                    if line.strip().startswith("- ⚠ parent_unresolved"):
+                        continue
+                if line.strip() == marker:
+                    skip_next = True
+                    continue
+                cleaned.append(line)
+            final = _replace_section(current, part, title, "\n".join(cleaned).strip())
+            self.model, _receipt = wiki_commands.apply_command(
+                self.model,
+                wiki_commands.WriteContent(
+                    page_id=page_id,
+                    content_profile=_substrate.PLAIN_PROFILE,
+                    content=final,
+                ),
+            )
+
+    def has_node(self, entity_id: str, domain: str, legacy_id: str) -> bool:
+        if entity_id in self.networks:
+            network = self.networks[entity_id][0]
+        else:
+            if entity_id not in self.roots:
+                self.ref(entity_id)
+            root = self.roots.get(entity_id)
+            if root is None:
+                return False
+            path = self.disk_roots.get(entity_id, root) / "files" / network_ops.model.FILENAME
+            if not path.is_file():
+                return False
+            network = json.loads(path.read_text(encoding="utf-8"))
+        for node in network.get("nodes") or []:
+            props = node.get("props") or {}
+            if props.get("legacy_domain") == domain and props.get("legacy_id") == legacy_id:
+                return True
         return False
-    for node in network.get("nodes") or []:
-        props = node.get("props") or {}
-        if props.get("legacy_domain") == domain and props.get("legacy_id") == legacy_id:
-            return True
-    return False
+
+    def add_node(
+        self,
+        entity_id: str,
+        *,
+        node_type: str,
+        label: str,
+        props: dict,
+        refs_payload: list[dict] | None = None,
+    ) -> None:
+        self.ref(entity_id)
+        if entity_id not in self.networks:
+            root = self.roots[entity_id]
+            disk_root = self.disk_roots.get(entity_id, root)
+            page_id = self._page_id(root)
+            file_path = disk_root / "files" / network_ops.model.FILENAME
+            if file_path.is_file():
+                network = json.loads(file_path.read_text(encoding="utf-8"))
+                record = next(
+                    (
+                        item
+                        for item in self.model.files.values()
+                        if item.owner_page_id == page_id
+                        and item.filename == network_ops.model.FILENAME
+                    ),
+                    None,
+                )
+                file_id = record.file_id if record is not None else mint_id("file")
+            else:
+                network = network_ops.model.new_network(entity_id)
+                file_id = mint_id("file")
+            self.networks[entity_id] = (network, file_id)
+        network, file_id = self.networks[entity_id]
+        existing = [node["node_id"] for node in network.get("nodes") or []]
+        node = network_ops.model.new_node(
+            type=node_type,
+            label=label,
+            props=props,
+            refs=refs_payload or [],
+            node_id=network_ops.model.new_node_id(existing),
+        )
+        network["nodes"].append(node)
+        page_id = self._page_id(self.roots[entity_id])
+        self._put_file(
+            page_id,
+            network_ops.model.FILENAME,
+            network_ops.model.network_bytes(network),
+            "application/json",
+            file_id=file_id,
+        )
+
+    def attach_file(self, entity_id: str, source: Path, *, name: str) -> dict:
+        payload = Path(source).read_bytes()
+        root = Path(self.ref(entity_id).root)
+        page_id = self._page_id(root)
+        media = page_mod.MEDIA_TYPES.get(Path(name).suffix.lower(), page_mod.DEFAULT_MEDIA_TYPE)
+        existing = next(
+            (
+                record
+                for record in self.model.files.values()
+                if record.owner_page_id == page_id and record.filename == name
+            ),
+            None,
+        )
+        file_id = self._put_file(page_id, name, payload, media)
+        return {
+            "file_id": file_id,
+            "sha256": hashlib.sha256(payload).hexdigest(),
+            "filename": name,
+            "path": str(root / "files" / name),
+            "updated": existing is not None,
+        }
+
+    def flush(self) -> None:
+        for entity_id, (network, file_id) in self.networks.items():
+            network_ops.model.validate_network(
+                network,
+                expected_session_id=entity_id,
+                expected_network_id=refs.network_id_for_entity(entity_id),
+            )
+            page_id = self._page_id(self.roots[entity_id])
+            self._put_file(
+                page_id,
+                network_ops.model.FILENAME,
+                network_ops.model.network_bytes(network),
+                "application/json",
+                file_id=file_id,
+            )
+        try:
+            wiki_backend.save_space(
+                self.model,
+                str(self.space.root),
+                page_paths=dict(self.page_paths),
+                blobs=dict(self.blobs),
+                prune=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - 批量落盘失败必须中断
+            raise ApplyError(f"批量落盘失败：{exc}") from exc
+        for old_root in self.old_roots:
+            if old_root.exists():
+                shutil.rmtree(old_root, ignore_errors=True)
 
 
 def _material_name(path: str) -> str:
     name = path.replace("/", "__").replace("\\", "__")
     if len(name) <= 110:
         return name
-    import hashlib
 
     digest = hashlib.sha256(path.encode("utf-8")).hexdigest()[:10]
     return f"{digest}__{Path(path).name}"[:110]
@@ -830,7 +1052,9 @@ def apply(
 
         # ------------------------------------------------------------------
         # 阶段 B：统一挂 parent / 写记录载荷 / 追加 / 网络节点
+        # 全部变更先落在同一 SpaceModel，最后一次 save_space（P2-1 批量落盘）
         # ------------------------------------------------------------------
+        writer = _BatchWriter(project)
         for group in groups:
             target = group["target"]
             mode = target["mode"]
@@ -853,6 +1077,7 @@ def apply(
                         raise ApplyError(
                             f"骨架缺失：{item['domain']}:{item['legacy_id']}（阶段 A 未建）"
                         )
+                    entity_id = entity.entity_id
                     parent = _parent_ref(project, table, item) if item.get("parent") else None
                     if item.get("parent") and parent is None:
                         project_report["low_confidence"].append(
@@ -867,14 +1092,17 @@ def apply(
                             f"- ⚠ parent_unresolved：`{item['parent']['domain']}:"
                             f"{item['parent']['legacy_id']}`"
                         )
-                        _append_block(
-                            entity,
+                        writer.write_part(
+                            entity_id,
                             "body" if "body" in card_mod.load_card(entity)["parts"] else "progress",
                             f"<!-- parent-unresolved:{item['domain']}:{item['legacy_id']} -->\n{note}",
                         )
                     elif parent is not None:
-                        entity = _attach_parent(entity, parent)
-                    _write_payload(entity, item)
+                        writer.clear_parent_note(
+                            entity_id, item["domain"], item["legacy_id"]
+                        )
+                        writer.attach_parent(entity_id, parent.entity_id)
+                    writer.write_payload(entity_id, item)
             elif mode == "append":
                 for item in group["per_record"]:
                     entry = table.get(item["domain"], item["legacy_id"], kind="appended")
@@ -905,10 +1133,11 @@ def apply(
                         )
                         continue
                     part = item.get("append_part") or "body"
-                    written = _write_payload(entity, item, only_part=part)
+                    target_id = entity.entity_id
+                    written = writer.write_payload(target_id, item, only_part=part)
                     if not written:
-                        _append_line(entity, part, _record_line(item))
-                    table.add(item["domain"], item["legacy_id"], entity.entity_id, kind="appended")
+                        writer.append_line(target_id, part, _record_line(item))
+                    table.add(item["domain"], item["legacy_id"], target_id, kind="appended")
                     project_report["appends"].append(
                         {
                             "group_id": group["group_id"],
@@ -939,15 +1168,14 @@ def apply(
                             }
                         )
                         continue
-                    written = _write_payload(entity, item, only_part="progress")
+                    written = writer.write_payload(entity.entity_id, item, only_part="progress")
                     if not written:
-                        _append_line(entity, "progress", _record_line(item))
+                        writer.append_line(entity.entity_id, "progress", _record_line(item))
                     if item.get("node_type"):
-                        _ensure_network(entity)
-                        if not _existing_node(entity, item["domain"], item["legacy_id"]):
-                            network_ops.add_node(
-                                entity,
-                                type=item["node_type"],
+                        if not writer.has_node(entity.entity_id, item["domain"], item["legacy_id"]):
+                            writer.add_node(
+                                entity.entity_id,
+                                node_type=item["node_type"],
                                 label=item["title"],
                                 props=_node_props(item),
                             )
@@ -967,6 +1195,7 @@ def apply(
                 component = _resolve_alias_ref(project, entry["new_ref"]) if entry else None
                 if component is None:
                     raise ApplyError("材料库组件缺失（阶段 A 未建）")
+                component_id = component.entity_id
                 for item in group["per_record"]:
                     if table.get(item["domain"], item["legacy_id"], kind="file") is not None:
                         project_report["materials"].append(
@@ -983,10 +1212,8 @@ def apply(
                         source = fixture_project / file_entry["path"]
                         if not source.is_file():
                             continue
-                        result = page_mod.attach_file(
-                            component,
-                            source,
-                            name=_material_name(file_entry["path"]),
+                        result = writer.attach_file(
+                            component_id, source, name=_material_name(file_entry["path"])
                         )
                         attached.append(
                             {
@@ -998,20 +1225,19 @@ def apply(
                                 "updated": result["updated"],
                             }
                         )
-                    _ensure_network(component)
-                    if not _existing_node(component, item["domain"], item["legacy_id"]):
+                    if not writer.has_node(component_id, item["domain"], item["legacy_id"]):
                         refs_payload = [
                             {"kind": "file", "value": entry["sha256"], "note": entry["path"]}
                             for entry in attached
                         ]
-                        network_ops.add_node(
-                            component,
-                            type="source" if item.get("kind") == "source" else "material",
+                        writer.add_node(
+                            component_id,
+                            node_type="source" if item.get("kind") == "source" else "material",
                             label=item["title"],
                             props={**_node_props(item), "source_path": item.get("source")},
-                            refs=refs_payload,
+                            refs_payload=refs_payload,
                         )
-                    new_ref = attached[0]["file_id"] if attached else component.entity_id
+                    new_ref = attached[0]["file_id"] if attached else component_id
                     table.add(item["domain"], item["legacy_id"], new_ref, kind="file")
                     project_report["materials"].append(
                         {
@@ -1027,7 +1253,9 @@ def apply(
                 continue
             else:
                 raise ApplyError(f"未知 target.mode：{mode!r}（{group['group_id']}）")
-            table.save()
+
+        writer.flush()
+        table.save()
 
         # ------------------------------------------------------------------
         # preserved 原字节包

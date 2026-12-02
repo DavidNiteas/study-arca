@@ -860,13 +860,30 @@ plan 同时按 RULES 依赖序输出组（round 在 question 前）作双保险�
 并把关键字段写进 network 节点 props。原始记录容器（cycle/ledger/findings/work-model/
 registry）另进 preserved，作为载荷落盘的字节保底。
 
-### D-18 真实全量 apply 的性能观察（P3-16 backlog）
+### D-18 真实全量 apply 的性能观察（P3-16，已由 D-22 批量落盘解除 CI 阻断）
 
-当前 apply 每个实体/每个 part/每个 File 都走一次全量 `save_space`；真实杀菌剂
-**全量** apply（56 会话 + 224 材料 + 全量 preserved）实测 >15 分钟，P4.4 前需评估
-批量写入（同 model 内合并 PutFile/正文写、材料批量 attach）。测试用「全部分组类型 +
-截断非父链记录」覆盖顺序回归，避免 CI 写 ~900 MB/跑 15 分钟。
-标签：`PERF-BACKLOG apply-batch-save`。
+原实现每个实体/每个 part/每个 File 都走一次全量 `save_space`；终修二轮已改为阶段 B
+单次批量落盘（D-22），scoped apply 45.5s → **2.1s**，test_migrate_real 174.8s → **20.8s**。
+真实 900 MB preserved 全量打包仍留 P4.4 验收时按需跑（不属 CI）。
+
+### D-22 阶段 B 批量落盘（P2-1 性能）
+
+`apply` 阶段 B 引入 `_BatchWriter`：一次 `load_space`，在内存中完成全部
+`PutFile`（卡 parent/材料/网络）+ `MovePage` + `WriteContent`（载荷/追加），最后
+一次 `save_space(blobs=..., prune=True)`；旧实体根在 flush 后清理。
+行为不变：alias 查重、确定性 id、legacy marker、同名 File 复用全部照旧。
+
+### D-23 parent-unresolved 注记与载荷去重的已知边界（P3-5）
+
+若某条记录**只有** parent-unresolved 注记、没有任何记录载荷（BODY_FIELDS 无字段），
+理论上第二遍未补父时注记可被重复写；`_BatchWriter.write_part` 的块头 marker 检查已覆盖
+实际路径，真实数据未触发。登记为已知限制，待有真实反例再收紧。
+
+### D-24 federation arca 测试 timeout 600→900
+
+终修二轮前 arca 全量 811 项实测 731.98s，超 600s；按配置修正上调至 900s
+（其他成员不变）。批量落盘后实测 393s，900s 仍留足余量。
+
 
 ### D-19 项目身份优先 `project_json_id`（P2-3）
 

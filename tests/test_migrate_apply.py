@@ -352,3 +352,33 @@ class ApplyNoPreservedTests(_ApplyBase):
         )
         self.assertTrue(reconciliation["records_complete"])
         self.assertEqual(report["projects"][0]["preserved"], [])
+
+
+class ApplyParentNoteCleanupTests(_ApplyBase):
+    def test_note_cleared_after_parent_attached(self):
+        space = self._new_space("note")
+        missing = copy.deepcopy(self.apply_plan)
+        for group in missing["groups"]:
+            if group["category"] == "cycle-question":
+                group["per_record"][0]["parent"] = {"domain": "cycle", "legacy_id": "r-missing"}
+                break
+        first = apply(missing, self.fixtures, space).to_dict()
+        self.assertEqual(len(first["projects"][0]["low_confidence"]), 1)
+        project = refs.resolve_project(space.root / V0_ID)
+        question_id = resolve_legacy(project, "cycle", "q-001", kind="session")
+        entity = refs.resolve_entity(question_id, project=project)
+        page_id = card_mod.load_card(entity)["parts"]["body"]["page_id"]
+        text = page_mod.read_page_text(space, page_id)
+        self.assertIn("<!-- parent-unresolved:cycle:q-001 -->", text)
+
+        apply(self.plan, self.fixtures, space)
+        question = refs.resolve_entity(
+            resolve_legacy(project, "cycle", "q-001", kind="session"), project=project
+        )
+        page_id = card_mod.load_card(question)["parts"]["body"]["page_id"]
+        text = page_mod.read_page_text(space, page_id)
+        self.assertNotIn("<!-- parent-unresolved:cycle:q-001 -->", text)
+        self.assertEqual(
+            card_mod.load_card(question)["parent"]["session_id"],
+            resolve_legacy(project, "cycle", "r-001", kind="session"),
+        )
