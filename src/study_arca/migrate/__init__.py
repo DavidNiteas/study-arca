@@ -1,10 +1,34 @@
 """v0 → v1 迁移工具（P4）。
 
-当前只提供 v0 读取器：把 v0 工作区**忠实枚举并转存**为
-``study_arca.v0-snapshot/1``，不做任何业务语义判断或取舍。
-语义映射（plan/apply）属于后续 P4.2。
+模块分工：
+
+- :mod:`.v0` —— P4.1 读取器：``scan`` 产出 ``sa.v0-snapshot/1``（只枚举，不解释）；
+- :mod:`.v0.rules` —— P4.2 映射规则表（type → 谱系/标签/形态 + 语义理由）；
+- :mod:`.plan` —— ``plan`` 产出 ``sa.migration-plan/1``（待用户确认的分组方案）；
+- :mod:`.apply` —— ``apply`` 执行方案并产出 ``sa.migration-report/1``；
+- :mod:`.alias` —— M2 legacy alias 注册表（v0 ID → 新引用，追加式）；
+- :mod:`.preserve` —— M3 原字节子树打包（``sa.preserved-tree/1``）；
+- :mod:`.report` —— 迁移报告 schema 与结构校验。
 """
 
+from .alias import AliasTable, register_alias, resolve_legacy
+from .apply import ApplyError, ApplyResult, apply
+from .plan import MigrationPlan, plan
+from .preserve import preserve_tree
+from .report import validate_report
 from .v0 import ScanResult, scan
 
-__all__ = ["ScanResult", "scan"]
+__all__ = [
+    "AliasTable",
+    "ApplyError",
+    "ApplyResult",
+    "MigrationPlan",
+    "ScanResult",
+    "apply",
+    "plan",
+    "preserve_tree",
+    "register_alias",
+    "resolve_legacy",
+    "scan",
+    "validate_report",
+]

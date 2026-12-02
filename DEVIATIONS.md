@@ -782,5 +782,68 @@ E 12 / F 8 / G 4 / H 4），每条带样例路径与判定说明；`EXTRA_TYPES`
 `_dev/` 只读；`docs/` 未改；`work-root/` 未触。`study-arca` 包内不含任何 fixture 数据或
 workspace backup 副本（快照是运行期动态数据，不落发布仓）。
 
+## P4.2 plan/apply 批（2026-12-03）
+
+### D-9 alias 表落项目级 `files/legacy-aliases.json`，`domain` = v0 语义域（不是 ID 前缀）
+
+任务书写「domain=v0 四域 s-/c-/a-/p-/r-/q-/d-/w-/o-/rv-」；实现取 P4.1 scanner 的
+`records[].domain`（`sources` / `cycle` / `ledger` / `findings` / `outputs` / ...）。
+理由：`v0-inventory.md` §2.3 实锤同**前缀**可能跨域同名（`s-0001` 同时是来源与
+synthesis review，`c-####` 同时是 claim 与 correction）——前缀做键无法消歧，只有语义域
+才能满足 01 §2.8「域 + 原 id 二元组」。落点选项目级（非 arca 级）：alias 是项目内语义，
+随项目归档/迁移。表为受管 File，追加式（同键同值幂等、同键异值冲突），无更新/删除 API。
+
+锚点：`tests/test_migrate_alias.py`（11 项，含跨域同名 `s-0001` 双登记）。
+
+### D-10 `preserve_tree` 增可选 `source_root` / `include`，另落 `sa.preserved-tree/1` manifest
+
+任务书签名 `preserve_tree(project_ref, source_dir_rel, *, label)`。实现增加两个可选参数：
+`source_root`（迁移时从 fixture 读、往 v1 项目写）与 `include`（只打包
+`outputs/*.record.json` 一类子集）。zip 之外写同名 `.manifest.json`（源路径 + 逐文件
+sha256/字节数 + zip sha256/file_id）。zip 固定时间戳 + 排序，保证同输入两次 sha256 相同。
+
+理由：迁移的源字节在 fixture、目标项目不在 fixture 内；没有 `source_root` 就得先把
+几百 MB 拷进目标项目再打包（无意义且破坏「fixture 只读」口径）。manifest 是 L3 字节层
+对账的落点（任务书「manifest 记录源路径」）。
+
+锚点：`tests/test_migrate_preserve.py`（9 项，含确定性/解包逐字节/空树/include）。
+
+### D-11 plan 的「LLM 提议」= 规则引擎 + 语义标注模板（离线）
+
+任务书明确本批不调在线 LLM；实现把映射规则落 `migrate/v0/rules.py`（35 条，逐条带
+rationale），plan 产出 `sa.migration-plan/1` 初稿，用户过目后再 apply。plan 额外带
+`per_record`（标题/slug/日期/父关系/文件清单）供 apply 重放，避免 apply 二次做语义判断。
+
+### D-12 apply 的落点形态（任务书未逐项规定，按 01 §2.8/§2.10 落）
+
+- `cycle.round` / `ledger.round` → 任务 session；cycle 问题 session 作为其**直接子
+  session**（轮次分组用父持有表达，不造网络分组节点）；
+- `presentation` / `outputs(registry)` / `ledger.snapshot` / `findings` / `work-model`
+  / `search-query` → **只读台账任务 session**（progress 行 + 断言/gap 节点）；
+  report 域下线后不再重建语义，只留审计痕迹；
+- `artifact` / `source` / `provided-input` / `design_artifact` → 项目级
+  「材料与工件」任务 session 下挂 `cmp-materials` 组件，字节挂组件 `files/`，网络加
+  `source|material` 节点；
+- `outputs/` 遗留散文件与 `dialect/` → preserved zip；report/deliverables/publish/
+  notes/_dev 一律整树 preserved；
+- `work-model.unknown` → 与 20 个 item 同一任务 session 的 `gap` 节点（01 §2.10.1）。
+
+### D-13 apply 报告 schema + 测试参数
+
+`sa.migration-report/1`（`migrate/report.py`）在任务书「实体清单/alias/降级/对账」之外
+增加 `appends[]` / `materials[]` / `preserved[]` / `reconciliation` 四块。`apply` 增
+`include_preserved`（局部测试跳过 ~900 MB 打包）与 `fail_after`（中断注入）两个测试参数。
+
+### D-14 真实杀菌剂全量 apply 留 P4.4；本批测试取局部真实计划
+
+全量 apply 会把 985+756+149 个文件打进 preserved（约 650 MB）并创建 300+ session；
+P4.2 测试取真实 plan 的 `cycle-question` + `cycle-answer` 两组做端到端（10 个话题
+session + 14 条定论追加 + 两遍 no-op），全量执行留 P4.3/P4.4 golden 验收。
+
+### D-15 本批未触 `_dev/`、`docs/`、`workspace_backup_v0/`、`work-root/`；fixture 只读
+
+演示脚本只读 `_fixtures/p-20261020-ag-fungicide`，完整方案写 `.tmp/p42-fungicide-plan.json`。
+
+
 
 
