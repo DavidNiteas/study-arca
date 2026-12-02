@@ -330,6 +330,11 @@ def attach_file(
         raise SessionError(
             f"挂载页不在 Page 树中：{target_page}（实体根页 {root_page}）"
         )
+    page_rel = page_paths.get(target_page)
+    if page_rel is None:
+        raise SessionError(
+            f"挂载页没有物理落点：{target_page}（Page 树与目录映射不一致）"
+        )
     stored = _substrate.put_file(
         space,
         page_id=target_page,
@@ -357,7 +362,9 @@ def attach_file(
         "size": len(payload),
         "media_type": media,
         "page_id": target_page,
-        "path": str(target.root / "files" / filename),
+        # 物理路径按**目标页**的实际落点拼（own-page / 跨实体 --page 同源）：
+        # 用实体根拼会在子页挂载时返回不存在的路径（P2-1 初审实测）。
+        "path": str(space.root / page_rel / "files" / filename),
         "updated": stored["updated"],
         "materials_registered": registration["registered"],
         "materials_registration": registration,

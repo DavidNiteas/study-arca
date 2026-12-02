@@ -183,6 +183,120 @@ class AttachFileTests(SessionWorkspaceTest):
             attach_file(self.session, self.root / "nope.bin")
 
 
+class AttachPathResolutionTests(SessionWorkspaceTest):
+    """P2-1 终修：回执 `path` 按**目标页**实际落点拼（own-page / 跨实体 --page 同源）。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.register(
+            template_data(
+                template_id="stl-own",
+                sections=[
+                    section("abstract", "inline"),
+                    section("body", "inline"),
+                    section("conclusions", "own-page"),
+                ],
+            )
+        )
+        payload = self.instantiate(template_id="stl-own", title="子页挂载", slug="own-page")
+        self.session = self.session_ref(payload)
+        self.payload = payload
+
+    def _source(self, name: str, data: bytes) -> Path:
+        path = self.root / "sources" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def test_attach_to_own_page_returns_existing_path(self):
+        page_id = self.payload["parts"]["conclusions"]["page_id"]
+        receipt = attach_file(
+            self.session, self._source("sub.dat", b"payload"), page_id=page_id
+        )
+        path = Path(receipt["path"])
+        self.assertTrue(path.is_file(), f"回执 path 不存在：{path}")
+        self.assertEqual(path, self.session.root / "conclusions" / "files" / "sub.dat")
+        self.assertNotEqual(path, self.session.root / "files" / "sub.dat")
+        # 受管写一致：能 load 且该文件在目标页名下
+        model, _paths = entity_substrate.load_model(self.session.project_ref.space_ref)
+        record = next(item for item in model.files.values() if item.file_id == receipt["file_id"])
+        self.assertEqual(record.owner_page_id, page_id)
+
+    def test_attach_cross_entity_page_returns_existing_path(self):
+        other = self.instantiate(
+            template_id="stl-own", title="另一宿主", slug="other-host"
+        )
+        other_root = Path(other["entity_ref"])
+        other_page = other["parts"]["conclusions"]["page_id"]
+        receipt = attach_file(
+            self.session,
+            self._source("cross.dat", b"cross"),
+            name="cross.dat",
+            page_id=other_page,
+        )
+        path = Path(receipt["path"])
+        self.assertTrue(path.is_file(), f"回执 path 不存在：{path}")
+        self.assertTrue(path.is_relative_to(other_root), path)
+        self.assertEqual(path, other_root / "conclusions" / "files" / "cross.dat")
+
+
+class PrefixDerivationTests(SessionWorkspaceTest):
+    """P3-2 收紧：id 前缀只由入口模板的**根标签**派生（features 不参与）。"""
+
+    FTL_TASK = {
+        "schema": "arca.session-template/1",
+        "id": "ftl-task",
+        "name": "任务",
+        "description": "任务三段（测试用最小版）。",
+        "version": "1",
+        "entity_kind": "session",
+        "role": "feature",
+        "tag": "task",
+        "sections": [
+            section("goal", "inline"),
+            section("progress", "inline"),
+            section("conclusions", "inline"),
+        ],
+    }
+
+    def _entry(self, template_id: str, tag: str) -> dict:
+        return {
+            "schema": "arca.session-template/1",
+            "id": template_id,
+            "name": template_id,
+            "description": "前缀派生测试",
+            "version": "1",
+            "entity_kind": "session",
+            "role": "entry",
+            "tag": tag,
+            "features": ["ftl-task@1"],
+            "sections": [
+                section("abstract", "inline"),
+                section("body", "inline"),
+            ],
+        }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.register(self.FTL_TASK)
+        self.register(self._entry("stp-topic-root", "topic"))
+        self.register(self._entry("stp-task-root", "task"))
+
+    def test_topic_root_with_task_feature_keeps_ses_prefix(self):
+        payload = self.instantiate(
+            template_id="stp-topic-root", title="话题根", slug="topic-root"
+        )
+        self.assertEqual(payload["session_id"], "ses-20261130-topic-root")
+        # 标签集合仍含 task（段落契约照旧），只是不派生前缀
+        self.assertEqual(payload["features"], ["topic", "task"])
+
+    def test_task_root_uses_task_prefix(self):
+        payload = self.instantiate(
+            template_id="stp-task-root", title="任务根", slug="task-root"
+        )
+        self.assertEqual(payload["session_id"], "task-20261130-task-root")
+
+
 class WriteBodyTests(SessionWorkspaceTest):
     """W4：正文受管写（inline 段替换 / 独立页 / revision 冲突）。"""
 

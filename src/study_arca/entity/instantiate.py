@@ -398,7 +398,8 @@ def instantiate(
 
     stamp = date or _now()
     id_prefix = (
-        lineage_prefix(tags) if kind.name == SESSION.name else kind.id_prefix
+        # P3-2：前缀只认入口模板的**根标签**（features 不参与派生）
+        lineage_prefix(template.tag) if kind.name == SESSION.name else kind.id_prefix
     )
     entity_id = f"{id_prefix}-{stamp:%Y%m%d}-{_slug_from(display_title, slug, kind)}"
     if not kind.id_re().match(entity_id):

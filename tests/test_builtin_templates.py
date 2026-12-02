@@ -316,11 +316,12 @@ class BuiltinInstantiateTests(SessionWorkspaceTest):
         report = check_mod.check_entity(self.session_ref(payload))
         self.assertEqual(report["status"], "ok", check_mod.report_lines(report))
 
-    def test_task_combo_uses_task_prefix_and_section_contract(self):
+    def test_task_combo_with_topic_root_keeps_ses_prefix(self):
+        # P3-2 收紧：根标签 topic ⇒ ses-（features 含 tst-task 不派生前缀），段落契约照旧
         payload = self.instantiate(
             template_id="stp-task-session", title="做一件事", slug="job"
         )
-        self.assertEqual(payload["session_id"], "task-20261130-job")
+        self.assertEqual(payload["session_id"], "ses-20261130-job")
         self.assertEqual(payload["features"], ["topic", "task"])
         body = (Path(payload["entity_ref"]) / "index.md").read_text(encoding="utf-8")
         for anchor in ("goal", "progress", "conclusions"):

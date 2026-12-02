@@ -50,8 +50,10 @@ class FeatureVocabularyTests(unittest.TestCase):
             features_mod.contracted_sections(["material", "survey"]),
             ("survey", "materials"),  # 受控词汇顺序：survey 在 material 前
         )
-        self.assertEqual(features_mod.lineage_prefix([]), "ses")
-        self.assertEqual(features_mod.lineage_prefix(["topic", "task"]), "task")
+        # P3-2 收紧：前缀只看根标签；features 不参与派生
+        self.assertEqual(features_mod.lineage_prefix(None), "ses")
+        self.assertEqual(features_mod.lineage_prefix("topic"), "ses")
+        self.assertEqual(features_mod.lineage_prefix("task"), "task")
 
 
 class FeatureContractTests(SessionWorkspaceTest):

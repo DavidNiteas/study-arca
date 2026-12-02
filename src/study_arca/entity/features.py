@@ -123,10 +123,16 @@ def dependency_issues(tags: Sequence[str] | set[str]) -> list[str]:
     return issues
 
 
-def lineage_prefix(tags: Iterable[str]) -> str:
-    """实体 id 前缀由谱系标签决定：带 `task` → `task-`，否则 `ses-`（话题）。"""
+def lineage_prefix(root_tag: str | None) -> str:
+    """实体 id 前缀由**入口模板的根标签**决定：`task` → `task-`，否则 `ses-`。
 
-    return "task" if "task" in set(tags) else "ses"
+    P3-2 收紧（终修轮裁定）：只有**根标签**（entry 模板的 `tag` 字段）参与前缀派生；
+    `features[]` 里的特征标签**不参与**——组合里的 `tst-task` 只是段落契约，不把话题
+    session 变成任务谱系。语义回顾（01 §2.10.2）：谱系由「核心动词」声明，根标签就是
+    这个声明；特征标签描述「多了什么」，不描述「这是什么」。
+    """
+
+    return "task" if root_tag == "task" else "ses"
 
 
 __all__ = [
