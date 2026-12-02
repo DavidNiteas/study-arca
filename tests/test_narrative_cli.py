@@ -164,13 +164,14 @@ class NarrativeEntityCliTests(NarrativeCliCase):
         self.assertIn("不存在", err)
         self.assertEqual(list(self.project_root.glob("bk-*")), [])
 
-    def test_new_requires_template_and_title(self):
+    def test_new_requires_title_and_template_is_optional(self):
         self.register_narrative("section")
-        code, _, err = self.run_cli(
-            ["section", "new", str(self.project_root), "--title", "x"]
+        # P3.3 W3：--template 不再必填——省略即按元类骨架实例化（编排层不发业务模板）
+        created = self.run_ok(
+            ["section", "new", str(self.project_root), "--title", "无模板", "--slug", "bare"]
         )
-        self.assertEqual(code, 2)
-        self.assertIn("--template", err)
+        self.assertIsNone(created["template_id"])
+        self.assertEqual(created["parts"].keys(), {"abstract", "body"})
         code, _, err = self.run_cli(
             ["section", "new", str(self.project_root), "--template", "ntl-section"]
         )

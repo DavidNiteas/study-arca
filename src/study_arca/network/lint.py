@@ -187,6 +187,19 @@ def lint_network(entity: Any) -> dict[str, Any]:
         )
     if not nodes:
         report["infos"].append("[empty_network] 网络为空（尚无推理操作）")
+    else:
+        touched = {edge["from"] for edge in edges} | {edge["to"] for edge in edges}
+        isolated_gaps = [
+            node["node_id"]
+            for node in nodes
+            if node["type"] == "gap" and node["node_id"] not in touched
+        ]
+        if isolated_gaps:
+            report["infos"].append(
+                f"[isolated_gaps] {len(isolated_gaps)} 个 gap 节点无任何边"
+                f"（{', '.join(isolated_gaps)}）——缺席也是信息：开放问题可能尚未被认领，"
+                "也可能该连到品种/裁定上；显式列出便于人/agent 看到"
+            )
 
     ref_warnings = _ref_warnings(entity, nodes)
     report["warnings"].extend(ref_warnings)

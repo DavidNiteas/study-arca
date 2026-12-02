@@ -105,6 +105,22 @@ def _emit(payload) -> None:
     print(json.dumps(payload, ensure_ascii=False))
 
 
+def _parse_cli_date(text: str | None) -> datetime | None:
+    """`--date YYYY-MM-DD` → datetime（P3.3 W11）；空 = 用真实时钟。
+
+    为什么钉日期：id 的日期段（`<prefix>-YYYYMMDD-<slug>`）在演示/迁移复现时要可断言。
+    """
+
+    if text is None:
+        return None
+    try:
+        return datetime.strptime(text, "%Y-%m-%d")
+    except ValueError as exc:
+        raise ProjectError(
+            f"--date 形态非法：{text!r}（应为 YYYY-MM-DD，如 2026-12-02）"
+        ) from exc
+
+
 def _print_report(report, as_json: bool = False) -> None:
     if as_json:
         print(json.dumps(
@@ -266,6 +282,7 @@ def cmd_session(args) -> int:
 
     from . import refs as refs_mod
     from .entity import check as check_mod
+    from .entity import page as page_mod
     from .entity.errors import SessionError
     from .network.errors import NetworkError
     from .session import archive as session_archive
@@ -297,6 +314,7 @@ def cmd_session(args) -> int:
                 title=args.title,
                 slug=args.slug,
                 template_version=args.template_version,
+                date=_parse_cli_date(args.date),
             )
             payload = {"status": "committed", "command": "session new", **payload}
         elif args.action == "add-component":
@@ -324,9 +342,37 @@ def cmd_session(args) -> int:
         elif args.action == "archive":
             session = refs_mod.resolve_session(args.target)
             payload = session_archive.publish(
-                session, parts=args.part, note=args.note
+                session, parts=args.part, nodes=args.nodes, note=args.note
             )
             payload = {"status": "committed", "command": "session archive", **payload}
+        elif args.action == "attach":
+            if not args.attach_source:
+                raise ProjectError("session attach 需要 <path>（要挂进该页 files/ 的本地文件）")
+            session = refs_mod.resolve_session(args.target)
+            payload = page_mod.attach_file(
+                session,
+                args.attach_source,
+                name=args.as_name,
+                page_id=args.page,
+            )
+            payload = {"status": "committed", "command": "session attach", **payload}
+        elif args.action == "write-body":
+            if args.body_file is not None and args.stdin:
+                raise ProjectError("session write-body 的 --file 与 --stdin 只能给一个")
+            if args.body_file is None and not args.stdin:
+                raise ProjectError("session write-body 需要 --file <md> 或 --stdin")
+            if args.body_file is not None:
+                text = Path(args.body_file).read_text(encoding="utf-8")
+            else:
+                text = sys.stdin.read()
+            session = refs_mod.resolve_session(args.target)
+            payload = page_mod.write_body(
+                session,
+                text,
+                part=args.part_name,
+                expected_revision=args.expected_revision,
+            )
+            payload = {"status": "committed", "command": "session write-body", **payload}
         elif args.action == "versions":
             session = refs_mod.resolve_session(args.target)
             if args.revert:
@@ -383,6 +429,7 @@ def cmd_narrative(args) -> int:
 
     from . import refs as refs_mod
     from .entity import check as check_mod
+    from .entity import page as page_mod
     from .entity.errors import SessionError
     from .network.errors import NetworkError
     from .narrative import archive as narrative_archive
@@ -395,10 +442,6 @@ def cmd_narrative(args) -> int:
 
     try:
         if args.action == "new":
-            if not args.template:
-                raise ProjectError(
-                    f"{kind} new 需要 --template <ntl-id>（先定义再使用；叙事级模板前缀 ntl-）"
-                )
             if not args.title:
                 raise ProjectError(f"{kind} new 需要 --title")
             project = refs_mod.resolve_project(args.target)
@@ -413,6 +456,7 @@ def cmd_narrative(args) -> int:
                 slug=args.slug,
                 template_version=args.template_version,
                 cites=cite_entries or None,
+                date=_parse_cli_date(args.date),
             )
             payload = {"status": "committed", "command": f"{kind} new", **payload}
         elif args.action == "list":
@@ -431,8 +475,38 @@ def cmd_narrative(args) -> int:
             }
         elif args.action == "archive":
             entity = refs_mod.resolve_entity(args.target, kind=kind)
-            payload = narrative_archive.publish(entity, parts=args.part, note=args.note)
+            payload = narrative_archive.publish(
+                entity, parts=args.part, nodes=args.nodes, note=args.note
+            )
             payload = {"status": "committed", "command": f"{kind} archive", **payload}
+        elif args.action == "attach":
+            if not args.attach_source:
+                raise ProjectError(f"{kind} attach 需要 <path>（要挂进该页 files/ 的本地文件）")
+            entity = refs_mod.resolve_entity(args.target, kind=kind)
+            payload = page_mod.attach_file(
+                entity,
+                args.attach_source,
+                name=args.as_name,
+                page_id=args.page,
+            )
+            payload = {"status": "committed", "command": f"{kind} attach", **payload}
+        elif args.action == "write-body":
+            if args.body_file is not None and args.stdin:
+                raise ProjectError(f"{kind} write-body 的 --file 与 --stdin 只能给一个")
+            if args.body_file is None and not args.stdin:
+                raise ProjectError(f"{kind} write-body 需要 --file <md> 或 --stdin")
+            if args.body_file is not None:
+                text = Path(args.body_file).read_text(encoding="utf-8")
+            else:
+                text = sys.stdin.read()
+            entity = refs_mod.resolve_entity(args.target, kind=kind)
+            payload = page_mod.write_body(
+                entity,
+                text,
+                part=args.part_name,
+                expected_revision=args.expected_revision,
+            )
+            payload = {"status": "committed", "command": f"{kind} write-body", **payload}
         elif args.action == "versions":
             entity = refs_mod.resolve_entity(args.target, kind=kind)
             if args.revert:
@@ -1692,6 +1766,8 @@ def build_parser() -> argparse.ArgumentParser:
             "suspend",
             "resume",
             "check",
+            "attach",
+            "write-body",
         ],
     )
     session.add_argument(
@@ -1727,6 +1803,48 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="cite：只引用切片里的这些节点（可重复；省略 = 全部非撤回节点）",
     )
+    session.add_argument(
+        "--nodes",
+        action="append",
+        default=None,
+        help="archive：显式指定归档节点集（可重复；优先于 props.part 自动收集）",
+    )
+    session.add_argument(
+        "--date",
+        default=None,
+        help="new：钉住 id 的日期段（YYYY-MM-DD；省略 = 真实时钟）",
+    )
+    session.add_argument(
+        "attach_source",
+        nargs="?",
+        default=None,
+        metavar="PATH",
+        help="attach：要挂进该页 files/ 的本地文件路径",
+    )
+    session.add_argument(
+        "--as", dest="as_name", default=None, help="attach：落盘文件名（缺省用源文件名）"
+    )
+    session.add_argument(
+        "--page", default=None, help="attach：挂到指定页（PageId；缺省 = 实体根页）"
+    )
+    session.add_argument(
+        "--file", dest="body_file", default=None, help="write-body：正文 Markdown 文件"
+    )
+    session.add_argument(
+        "--stdin", dest="stdin", action="store_true", help="write-body：从 stdin 读正文"
+    )
+    session.add_argument(
+        "--body-part",
+        dest="part_name",
+        default="body",
+        help="write-body：写哪个 part 的正文（缺省 body）",
+    )
+    session.add_argument(
+        "--expect-revision",
+        dest="expected_revision",
+        default=None,
+        help="write-body：条件写（顶到别人改过的版本即 revision_conflict 拒绝）",
+    )
     session.set_defaults(func=cmd_session)
 
     # P2.5：叙事元类命令族（与 session 对称；三个子命令共用 cmd_narrative）
@@ -1753,6 +1871,8 @@ def build_parser() -> argparse.ArgumentParser:
                 "suspend",
                 "resume",
                 "check",
+                "attach",
+                "write-body",
             ],
         )
         narrative_cli.add_argument(
@@ -1765,7 +1885,7 @@ def build_parser() -> argparse.ArgumentParser:
             ),
         )
         narrative_cli.add_argument(
-            "--template", default=None, help="叙事级模板 id（ntl-，必须先注册）"
+            "--template", default=None, help="叙事级模板 id（ntl-；省略 = 按元类骨架实例化）"
         )
         narrative_cli.add_argument(
             "--template-version", default=None, help="钉住模板版本（缺省取最高版本）"
@@ -1803,6 +1923,48 @@ def build_parser() -> argparse.ArgumentParser:
             action="append",
             default=None,
             help="cite：只引用切片里的这些节点（可重复；省略 = 全部非撤回节点）",
+        )
+        narrative_cli.add_argument(
+            "--nodes",
+            action="append",
+            default=None,
+            help="archive：显式指定归档节点集（可重复；优先于 props.part 自动收集）",
+        )
+        narrative_cli.add_argument(
+            "--date",
+            default=None,
+            help=f"new：钉住 id 的日期段（YYYY-MM-DD；省略 = 真实时钟）",
+        )
+        narrative_cli.add_argument(
+            "attach_source",
+            nargs="?",
+            default=None,
+            metavar="PATH",
+            help="attach：要挂进该页 files/ 的本地文件路径",
+        )
+        narrative_cli.add_argument(
+            "--as", dest="as_name", default=None, help="attach：落盘文件名（缺省用源文件名）"
+        )
+        narrative_cli.add_argument(
+            "--page", default=None, help="attach：挂到指定页（PageId；缺省 = 实体根页）"
+        )
+        narrative_cli.add_argument(
+            "--file", dest="body_file", default=None, help="write-body：正文 Markdown 文件"
+        )
+        narrative_cli.add_argument(
+            "--stdin", dest="stdin", action="store_true", help="write-body：从 stdin 读正文"
+        )
+        narrative_cli.add_argument(
+            "--body-part",
+            dest="part_name",
+            default="body",
+            help="write-body：写哪个 part 的正文（缺省 body）",
+        )
+        narrative_cli.add_argument(
+            "--expect-revision",
+            dest="expected_revision",
+            default=None,
+            help="write-body：条件写（顶到别人改过的版本即 revision_conflict 拒绝）",
         )
         narrative_cli.set_defaults(func=cmd_narrative, entity_kind=name)
 

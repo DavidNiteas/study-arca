@@ -53,6 +53,17 @@ def is_component_entity(entity: Any) -> bool:
     return is_component_card(card)
 
 
+def is_component_ref(entity: Any) -> bool:
+    """实体引用是否指向组件 session（P3.3 W9 公开助手）。
+
+    **第三方脚本判断组件请用本助手（或 :func:`is_component_card`），不要扫目录猜**：
+    组件与业务 session 同层（`<宿主>/ses-…`），目录遍历看得见它，只有卡（`template_id`
+    的 `cmp-` 前缀）能判定身份。卡不可读时返回 ``False``（保守：不把坏数据当组件）。
+    """
+
+    return is_component_entity(entity)
+
+
 def host_of(card: Mapping[str, Any]) -> str:
     """组件卡的宿主 session id（`parent.session_id`）；不是组件/没有 parent 即抛错。"""
 
@@ -127,6 +138,7 @@ __all__ = [
     "host_of",
     "is_component_card",
     "is_component_entity",
+    "is_component_ref",
     "is_component_template_id",
     "require_business_entity",
 ]

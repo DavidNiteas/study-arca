@@ -147,6 +147,79 @@ def write_page_text(
 
 
 # ---------------------------------------------------------------------------
+# 受管文件挂载（P3.3 W1：Page 级 attach 原语的底座半部）
+# ---------------------------------------------------------------------------
+
+
+def put_file(
+    space: SpaceRef,
+    *,
+    page_id: str,
+    filename: str,
+    payload: bytes,
+    media_type: str,
+    file_id: str | None = None,
+) -> dict[str, Any]:
+    """把字节写成一个 Page 的受管 File（`PutFile` + 全量物化）。
+
+    同页同名已存在 → 更新**同一条** File 记录（同一 FileId）：`files/` 物理按文件名落盘，
+    两条记录同名会写到同一路径，manifest 与实际字节必然错位。
+
+    返回 `{file_id, sha256, size, updated}`。
+    """
+
+    from arca_wiki.core.identity.ids import mint_id
+
+    space = require_space(space)
+    model, page_paths = load_model(space)
+    existing = next(
+        (
+            record
+            for record in model.files.values()
+            if record.owner_page_id == page_id and record.filename == filename
+        ),
+        None,
+    )
+    target_id = existing.file_id if existing is not None else (file_id or mint_id("file"))
+    digest = hashlib.sha256(payload).hexdigest()
+    try:
+        model, _receipt = wiki_commands.apply_command(
+            model,
+            wiki_commands.PutFile(
+                owner_page_id=page_id,
+                filename=filename,
+                media_type=media_type,
+                size=len(payload),
+                sha256=digest,
+                file_id=target_id,
+            ),
+        )
+    except CommandRejected as exc:
+        raise SessionError(f"File 写入被拒绝（{filename}）：{exc}") from exc
+    save_model(space, model, page_paths=page_paths, blobs={target_id: payload})
+    return {
+        "file_id": target_id,
+        "sha256": digest,
+        "size": len(payload),
+        "updated": existing is not None,
+    }
+
+
+def page_file_record(space: SpaceRef, *, page_id: str, filename: str) -> Any:
+    """某页上同名 File 记录（没有返回 None；只读）。"""
+
+    model, _page_paths = load_model(space)
+    return next(
+        (
+            record
+            for record in model.files.values()
+            if record.owner_page_id == page_id and record.filename == filename
+        ),
+        None,
+    )
+
+
+# ---------------------------------------------------------------------------
 # 归档所需的两项底座动作（快照 / 不可变写）
 # ---------------------------------------------------------------------------
 

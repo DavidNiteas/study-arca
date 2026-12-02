@@ -113,43 +113,27 @@ def _write(path: Path, text: str) -> None:
 
 
 def _attach_file(session: Any, filename: str, payload: bytes, media_type: str) -> dict[str, Any]:
-    """把字节挂进 session 的 `files/`（P3.3 演示绕行——产品层暂无 File 挂载原语）。
+    """把字节挂进 session 的 `files/`——P3.3 W1 起走产品公开原语 `entity.attach_file`。
 
-    实现与 session 卡写入同一姿势：wiki 公开 API `PutFile` + 全量物化
-    （`PutFile` 只登记 File 元数据，字节由 `save_space(blobs=…)` 落对象库）。
-    走通报告「别扭清单」第 5 条登记了「业务层缺 attach 原语」。
+    历史：P3.3 评估批曾在这里手搓 `wiki PutFile + save_space`（产品层当时没有挂载原语，
+    别扭清单 W1）。本批原语落地后，演示直接调它；材料段登记也由原语按标签自动完成。
     """
 
-    from arca_wiki.core.identity.ids import mint_id
-    from arca_wiki.core.space import commands as wiki_commands
+    from pathlib import Path
+    import tempfile
 
-    from study_arca.entity import _substrate  # 演示绕行：业务层未暴露 attach
+    from study_arca.entity import attach_file
 
-    space = session.project_ref.space_ref
-    model, page_paths = _substrate.load_model(space)
-    root_page = _substrate.owner_page_id(space, page_paths, session.root)
-    if root_page is None:
-        raise RuntimeError(f"session 根页不在 Page 树中：{session.root}")
-    file_id = mint_id("file")
-    digest = hashlib.sha256(payload).hexdigest()
-    model, _receipt = wiki_commands.apply_command(
-        model,
-        wiki_commands.PutFile(
-            owner_page_id=root_page,
-            filename=filename,
-            media_type=media_type,
-            size=len(payload),
-            sha256=digest,
-            file_id=file_id,
-        ),
-    )
-    _substrate.save_model(space, model, page_paths=page_paths, blobs={file_id: payload})
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / filename
+        source.write_bytes(payload)
+        receipt = attach_file(session, source, name=filename, media_type=media_type)
     return {
-        "file_id": file_id,
-        "filename": filename,
-        "path": session.root / "files" / filename,
-        "sha256": digest,
-        "size": len(payload),
+        "file_id": receipt["file_id"],
+        "filename": receipt["filename"],
+        "path": Path(receipt["path"]),
+        "sha256": receipt["sha256"],
+        "size": receipt["size"],
     }
 
 
@@ -346,6 +330,7 @@ def run_fungicide(root: Path, space: Any, golden: Path | None, log: StepLog) -> 
     from study_arca.entity import archive as archive_mod
     from study_arca.entity import check as check_mod
     from study_arca.entity import instantiate as entity_instantiate
+    from study_arca.entity import page as entity_page
     from study_arca.entity import query as query_mod
     from study_arca.network import lint as network_lint
     from study_arca.network import ops as network_ops
@@ -409,7 +394,7 @@ def run_fungicide(root: Path, space: Any, golden: Path | None, log: StepLog) -> 
     log.add(
         "golden",
         "材料挂载到 files/（File 字节 + 受管登记）",
-        "演示绕行 _attach_file（wiki PutFile + 物化）",
+        "entity.attach_file（Page 层挂载原语）",
         f"{attached['filename']} sha256={attached['sha256'][:12]}… 来源={provenance}",
     )
 
@@ -557,8 +542,8 @@ def run_fungicide(root: Path, space: Any, golden: Path | None, log: StepLog) -> 
         date=DEMO_DATE,
     )
     section = refs.resolve_entity(str(Path(section_payload["entity_ref"])))
-    _write(
-        section.root / "body" / "index.md",
+    entity_page.write_body(
+        section,
         """## 编排说明（纪要性=组合）
 
 本 section 自身零标签；性质由持有拓扑决定：
@@ -572,7 +557,7 @@ def run_fungicide(root: Path, space: Any, golden: Path | None, log: StepLog) -> 
     log.add(
         "golden",
         "建 section 并引用主线 session（跨级引用写入本级卡 cites[]）",
-        "narrative.instantiate + cites",
+        "narrative.instantiate + cites + entity.write_body",
         f"{section_payload['entity_id']} cites={len(section_payload['card']['cites'])}",
     )
 
@@ -787,7 +772,7 @@ def run_metaengine(root: Path, space: Any, golden: Path | None, log: StepLog) ->
     log.add(
         "MetaEngine",
         "材料挂载 ×2（File + 受管登记；work-model 与基线快照是两份不同字节）",
-        "演示绕行 _attach_file",
+        "entity.attach_file（Page 层挂载原语）",
         f"{first['filename']} sha={first['sha256'][:12]}… / "
         f"{second['filename']} sha={second['sha256'][:12]}… 来源={note}",
     )
