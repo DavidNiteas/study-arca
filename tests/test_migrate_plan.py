@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import unittest
 from pathlib import Path
@@ -79,6 +80,16 @@ class PlanFixtureTests(unittest.TestCase):
         self.assertEqual(group["target"]["template_id"], "stp-topic")
         self.assertEqual(group["confidence"], "high")
         self.assertTrue(all(item["parent"]["legacy_id"].startswith("r-") for item in group["per_record"]))
+        self.assertTrue(all("payload" in item for item in group["per_record"]))
+
+    def test_group_order_puts_round_before_question(self):
+        categories = [
+            group["category"]
+            for group in self.data["groups"]
+            if group["project_id"] == "p-20261020-ag-fungicide"
+        ]
+        self.assertLess(categories.index("cycle-round"), categories.index("cycle-question"))
+        self.assertLess(categories.index("cycle-action"), categories.index("cycle-outcome"))
 
     def test_cycle_answer_appends_to_question(self):
         group = self._group("p-20261020-ag-fungicide", "cycle-answer")
@@ -93,7 +104,7 @@ class PlanFixtureTests(unittest.TestCase):
 
     def test_work_order_maps_to_task_session(self):
         group = self._group("MetaEngine-checkpoint-report-20261103", "work-order")
-        self.assertEqual(group["target"]["template_id"], "stp-task-survey-material")
+        self.assertEqual(group["target"]["template_id"], "stp-mig-task")
         self.assertEqual(group["confidence"], "high")
 
     def test_work_model_items_and_unknowns_share_session(self):
@@ -115,6 +126,25 @@ class PlanFixtureTests(unittest.TestCase):
         self.assertIn(("MetaEngine-checkpoint-report-20261103", "v0-outputs-legacy"), labels)
         self.assertIn(("MetaEngine-checkpoint-report-20261103", "v0-dialect"), labels)
 
+    def test_original_record_containers_preserved(self):
+        labels = {(entry["project_id"], entry["label"]) for entry in self.data["preserved"]}
+        self.assertIn(("p-20261020-ag-fungicide", "v0-cycle-records"), labels)
+        self.assertIn(("p-20261020-ag-fungicide", "v0-findings-records"), labels)
+        self.assertIn(("p-20261020-ag-fungicide", "v0-outputs-registry"), labels)
+        self.assertIn(("MetaEngine-checkpoint-report-20261103", "v0-ledger-records"), labels)
+        self.assertIn(("MetaEngine-checkpoint-report-20261103", "v0-work-model-records"), labels)
+        self.assertIn(("MetaEngine-checkpoint-report-20261103", "v0-outputs-registry"), labels)
+
+    def test_validate_plan_rejects_coverage_mismatch(self):
+        broken = copy.deepcopy(self.data)
+        broken["groups"] = []
+        self.assertTrue(any("对账三角" in error or "records_covered" in error for error in validate_plan(broken)))
+
+    def test_validate_plan_rejects_group_count_mismatch(self):
+        broken = copy.deepcopy(self.data)
+        broken["groups"][0]["source"]["record_count"] += 1
+        self.assertTrue(any("record_count" in error for error in validate_plan(broken)))
+
     def test_preserved_file_counts_match_snapshot(self):
         by_project = {project["id"]: project for project in self.snapshot["projects"]}
         for entry in self.data["preserved"]:
@@ -131,6 +161,20 @@ class PlanFixtureTests(unittest.TestCase):
             self.assertTrue(item["v0_semantics"])
             self.assertTrue(item["new_expression"])
             self.assertTrue(item["lost"])
+
+    def test_degradation_fields_cover_audit_findings(self):
+        by_id = {item["id"]: item for item in self.data["degradations"]}
+        for field in (
+            "decided_by", "proposed_by", "created_by", "owner", "author",
+            "role", "authority",
+        ):
+            self.assertIn(field, by_id["D1"]["v0_semantics"])
+        for field in ("discussion.questions", "三元回指", "review.materials", "related_work_items"):
+            self.assertIn(field, by_id["D2"]["v0_semantics"])
+        self.assertIn("output.review", by_id["D3"]["v0_semantics"])
+        self.assertGreaterEqual(by_id["D3"]["affected_records"], 38)
+        self.assertIn("写入", by_id["D1"]["new_expression"])
+        self.assertIn("P4.2 终修", by_id["D9"]["new_expression"])
 
     def test_confidence_values_are_legal(self):
         for group in self.data["groups"]:
@@ -189,3 +233,35 @@ class PlanLowConfidenceTests(unittest.TestCase):
         )
         self.assertEqual(len(data["low_confidence"]), 1)
         self.assertEqual(data["coverage"]["records_accounted"], 1)
+
+    def test_unresolved_parent_goes_low_confidence(self):
+        data = plan(
+            _snapshot(
+                [
+                    {"kind": "project", "domain": "project", "id": "p-20261201-demo", "source": "project.json", "data": {"title": "Demo"}},
+                    {"kind": "cycle.discussion", "domain": "cycle", "id": "d-1", "source": "research/cycle.json#records[0]", "data": {"id": "d-1", "round": "r-missing", "feedback": "x"}},
+                ]
+            )
+        )
+        self.assertNotIn("cycle-discussion", [g["category"] for g in data["groups"]])
+        self.assertEqual(len(data["low_confidence"]), 1)
+        self.assertIn("parent_unresolved", data["low_confidence"][0]["reason"])
+        self.assertTrue(data["coverage"]["complete"])
+
+    def test_synthetic_legacy_id_stable_under_reorder(self):
+        records = [
+            {"kind": "project", "domain": "project", "id": "p-20261201-demo", "source": "project.json", "data": {"title": "Demo"}},
+            {"kind": "search-query", "domain": "search-queries", "id": None, "source": "search/queries.jsonl#line 1", "data": {"query": "alpha"}},
+            {"kind": "search-query", "domain": "search-queries", "id": None, "source": "search/queries.jsonl#line 2", "data": {"query": "beta"}},
+        ]
+        first = plan(_snapshot(records))["groups"]
+        reversed_records = [records[0], records[2], records[1]]
+        second = plan(_snapshot(reversed_records))["groups"]
+        def ids(groups):
+            return {
+                item["legacy_id"]
+                for group in groups
+                if group["category"] == "search-query"
+                for item in group["per_record"]
+            }
+        self.assertEqual(ids(first), ids(second))

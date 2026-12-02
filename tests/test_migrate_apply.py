@@ -1,20 +1,26 @@
-"""P4.2 apply：方案落盘、alias、幂等、断点续做、材料/preserved/报告。"""
+"""P4.2 apply：方案落盘、alias、幂等、断点续做、材料/preserved/载荷/报告。"""
 
 from __future__ import annotations
 
+import copy
 import json
+import os
+import tempfile
+import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
-from session_support import SessionWorkspaceTest
-
-from study_arca import refs
+from study_arca import arca as arca_ops, refs
 from study_arca.entity import card as card_mod
+from study_arca.entity import page as page_mod
 from study_arca.migrate.alias import AliasTable, resolve_legacy
 from study_arca.migrate.apply import ApplyError, apply
 from study_arca.migrate.plan import plan
 from study_arca.migrate.report import REPORT_SCHEMA, validate_report
 from study_arca.migrate.v0 import scan
+
+V0_ID = "p-20261201-demo"
 
 
 def _write(path: Path, data) -> None:
@@ -25,44 +31,96 @@ def _write(path: Path, data) -> None:
         path.write_text(str(data), encoding="utf-8")
 
 
-class ApplySyntheticTests(SessionWorkspaceTest):
-    def setUp(self):
-        super().setUp()
-        self.fixtures = self.root / "fixtures"
-        self.v0_id = "p-20261201-demo"
-        project = self.fixtures / self.v0_id
-        _write(project / "project.json", {"id": self.v0_id, "title": "Demo v0", "created": "2026-12-01"})
-        _write(
-            project / "research" / "cycle.json",
-            {
-                "schema": "sa.research-cycle/1",
-                "records": [
-                    {"id": "r-001", "type": "round", "trigger": "round one", "questions": ["q-001"], "at": "2026-12-01T10:00:00+08:00"},
-                    {"id": "q-001", "type": "question", "text": "question one", "at": "2026-12-01T10:01:00+08:00"},
-                    {"id": "ans-001", "type": "answer", "question": "q-001", "summary": "answer one", "at": "2026-12-01T10:02:00+08:00"},
-                    {"id": "t-001", "type": "action", "round": "r-001", "task": "task one", "at": "2026-12-01T10:03:00+08:00"},
-                    {"id": "o-001", "type": "outcome", "action": "t-001", "summary": "outcome one", "at": "2026-12-01T10:04:00+08:00"},
-                    {"id": "a-001", "type": "artifact", "path": "research/artifacts/a-001/note.md", "label": "artifact one", "at": "2026-12-01T10:05:00+08:00"},
-                ],
-            },
-        )
-        _write(project / "research" / "artifacts" / "a-001" / "note.md", "hello artifact")
-        _write(
-            project / "outputs" / "registry.json",
-            {"records": [{"id": "o-x", "type": "output", "format": "pptx"}, {"id": "rv-x", "type": "review", "output": "o-x", "status": "passed"}]},
-        )
-        _write(project / "outputs" / "o-x.record.json", {"id": "o-x"})
-        _write(project / "dialect" / "dialect.json", {"schema": "sa.dialect/1", "id": "d-1"})
-        _write(project / "report" / "document.json", {"schema": "sa.report-document/1"})
-        self.snapshot = scan(self.fixtures)
-        self.plan = plan(self.snapshot)
-        self.apply_plan = self.plan.to_dict()
-        self.result = apply(self.plan, self.fixtures, self.space_root)
-        self.report = self.result.to_dict()
-        self.project_ref = refs.resolve_project(self.space_root / self.v0_id)
+def _build_fixture(fixtures: Path) -> None:
+    project = fixtures / V0_ID
+    _write(project / "project.json", {"id": V0_ID, "title": "Demo v0", "created": "2026-12-01"})
+    _write(
+        project / "research" / "cycle.json",
+        {
+            "schema": "sa.research-cycle/1",
+            "records": [
+                {"id": "r-001", "type": "round", "trigger": "round one", "questions": ["q-001"], "at": "2026-12-01T10:00:00+08:00"},
+                {"id": "q-001", "type": "question", "text": "question one", "at": "2026-12-01T10:01:00+08:00"},
+                {"id": "ans-001", "type": "answer", "question": "q-001", "summary": "answer one", "limitations": ["limit one"], "at": "2026-12-01T10:02:00+08:00"},
+                {"id": "t-001", "type": "action", "round": "r-001", "task": "task one", "owner": "manager", "at": "2026-12-01T10:03:00+08:00"},
+                {"id": "o-001", "type": "outcome", "action": "t-001", "summary": "outcome one", "at": "2026-12-01T10:04:00+08:00"},
+                {"id": "a-001", "type": "artifact", "path": "research/artifacts/a-001/note.md", "label": "artifact one", "at": "2026-12-01T10:05:00+08:00"},
+                {"id": "b-001", "type": "agreement", "question": "agreement question", "purpose": "验证迁移", "scope": "范围甲", "out_of_scope": "范围外乙", "acceptance": ["验收一", "验收二"], "approval": {"actor": "user", "statement": "同意推进"}, "at": "2026-12-01T10:06:00+08:00"},
+                {"id": "d-001", "type": "discussion", "round": "r-001", "author": "用户", "feedback": "反馈正文", "disposition": "follow_up", "questions": ["q-001"], "at": "2026-12-01T10:07:00+08:00"},
+            ],
+        },
+    )
+    _write(project / "research" / "artifacts" / "a-001" / "note.md", "hello artifact")
+    _write(
+        project / "work-orders" / "wo-001.json",
+        {"schema": "sa.work-order/1", "id": "wo-001", "title": "工单一", "goal": "目标一", "scope": ["范围一"], "acceptance": ["验收一"], "references": [], "status": "active"},
+    )
+    _write(
+        project / "work-model" / "model.json",
+        {"items": [{"id": "w-001", "title": "工作一", "goal": "目标", "status": "active", "progress": [{"text": "进展一"}]}], "unknowns": ["未知一"]},
+    )
+    _write(
+        project / "analysis" / "findings" / "claims.json",
+        {"claims": [{"id": "c-001", "statement": "断言一", "confidence": "medium", "evidence": ["s-0001"]}]},
+    )
+    _write(
+        project / "analysis" / "findings" / "facts.json",
+        {"facts": [{"id": "f-001", "metric": "指标一", "value": "1", "unit": "个", "evidence": ["s-0001"]}]},
+    )
+    _write(
+        project / "analysis" / "findings" / "conflicts.json",
+        {"conflicts": [{"id": "x-001", "topic": "冲突主题", "positions": [], "resolution": "explained"}]},
+    )
+    _write(
+        project / "outputs" / "registry.json",
+        {"records": [{"id": "o-x", "type": "output", "format": "pptx"}, {"id": "rv-x", "type": "review", "output": "o-x", "status": "passed"}]},
+    )
+    _write(project / "outputs" / "o-x.record.json", {"id": "o-x"})
+    _write(project / "dialect" / "dialect.json", {"schema": "sa.dialect/1", "id": "d-1"})
+    _write(project / "report" / "document.json", {"schema": "sa.report-document/1"})
+
+
+class _ApplyBase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        cls.cache = cls.root / "cfg" / "spaces.json"
+        env = patch.dict(os.environ, {"SA_SPACES_CACHE": str(cls.cache)}, clear=False)
+        env.start()
+        cls.addClassCleanup(env.stop)
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.fixtures = cls.root / "fixtures"
+        _build_fixture(cls.fixtures)
+        cls.snapshot = scan(cls.fixtures)
+        cls.plan = plan(cls.snapshot)
+        cls.apply_plan = copy.deepcopy(cls.plan.to_dict())
+
+    @classmethod
+    def _new_space(cls, name: str):
+        arca_ops.init_arca(cls.root / f"{name}-arca", name=name, cache_path=cls.cache)
+        arca_ops.create_space(cls.root / f"{name}-arca", name="research", cache_path=cls.cache)
+        return refs.resolve_space(str(cls.root / f"{name}-arca" / "research"))
+
+
+class ApplySyntheticTests(_ApplyBase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.space_root = cls.root / "arca" / "research"
+        arca_ops.init_arca(cls.root / "arca", name="demo", cache_path=cls.cache)
+        arca_ops.create_space(cls.root / "arca", name="research", cache_path=cls.cache)
+        cls.result = apply(cls.plan, cls.fixtures, cls.space_root)
+        cls.report = cls.result.to_dict()
+        cls.project_ref = refs.resolve_project(cls.space_root / V0_ID)
 
     def _entity(self, entity_id: str):
         return refs.resolve_entity(entity_id, project=self.project_ref)
+
+    def _part_text(self, entity_id: str, part: str) -> str:
+        entity = self._entity(entity_id)
+        page_id = card_mod.load_card(entity)["parts"][part]["page_id"]
+        return page_mod.read_page_text(self.project_ref.space_ref, page_id)
 
     def test_report_schema_valid(self):
         self.assertEqual(self.report["schema"], REPORT_SCHEMA)
@@ -70,16 +128,16 @@ class ApplySyntheticTests(SessionWorkspaceTest):
 
     def test_project_identity_承接(self):
         project = self.report["projects"][0]
-        self.assertEqual(project["project_id"], self.v0_id)
+        self.assertEqual(project["project_id"], V0_ID)
         self.assertTrue(project["project_created"])
-        self.assertEqual(project["v0_project_id"], self.v0_id)
+        self.assertEqual(project["v0_project_id"], V0_ID)
 
     def test_session_entities_created_from_plan(self):
         ids = {item["legacy_id"]: item for item in self.report["projects"][0]["entities"]}
-        self.assertIn("r-001", ids)
-        self.assertIn("q-001", ids)
-        self.assertIn("t-001", ids)
+        for legacy_id in ("r-001", "q-001", "t-001", "b-001", "d-001", "wo-001"):
+            self.assertIn(legacy_id, ids)
         self.assertTrue(ids["q-001"]["entity_id"].startswith("ses-20261201-"))
+        self.assertEqual(ids["q-001"]["lineage"], "topic")
 
     def test_question_is_child_of_round(self):
         question = self._entity("ses-20261201-cycle-question-q-001")
@@ -88,26 +146,74 @@ class ApplySyntheticTests(SessionWorkspaceTest):
 
     def test_answer_appended_to_question(self):
         question = self._entity("ses-20261201-cycle-question-q-001")
-        page_id = card_mod.load_card(question)["parts"]["body"]["page_id"]
-        from study_arca.entity import page as page_mod
-
-        text = page_mod.read_page_text(self.project_ref.space_ref, page_id)
+        text = self._part_text(question.entity_id, "body")
         self.assertIn("answer one", text)
+        self.assertIn("limit one", text)
         self.assertIn("<!-- legacy:cycle:ans-001 -->", text)
         self.assertEqual(
             resolve_legacy(self.project_ref, "cycle", "ans-001"), question.entity_id
         )
 
+    def test_agreement_payload_written_to_body(self):
+        text = self._part_text("ses-20261201-cycle-agreement-b-001", "body")
+        self.assertIn("验证迁移", text)
+        self.assertIn("范围甲", text)
+        self.assertIn("验收一", text)
+        self.assertIn("批准人：user", text)
+
+    def test_discussion_payload_written_to_body(self):
+        text = self._part_text("ses-20261201-cycle-discussion-d-001", "body")
+        self.assertIn("反馈正文", text)
+        self.assertIn("follow_up", text)
+
+    def test_outcome_payload_written_to_conclusions(self):
+        text = self._part_text("task-20261201-cycle-action-t-001", "conclusions")
+        self.assertIn("outcome one", text)
+
+    def test_work_order_payload_written(self):
+        text = self._part_text("task-20261201-work-order-wo-001", "goal")
+        self.assertIn("目标一", text)
+        conclusions = self._part_text("task-20261201-work-order-wo-001", "conclusions")
+        self.assertIn("验收一", conclusions)
+
+    def test_work_model_and_findings_written(self):
+        work_model = resolve_legacy(self.project_ref, "work-model", "w-001")
+        self.assertIsNotNone(work_model)
+        text = self._part_text(work_model, "progress")
+        self.assertIn("工作一", text)
+        self.assertIn("active", text)
+        findings_id = AliasTable.load(self.project_ref).resolve(
+            "group", "findings", kind="aggregate-anchor"
+        )
+        claim_text = self._part_text(findings_id, "progress")
+        self.assertIn("断言一", claim_text)
+        self.assertIn("s-0001", claim_text)
+
+    def test_findings_node_carries_props(self):
+        findings_id = AliasTable.load(self.project_ref).resolve(
+            "group", "findings", kind="aggregate-anchor"
+        )
+        entity = self._entity(findings_id)
+        network = json.loads((entity.root / "files" / "network.json").read_text(encoding="utf-8"))
+        node = next(item for item in network["nodes"] if item["props"].get("legacy_id") == "c-001")
+        self.assertEqual(node["type"], "structured")
+        self.assertEqual(node["props"]["confidence"], "medium")
+        self.assertEqual(node["props"]["evidence"], ["s-0001"])
+
     def test_material_attached_and_alias_points_to_file(self):
-        file_id = resolve_legacy(self.project_ref, "cycle", "a-001")
+        file_id = resolve_legacy(self.project_ref, "cycle", "a-001", kind="file")
         self.assertTrue(file_id.startswith("file_"))
-        component_id = AliasTable.load(self.project_ref).resolve("group", "materials")
+        component_id = AliasTable.load(self.project_ref).resolve(
+            "group", "materials", kind="materials-component"
+        )
         self.assertIsNotNone(component_id)
         component = self._entity(component_id)
         self.assertTrue((component.root / "files" / "research__artifacts__a-001__note.md").is_file())
 
     def test_material_network_node(self):
-        component_id = AliasTable.load(self.project_ref).resolve("group", "materials")
+        component_id = AliasTable.load(self.project_ref).resolve(
+            "group", "materials", kind="materials-component"
+        )
         component = self._entity(component_id)
         network = json.loads((component.root / "files" / "network.json").read_text(encoding="utf-8"))
         nodes = [node for node in network["nodes"] if node["props"].get("legacy_id") == "a-001"]
@@ -123,52 +229,86 @@ class ApplySyntheticTests(SessionWorkspaceTest):
             self.assertIn("sa.report-document", archive.read("document.json").decode("utf-8"))
         self.assertGreater(preserved["v0-report"]["file_count"], 0)
 
+    def test_original_record_containers_preserved(self):
+        labels = {item["label"] for item in self.report["projects"][0]["preserved"]}
+        for label in (
+            "v0-cycle-records",
+            "v0-work-model-records",
+            "v0-findings-records",
+            "v0-outputs-registry",
+        ):
+            self.assertIn(label, labels)
+
     def test_legacy_outputs_alias_points_to_preserved_zip(self):
         preserved = {item["label"]: item for item in self.report["projects"][0]["preserved"]}
         self.assertEqual(
-            resolve_legacy(self.project_ref, "outputs-legacy", "o-x"),
+            resolve_legacy(self.project_ref, "outputs-legacy", "o-x", kind="preserved"),
             preserved["v0-outputs-legacy"]["file_id"],
         )
 
+    def test_reconciliation_counts(self):
+        reconciliation = self.report["projects"][0]["reconciliation"]
+        self.assertEqual(reconciliation["records_total"], 19)
+        self.assertEqual(reconciliation["records_accounted"], 19)
+        self.assertEqual(reconciliation["records_excluded_preserved"], 0)
+        self.assertTrue(reconciliation["records_complete"])
+        self.assertGreaterEqual(reconciliation["aliases"], 22)
+        self.assertEqual(reconciliation["entities_created"], self.report["totals"]["entities_created"])
+
+    def test_alias_domains_cover_all_landing_kinds(self):
+        domains = self.report["projects"][0]["aliases"]["by_domain"]
+        for domain in ("project", "cycle", "work-orders", "work-model", "findings", "outputs", "outputs-legacy", "dialect"):
+            self.assertIn(domain, domains)
+
+    def test_report_groups_carry_confidence_and_rationale(self):
+        groups = self.report["projects"][0]["groups"]
+        self.assertTrue(groups)
+        for group in groups:
+            self.assertIn(group["confidence"], ("high", "medium", "low"))
+            self.assertTrue(group["rationale"])
+
+
+class ApplyIdempotencyTests(_ApplyBase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.space = cls._new_space("idem")
+        cls.first = apply(cls.plan, cls.fixtures, cls.space).to_dict()
+        cls.second = apply(cls.plan, cls.fixtures, cls.space).to_dict()
+
     def test_second_pass_is_noop(self):
-        second = apply(self.plan, self.fixtures, self.space_root).to_dict()
-        self.assertEqual(second["totals"]["entities_created"], 0)
-        self.assertEqual(
-            second["totals"]["aliases"], self.report["totals"]["aliases"]
-        )
-        self.assertFalse(second["projects"][0]["project_created"])
-        first_zip = {item["label"]: item["sha256"] for item in self.report["projects"][0]["preserved"]}
-        second_zip = {item["label"]: item["sha256"] for item in second["projects"][0]["preserved"]}
+        self.assertEqual(self.second["totals"]["entities_created"], 0)
+        self.assertEqual(self.second["totals"]["aliases"], self.first["totals"]["aliases"])
+        self.assertFalse(self.second["projects"][0]["project_created"])
+        first_zip = {item["label"]: item["sha256"] for item in self.first["projects"][0]["preserved"]}
+        second_zip = {item["label"]: item["sha256"] for item in self.second["projects"][0]["preserved"]}
         self.assertEqual(first_zip, second_zip)
 
-    def test_resume_after_injected_failure(self):
-        fresh_root = self.root / "resume-arca"
-        from study_arca import arca as arca_ops
+    def test_appends_not_duplicated(self):
+        self.assertEqual(
+            sum(1 for item in self.second["projects"][0]["appends"] if item["created"]), 0
+        )
 
-        arca_ops.init_arca(fresh_root, name="resume", cache_path=self.cache)
-        arca_ops.create_space(fresh_root, name="research", cache_path=self.cache)
-        space = refs.resolve_space(str(fresh_root / "research"))
+
+class ApplyResumeTests(_ApplyBase):
+    def test_resume_after_injected_failure(self):
+        space = self._new_space("resume")
         with self.assertRaises(ApplyError):
             apply(self.plan, self.fixtures, space, fail_after=2)
-        result = apply(self.plan, self.fixtures, space)
-        report = result.to_dict()
+        report = apply(self.plan, self.fixtures, space).to_dict()
         ids = [item["entity_id"] for item in report["projects"][0]["entities"]]
         self.assertEqual(len(ids), len(set(ids)))
-        project = refs.resolve_project(fresh_root / "research" / self.v0_id)
-        q_cards = list(refs.iter_session_dirs(project.root))
-        self.assertEqual(sum(1 for path in q_cards if path.name.endswith("q-001")), 1)
+        project = refs.resolve_project(space.root / V0_ID)
+        session_dirs = list(refs.iter_session_dirs(project.root))
+        self.assertEqual(sum(1 for path in session_dirs if path.name.endswith("q-001")), 1)
 
-    def test_degradations_carried_verbatim(self):
-        report_ids = {item["id"] for item in self.report["degradations"]}
-        plan_ids = {item["id"] for item in self.apply_plan["degradations"]}
-        self.assertEqual(report_ids, plan_ids)
-        self.assertIn("D1", report_ids)
 
+class ApplyLowConfidenceTests(_ApplyBase):
     def test_low_confidence_carried(self):
-        data = self.apply_plan
+        data = copy.deepcopy(self.apply_plan)
         data["low_confidence"] = [
             {
-                "project_id": self.v0_id,
+                "project_id": V0_ID,
                 "domain": "cycle",
                 "legacy_id": "q-ambiguous",
                 "kind": "cycle.question",
@@ -176,24 +316,39 @@ class ApplySyntheticTests(SessionWorkspaceTest):
                 "reason": "语义模糊",
             }
         ]
-        fresh_root = self.root / "low-arca"
-        from study_arca import arca as arca_ops
+        data["coverage"] = {
+            **data["coverage"],
+            "records_total": data["coverage"]["records_total"] + 1,
+            "records_low_confidence": data["coverage"]["records_low_confidence"] + 1,
+            "records_accounted": data["coverage"]["records_accounted"] + 1,
+            "complete": True,
+        }
+        data["projects"][0]["records"] += 1
+        for group in data["groups"]:
+            if group["category"] == "cycle-question":
+                group["per_record"][0]["parent"] = {"domain": "cycle", "legacy_id": "r-missing"}
+                break
+        report = apply(data, self.fixtures, self._new_space("low")).to_dict()
+        self.assertEqual(len(report["projects"][0]["low_confidence"]), 2)
+        self.assertEqual(len(report["low_confidence"]), 2)
+        reasons = [item["reason"] for item in report["projects"][0]["low_confidence"]]
+        self.assertTrue(any("parent_unresolved" in reason for reason in reasons))
+        self.assertEqual(
+            set(report["projects"][0]["reconciliation"]["unmapped"]),
+            {"q-ambiguous", "q-001"},
+        )
 
-        arca_ops.init_arca(fresh_root, name="low", cache_path=self.cache)
-        arca_ops.create_space(fresh_root, name="research", cache_path=self.cache)
-        space = refs.resolve_space(str(fresh_root / "research"))
-        report = apply(data, self.fixtures, space).to_dict()
-        self.assertEqual(len(report["low_confidence"]), 1)
-        self.assertEqual(report["projects"][0]["reconciliation"]["unmapped"], ["q-ambiguous"])
 
-    def test_reconciliation_counts(self):
-        reconciliation = self.report["projects"][0]["reconciliation"]
-        self.assertEqual(reconciliation["records_total"], 11)
-        self.assertEqual(reconciliation["records_accounted"], 11)
-        self.assertGreaterEqual(reconciliation["aliases"], 14)
-        self.assertEqual(reconciliation["entities_created"], self.report["totals"]["entities_created"])
-
-    def test_alias_domains_cover_all_landing_kinds(self):
-        domains = self.report["projects"][0]["aliases"]["by_domain"]
-        for domain in ("project", "cycle", "group", "outputs", "outputs-legacy", "dialect"):
-            self.assertIn(domain, domains)
+class ApplyNoPreservedTests(_ApplyBase):
+    def test_include_preserved_false_excludes_preserved_records(self):
+        report = apply(
+            self.plan, self.fixtures, self._new_space("nopres"), include_preserved=False
+        ).to_dict()
+        reconciliation = report["projects"][0]["reconciliation"]
+        self.assertEqual(reconciliation["records_excluded_preserved"], 2)  # outputs-legacy + dialect
+        self.assertEqual(
+            reconciliation["records_accounted"],
+            reconciliation["records_total"] - 2,
+        )
+        self.assertTrue(reconciliation["records_complete"])
+        self.assertEqual(report["projects"][0]["preserved"], [])

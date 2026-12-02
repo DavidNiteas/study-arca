@@ -844,6 +844,47 @@ session + 14 条定论追加 + 两遍 no-op），全量执行留 P4.3/P4.4 golde
 
 演示脚本只读 `_fixtures/p-20261020-ag-fungicide`，完整方案写 `.tmp/p42-fungicide-plan.json`。
 
+## P4.2 终修轮（2026-12-03，初审打回修复）
+
+### D-16 apply 两阶段执行（P1-1）
+
+第一阶段只建 session/aggregate/material 容器骨架（不挂 parent）；第二阶段统一
+`MovePage + 卡 parent 字段` 挂父、写载荷/追加/网络节点。父链解析不再依赖组序。
+plan 同时按 RULES 依赖序输出组（round 在 question 前）作双保险。
+两阶段后仍解析不到的父链进报告 `low_confidence`（`parent_unresolved`）+ 实体正文注记。
+
+### D-17 载荷落盘 `BODY_FIELDS`（P1-2，经理裁定甲案）
+
+`migrate/v0/rules.py` 新增 `BODY_FIELDS`（kind → part → 字段序列）、`FIELD_LABELS`、
+`NODE_PROPS_FIELDS`。apply 把记录**非空字段**写成受管正文块（带 legacy marker，幂等），
+并把关键字段写进 network 节点 props。原始记录容器（cycle/ledger/findings/work-model/
+registry）另进 preserved，作为载荷落盘的字节保底。
+
+### D-18 真实全量 apply 的性能观察（P3-16 backlog）
+
+当前 apply 每个实体/每个 part/每个 File 都走一次全量 `save_space`；真实杀菌剂
+**全量** apply（56 会话 + 224 材料 + 全量 preserved）实测 >15 分钟，P4.4 前需评估
+批量写入（同 model 内合并 PutFile/正文写、材料批量 attach）。测试用「全部分组类型 +
+截断非父链记录」覆盖顺序回归，避免 CI 写 ~900 MB/跑 15 分钟。
+标签：`PERF-BACKLOG apply-batch-save`。
+
+### D-19 项目身份优先 `project_json_id`（P2-3）
+
+`_project_date_slug` 先读快照 `project_json_id`（v0 真实 id，含正确日期），目录名其次，
+仅都不可解析时才用当天日期合成。MetaEngine = `p-20261103-metaengine-checkpoint-report`。
+
+### D-20 alias 键加 `kind`（P3-15）
+
+`(domain, legacy_id, kind)` 三元组为键；同域同 id 不同落点形态不再碰撞。
+`resolve_legacy(..., kind=None)` 保持旧调用兼容（返回第一条）。
+
+### D-21 报告对账口径修正（P2-4）
+
+`records_accounted + records_excluded_preserved == records_total` 才是 complete；
+`include_preserved=False` 时 preserved 组记录不进 accounted，单独计入
+`records_excluded_preserved`。
+
+
 
 
 

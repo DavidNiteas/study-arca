@@ -62,25 +62,25 @@ DEGRADATIONS: dict[str, dict[str, str]] = {
     "D1": {
         "id": "D1",
         "category": "权限语义",
-        "v0_semantics": "agreement.approval{actor,statement}、decision.actor、visual_review{reviewer,mode}、review.mode 记录谁批准/谁复核/是否独立复核",
-        "new_expression": "降级为正文说明或 network 节点 props（actor/reviewer/mode）",
-        "lost": "新卡无 actor/role 字段；props 无校验、无 lint，权限语义不可机器执法",
+        "v0_semantics": "agreement.approval{actor,statement}、decision.actor、design_decision.decided_by、design_proposal.proposed_by、design_artifact.created_by、cycle.action.owner、discussion.author、provided-input.role+authority、visual_review{reviewer,mode}、review.mode 记录谁批准/谁复核/是否独立复核",
+        "new_expression": "已把 actor/reviewer/mode/role/authority 等字段写入正文段落或 network 节点 props（P4.2 终修）；仍无卡级 actor/role 字段与机器校验",
+        "lost": "权限语义仍不可机器执法：props/正文无校验、无 lint；角色变更不可查询",
         "severity": "high",
     },
     "D2": {
         "id": "D2",
         "category": "多对多复核",
-        "v0_semantics": "outputs 1 个 output ↔ 38 条 review；presentation 的 visual_review 与多轮复核序列",
-        "new_expression": "alias 表保留 id 对应；复核记录进只读台账 session 的 progress 行",
-        "lost": "network 只有 basis/contradiction 两类边，无法表达「复核了谁/第几次通过」；结构化一对多关系消失",
+        "v0_semantics": "outputs 1 个 output ↔ 38 条 review；presentation 的 visual_review 与多轮复核序列；discussion.questions[]；action.{round,question,discussion} 三元回指；review.materials[]；design_proposal.related_work_items",
+        "new_expression": "复核/引用字段已写入话题 progress/body 正文；alias 保留 id 对应（P4.2 终修）",
+        "lost": "network 只有 basis/contradiction 两类边，无法表达「复核了谁/第几次通过」；结构化一对多关系仍消失",
         "severity": "high",
     },
     "D3": {
         "id": "D3",
         "category": "时序迭代",
-        "v0_semantics": "杀菌剂 presentation 10 轮、MetaEngine PPT 38 次复核：同一交付物的连续迭代史",
-        "new_expression": "归档版本链只表达「可交付结论的快照」；迭代过程进 progress 叙述",
-        "lost": "「第 3 次复核失败 → 第 4 次通过」的评审序列不是可查询结构",
+        "v0_semantics": "杀菌剂 presentation 10 轮、MetaEngine PPT 38 次 output.review 复核：同一交付物的连续迭代史",
+        "new_expression": "每轮/每次复核的记录字段已写入只读台账或话题 progress 正文（P4.2 终修），并保留原字节 preserved",
+        "lost": "「第 3 次复核失败 → 第 4 次通过」的评审序列仍不是可查询结构",
         "severity": "high",
     },
     "D4": {
@@ -127,15 +127,15 @@ DEGRADATIONS: dict[str, dict[str, str]] = {
         "id": "D9",
         "category": "工单状态",
         "v0_semantics": "sa.work-order/1 的 status 五态与 acceptance 结构化清单",
-        "new_expression": "任务 session 的 goal/progress/conclusions 段（§2.10.10）",
-        "lost": "验收状态机与结构化 constraints 有意退役",
+        "new_expression": "title/goal/scope/acceptance/references 已写入任务 session 的 goal/conclusions/body 段（P4.2 终修）",
+        "lost": "status 五态→lifecycle 三态有损；acceptance 结构化状态机有意退役",
         "severity": "low",
     },
     "D10": {
         "id": "D10",
         "category": "工作条目引用精度",
         "v0_semantics": "review.changes[] 精确引用 w-#### 工作条目",
-        "new_expression": "20 条 w-#### 进同一任务 session 的 progress 行；引用降为段落级（block_id 可锚到行）",
+        "new_expression": "20 条 w-#### 的 id/title/goal/status/进展已写入同一任务 session 的 progress 行（P4.2 终修）；引用降为段落级（block_id 可锚到行）",
         "lost": "w-#### 不再是独立实体；跨记录引用不能按实体 id 追踪",
         "severity": "medium",
     },
@@ -143,24 +143,24 @@ DEGRADATIONS: dict[str, dict[str, str]] = {
         "id": "D11",
         "category": "纠偏对象",
         "v0_semantics": "correction.target 是自由字符串（如 alignment-method），指向被纠偏对象",
-        "new_expression": "话题 session 正文叙述；被纠对象写入 body",
-        "lost": "纠偏对象无结构化引用",
+        "new_expression": "target/summary/limitations 已写入话题正文（P4.2 终修）",
+        "lost": "纠偏对象仍无结构化引用",
         "severity": "medium",
     },
     "D12": {
         "id": "D12",
         "category": "对齐清单",
         "v0_semantics": "alignment.items/confirmed/disputed/unknown 结构化清单",
-        "new_expression": "confirmed→正文/依据节点、unknown→gap 节点、disputed→dispute 节点",
-        "lost": "清单本身不再是可逐项勾选的结构",
+        "new_expression": "confirmed/disputed/unknown/next_steps 已写入话题正文，unknown 可另进 gap 节点（P4.2 终修）",
+        "lost": "清单本身仍不是可逐项勾选的结构",
         "severity": "medium",
     },
     "D13": {
         "id": "D13",
         "category": "设计选项退役",
         "v0_semantics": "design_proposal.options / design_decision.selected_options / conditions",
-        "new_expression": "话题 session（讨论）+ conclusions 叙述；有意不重建结构化 options",
-        "lost": "选项对比与选中项不可机器查询（01 §2.10.10 已裁定）",
+        "new_expression": "提案/拍板的选择项已作为正文写入话题 session（P4.2 终修）；有意不重建结构化 options",
+        "lost": "选项对比与选中项仍不可机器查询（01 §2.10.10 已裁定）",
         "severity": "low",
     },
     "D14": {
@@ -193,6 +193,8 @@ TASK_TEMPLATE = "stp-task-survey-material"
 TOPIC_TEMPLATE = "stp-topic"
 TOPIC_INTERACTIVE_TEMPLATE = "stp-topic-interactive"
 TOPIC_SURVEY_TEMPLATE = "stp-topic-survey"
+#: 迁移器本地任务入口（P3-12）：只带 task 特征，不贴 survey/material
+MIG_TASK_TEMPLATE = "stp-mig-task"
 
 #: 规则顺序 = plan 分组顺序 = apply 处理顺序（父/被引实体必须先出现）。
 RULES: tuple[Rule, ...] = (
@@ -233,7 +235,7 @@ RULES: tuple[Rule, ...] = (
         parent_field="round", parent_domain="cycle",
         confidence="high",
         rationale="讨论 = 话题 + 互动标签（A5）：participants 段落承载双方/多方。",
-        degradations=("D5",),
+        degradations=("D1", "D2", "D5"),
     ),
     Rule(
         "cycle.action", "cycle", "cycle-action", "session", "task",
@@ -242,7 +244,7 @@ RULES: tuple[Rule, ...] = (
         parent_field="round", parent_domain="cycle",
         confidence="high",
         rationale="推进工作 = 任务 session（A6）：goal/progress/conclusions 三段承接 action。",
-        degradations=("D5", "D6"),
+        degradations=("D2", "D5", "D6"),
     ),
     Rule(
         "cycle.answer", "cycle", "cycle-answer", "append", "topic",
@@ -326,11 +328,11 @@ RULES: tuple[Rule, ...] = (
         title_fields=("path", "id"), files_from="provided",
         confidence="high",
         rationale="接料 = File + 材料库（v0 brief/provided u-####）；role/authority 进节点 props。",
-        degradations=("D7",),
+        degradations=("D1", "D7"),
     ),
     Rule(
         "work-order", "work-orders", "work-order", "session", "task",
-        template_id=TASK_TEMPLATE,
+        template_id=MIG_TASK_TEMPLATE,
         title_fields=("title", "id"),
         confidence="high",
         rationale="work-order → 任务 session（01 §2.10.10 已闭合）：title→标题，goal/acceptance→段落。",
@@ -382,7 +384,7 @@ RULES: tuple[Rule, ...] = (
         parent_field="round", parent_domain="ledger",
         confidence="high",
         rationale="复盘 = 话题 session（B2）；changes[] 的 w-#### 引用降为 progress 段落锚点。",
-        degradations=("D10",),
+        degradations=("D2", "D10"),
     ),
     Rule(
         "ledger.correction", "ledger", "ledger-correction", "session", "topic",
@@ -419,7 +421,7 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         "ledger.decision", "ledger", "ledger-decision", "session", "task",
-        template_id=TASK_TEMPLATE,
+        template_id=MIG_TASK_TEMPLATE,
         title_fields=("rationale", "target_title", "id"),
         parent_field="round", parent_domain="ledger",
         confidence="medium",
@@ -433,7 +435,7 @@ RULES: tuple[Rule, ...] = (
         parent_field="round", parent_domain="ledger",
         confidence="high",
         rationale="设计提案 = 话题 session（B9）；结构化 options 有意退役。",
-        degradations=("D13",),
+        degradations=("D2", "D13"),
     ),
     Rule(
         "ledger.design_decision", "ledger", "ledger-design-decision", "append", "topic",
@@ -441,13 +443,14 @@ RULES: tuple[Rule, ...] = (
         append_part="body", ref_field="proposal", ref_domain="ledger",
         confidence="high",
         rationale="设计拍板 = 追加到对应提案话题的正文（B10）；selected_options 不重建。",
-        degradations=("D13",),
+        degradations=("D1", "D13"),
     ),
     Rule(
         "ledger.design_artifact", "ledger", "ledger-design-artifact", "material", "material",
         title_fields=("title", "summary", "id"), files_from="record_path",
         confidence="high",
         rationale="设计工件 = File + 材料库（B11）。",
+        degradations=("D1",),
     ),
     Rule(
         "output.output", "outputs", "outputs", "aggregate", "audit",
@@ -464,7 +467,7 @@ RULES: tuple[Rule, ...] = (
         title_fields=("id",),
         confidence="medium",
         rationale="复核记录同进输出台账 progress；output↔review 一对多关系降级为行叙述。",
-        degradations=("D1", "D2", "D14"),
+        degradations=("D1", "D2", "D3", "D14"),
     ),
     Rule(
         "output.legacy-record", "outputs-legacy", "outputs-legacy", "preserved", "preserved",
@@ -491,6 +494,191 @@ RULES: tuple[Rule, ...] = (
 
 RULE_BY_KIND: dict[str, Rule] = {rule.kind: rule for rule in RULES}
 
+#: 记录字段 → 新实体段落的映射（P1-2 载荷落盘）。
+#: 每个 kind 一个 dict：``{part: (field, ...)}``；apply 只写**非空**字段。
+#: 段落以模板实际 parts 为准——话题/互动/调查只有 abstract/body/archive，
+#: 任务入口才有 goal/progress/conclusions；字段映射据此选 part。
+BODY_FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
+    "cycle.agreement": {
+        "body": (
+            "question", "purpose", "audience", "scope", "out_of_scope",
+            "as_of", "acceptance", "status", "approval", "at",
+        )
+    },
+    "cycle.round": {"progress": ("trigger", "questions", "agreement", "at")},
+    "cycle.question": {"body": ("text", "agreement", "round", "at")},
+    "cycle.discussion": {
+        "body": ("author", "feedback", "questions", "disposition", "materials", "at")
+    },
+    "cycle.action": {
+        "goal": ("task",),
+        "progress": ("domain", "owner", "round", "question", "discussion", "at"),
+    },
+    "cycle.answer": {
+        "body": ("status", "summary", "limitations", "question", "round", "materials", "at")
+    },
+    "cycle.outcome": {
+        "conclusions": ("status", "summary", "action", "materials", "at")
+    },
+    "cycle.round_close": {
+        "progress": ("summary", "unresolved", "round", "at")
+    },
+    "cycle.presentation": {
+        "progress": (
+            "round", "agreement", "content", "layout", "output",
+            "preview", "renderer", "visual_review", "at",
+        )
+    },
+    "search-query": {"progress": ("ts", "tool", "query", "locator", "source")},
+    "finding.claim": {
+        "progress": (
+            "statement", "confidence", "evidence", "counter_evidence", "conflicts",
+            "scope", "as_of", "status", "supersedes", "first_asserted",
+            "last_reviewed", "owner",
+        )
+    },
+    "finding.fact": {
+        "progress": (
+            "metric", "value", "unit", "period", "definition", "evidence",
+            "as_of", "frozen_at", "supersedes", "revision_note",
+        )
+    },
+    "finding.conflict": {
+        "progress": ("topic", "positions", "resolution", "rationale", "owner")
+    },
+    "work-order": {
+        "goal": ("goal", "scope", "out_of_scope", "status", "created"),
+        "conclusions": ("acceptance",),
+        "body": ("references", "owner_workspace"),
+    },
+    "work-model.item": {
+        "progress": (
+            "title", "goal", "status", "progress", "outcomes", "blockers",
+            "next_steps", "materials",
+        )
+    },
+    "brief-inbox-entry": {
+        "body": ("type", "round", "summary", "narrative", "items", "next_steps")
+    },
+    "ledger.round": {"progress": ("goal", "at")},
+    "ledger.question": {"body": ("text", "priority", "why", "round", "at")},
+    "ledger.review": {
+        "body": (
+            "summary", "changes", "gaps", "materials", "round",
+            "model_sha256", "at",
+        )
+    },
+    "ledger.correction": {
+        "body": ("target", "summary", "materials", "round", "model_sha256", "at")
+    },
+    "ledger.alignment": {
+        "body": (
+            "summary", "confirmed", "disputed", "unknown", "next_steps",
+            "materials", "round", "at",
+        )
+    },
+    "ledger.answer": {
+        "body": ("status", "summary", "limitations", "question", "round", "materials", "at")
+    },
+    "ledger.snapshot": {
+        "progress": ("label", "path", "sha256", "project", "round", "at")
+    },
+    "ledger.decision": {
+        "conclusions": (
+            "decision", "rationale", "resume_when", "actor", "target_topic",
+            "target_title", "materials", "round", "at",
+        )
+    },
+    "ledger.design_proposal": {
+        "body": (
+            "title", "problem", "constraints", "options", "recommendation",
+            "risks", "tbd", "related_work_items", "materials", "round",
+            "proposed_by", "at",
+        )
+    },
+    "ledger.design_decision": {
+        "body": (
+            "outcome", "rationale", "selected_options", "conditions",
+            "decided_by", "proposal", "materials", "round", "at",
+        )
+    },
+    "output.output": {
+        "progress": (
+            "type", "format", "report", "request", "plan", "layout",
+            "artifact", "preview", "renderer", "source_snapshots", "at",
+        )
+    },
+    "output.review": {
+        "progress": (
+            "type", "output", "status", "reviewed", "preview", "mode",
+            "reviewer", "notes", "at",
+        )
+    },
+}
+
+#: 字段人读标签（写正文时加粗显示；缺省用字段名）。
+FIELD_LABELS: dict[str, str] = {
+    "question": "问题", "purpose": "目的", "audience": "受众",
+    "scope": "范围", "out_of_scope": "范围外", "as_of": "截至",
+    "acceptance": "验收标准", "status": "状态", "approval": "批准",
+    "trigger": "触发", "questions": "问题清单", "agreement": "约定",
+    "text": "内容", "round": "轮次", "author": "作者", "feedback": "反馈",
+    "disposition": "去向", "materials": "材料", "task": "任务", "domain": "领域",
+    "owner": "负责人", "discussion": "讨论", "summary": "摘要",
+    "limitations": "局限", "action": "动作", "unresolved": "未决",
+    "content": "内容件", "layout": "版式件", "output": "输出件",
+    "preview": "预览", "renderer": "渲染器", "visual_review": "视觉复核",
+    "ts": "时间", "tool": "工具", "query": "查询", "locator": "定位",
+    "source": "来源", "statement": "断言", "confidence": "置信度",
+    "evidence": "证据", "counter_evidence": "反证", "conflicts": "冲突",
+    "supersedes": "取代", "first_asserted": "首次断言", "last_reviewed": "最近复核",
+    "metric": "指标", "value": "值", "unit": "单位", "period": "周期",
+    "definition": "定义", "frozen_at": "冻结于", "revision_note": "修订说明",
+    "topic": "主题", "positions": "各方立场", "resolution": "处置",
+    "rationale": "理由", "goal": "目标", "created": "创建",
+    "references": "引用", "owner_workspace": "所属工作区", "progress": "进展",
+    "outcomes": "成果", "blockers": "阻塞", "next_steps": "下一步",
+    "type": "类型", "narrative": "叙述", "items": "条目",
+    "priority": "优先级", "why": "缘由", "changes": "改动",
+    "gaps": "缺口", "model_sha256": "模型摘要", "target": "对象",
+    "confirmed": "已确认", "disputed": "有争议", "unknown": "未知",
+    "path": "路径", "sha256": "sha256", "project": "项目",
+    "decision": "决定", "resume_when": "恢复条件", "target_topic": "目标主题",
+    "target_title": "目标标题", "problem": "问题", "constraints": "约束",
+    "options": "选项", "recommendation": "建议", "risks": "风险", "tbd": "待定",
+    "related_work_items": "相关工作条目", "outcome": "结果",
+    "selected_options": "选中项", "conditions": "条件", "decided_by": "决定人",
+    "proposal": "提案", "format": "格式", "report": "报告", "request": "请求",
+    "plan": "计划", "artifact": "工件", "reviewed": "已复核", "mode": "模式",
+    "reviewer": "复核人", "notes": "备注", "source_snapshots": "来源快照",
+    "title": "标题", "kind": "种类", "role": "角色", "authority": "权威性",
+    "verification": "核验", "label": "标签", "source_type": "来源类型",
+    "publisher": "出版方", "evidence_grade": "证据等级", "retrieved_at": "获取时间",
+    "proposed_by": "提案人", "created_by": "创建人",
+}
+
+#: 网络节点 props 要写哪些记录字段（P1-2 第 4 点 / D8 意图落地）。
+NODE_PROPS_FIELDS: dict[str, tuple[str, ...]] = {
+    "source": (
+        "source_type", "publisher", "locator", "evidence_grade", "retrieved_at", "title",
+    ),
+    "provided-input": ("role", "authority", "verification", "path"),
+    "cycle.artifact": ("label", "path", "sha256"),
+    "ledger.design_artifact": ("kind", "title", "summary", "path", "sha256", "created_by"),
+    "finding.claim": (
+        "confidence", "evidence", "counter_evidence", "conflicts", "scope", "status", "owner",
+    ),
+    "finding.fact": ("metric", "value", "unit", "period", "definition", "evidence", "as_of"),
+    "finding.conflict": ("positions", "resolution", "rationale", "owner"),
+    "ledger.decision": ("actor", "decision", "resume_when"),
+}
+
+#: preserved 分组 category → preserve_tree label（plan/apply 共用）
+PRESERVED_GROUP_LABELS: dict[str, str] = {
+    "outputs-legacy": "v0-outputs-legacy",
+    "dialect": "v0-dialect",
+}
+
 
 def rule_for(kind: str) -> Rule | None:
     return RULE_BY_KIND.get(kind)
@@ -501,7 +689,12 @@ def degradation_list(ids: tuple[str, ...]) -> list[dict[str, str]]:
 
 
 __all__ = [
+    "BODY_FIELDS",
     "DEGRADATIONS",
+    "FIELD_LABELS",
+    "MIG_TASK_TEMPLATE",
+    "NODE_PROPS_FIELDS",
+    "PRESERVED_GROUP_LABELS",
     "RULES",
     "RULE_BY_KIND",
     "RULES_SCHEMA",

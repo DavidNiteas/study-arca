@@ -4,9 +4,19 @@
 
 - :func:`study_arca.entity.instantiate.instantiate` —— 建 session/component；
 - :func:`study_arca.entity.page.attach_file` —— 挂材料/工件字节；
-- :func:`study_arca.entity.page.write_body` —— 追加定论/进展；
+- :func:`study_arca.entity.page.write_body` —— 写记录载荷/追加定论；
 - :func:`study_arca.network.ops.add_node` —— 来源/材料/断言/gap 节点；
 - :func:`study_arca.migrate.preserve.preserve_tree` —— 原字节子树打包。
+
+P1-1 两阶段执行
+---------------
+
+1. **骨架阶段**：遍历方案全部组，只建 session/aggregate/material 容器，**不挂 parent、
+   不写引用**——此时不依赖任何父实体是否已出现。
+2. **关系与载荷阶段**：统一挂 parent（物理 MovePage + 卡 parent 字段）、写记录载荷、
+   追加定论、加网络节点。此时全部实体已存在，父链解析必然成功。
+   「两阶段后仍解析不到」→ 该条进报告 ``low_confidence``（``parent_unresolved``）
+   并在实体上留 progress/body 注记，不静默丢失。
 
 幂等与断点续做
 --------------
@@ -14,7 +24,8 @@
 - **alias 查重**：每个 v0 记录建实体前先查项目 alias 表；已登记即跳过（不重建）。
 - **确定性 id**：实体 id = ``前缀-记录日期-slug``（slug 含 category+legacy_id），
   即使崩溃发生在「instantiate 之后、alias 落盘之前」，续跑也能按 id 反查并补登记。
-- **追加内容带 marker**：``<!-- legacy:<domain>:<id> -->``；重复执行不重复写。
+- **记录载荷带 marker**：``<!-- legacy:<domain>:<id> -->``（按 part 分别检查），
+  重复执行不重复写。
 - **material/preserved 复用同名 File**：``put_file``/``attach_file`` 同名更新同一
   FileId，字节相同则物理内容不变。
 """
@@ -24,7 +35,11 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable
+
+from arca_wiki.adapters.filesystem import backend as wiki_backend
+from arca_wiki.core.errors import CommandRejected
+from arca_wiki.core.space import commands as wiki_commands
 
 from .. import arca as arca_ops
 from .. import refs
@@ -39,6 +54,12 @@ from .alias import AliasTable
 from .plan import PLAN_SCHEMA
 from .preserve import preserve_tree
 from .report import REPORT_SCHEMA
+from .v0.rules import (
+    BODY_FIELDS,
+    FIELD_LABELS,
+    NODE_PROPS_FIELDS,
+    PRESERVED_GROUP_LABELS,
+)
 
 REPORT_GENERATOR = "study_arca.migrate.apply"
 
@@ -55,6 +76,24 @@ BUILTIN_ORDER = (
     "cmp-materials",
 )
 
+#: 迁移器本地任务入口（P3-12）：只带 task 特征，不贴 survey/material。
+MIG_TASK_DATA = {
+    "schema": "arca.session-template/1",
+    "id": "stp-mig-task",
+    "name": "迁移任务（仅 task 特征）",
+    "description": "P4.2 迁移专用任务入口：抽象/正文/归档骨架 + task 的 goal/progress/conclusions 三段；不预铺 survey/material。",
+    "version": "1",
+    "entity_kind": "session",
+    "role": "entry",
+    "tag": "task",
+    "features": ["tst-task@1"],
+    "sections": [
+        {"part": "abstract", "required": True, "page_policy": "inline", "title": "摘要"},
+        {"part": "body", "required": True, "page_policy": "inline", "title": "正文"},
+        {"part": "archive", "required": False, "page_policy": "inline", "title": "归档"},
+    ],
+}
+
 #: aggregate 共享 session 的标题/slug（稳定，可复现）
 SHARED_SESSIONS = {
     "findings": ("v0 断言与事实（迁移台账）", "v0-findings"),
@@ -64,14 +103,6 @@ SHARED_SESSIONS = {
     "cycle-presentation": ("v0 呈现与复核（迁移台账）", "v0-presentations"),
     "source-audit": ("v0 检索审计（迁移台账）", "v0-search-audit"),
 }
-
-#: preserved 分组 category → preserve_tree label
-PRESERVED_LABELS = {
-    "outputs-legacy": "v0-outputs-legacy",
-    "dialect": "v0-dialect",
-}
-
-_CREATED = 0
 
 
 class ApplyError(RuntimeError):
@@ -113,28 +144,44 @@ def _space_ref(target: Any) -> refs.SpaceRef:
     return refs.SpaceRef(root=root.resolve(), space_id=space_id, short_name=root.name)
 
 
-def _project_date_slug(v0_project_id: str, created_at: str | None) -> tuple[datetime, str]:
-    m = __import__("re").match(r"^p-(\d{8})-(.+)$", v0_project_id)
-    if m:
+def _project_date_slug(plan_project: dict, created_at: str | None) -> tuple[datetime, str]:
+    """项目日期/ slug：**优先 v0 真实 project.json id**（P2-3）。
+
+    目录名与 project_json_id 可能不同（MetaEngine 的目录名带后缀）；真实 id 含正确
+    日期，必须优先，否则会合成出「双日期」项目 id 且 alias 对不上。
+    """
+
+    candidates = [plan_project.get("project_json_id"), plan_project.get("project_id")]
+    for v0_id in candidates:
+        if not isinstance(v0_id, str):
+            continue
+        match = __import__("re").match(r"^p-(\d{8})-(.+)$", v0_id)
+        if not match:
+            continue
         try:
-            stamp = datetime.strptime(m.group(1), "%Y%m%d")
+            stamp = datetime.strptime(match.group(1), "%Y%m%d")
         except ValueError:
-            stamp = None
-        if stamp is not None:
-            slug = m.group(2).strip().lower()
-            if __import__("re").match(r"^[a-z0-9][a-z0-9-]{0,63}$", slug):
-                return stamp, slug
+            continue
+        slug = match.group(2).strip().lower()
+        if __import__("re").match(r"^[a-z0-9][a-z0-9-]{0,63}$", slug):
+            return stamp, slug
     if created_at:
         try:
-            return datetime.fromisoformat(created_at[:10]), refs.slugify(v0_project_id)
+            return datetime.fromisoformat(created_at[:10]), refs.slugify(
+                str(plan_project.get("project_id") or "project")
+            )
         except ValueError:
             pass
-    return datetime(2026, 12, 3), refs.slugify(v0_project_id)
+    return datetime(2026, 12, 3), refs.slugify(
+        str(plan_project.get("project_id") or "project")
+    )
 
 
-def _ensure_project(space: refs.SpaceRef, project_plan: dict, plan_project: dict) -> tuple[refs.ProjectRef, bool, datetime]:
+def _ensure_project(
+    space: refs.SpaceRef, plan_project: dict
+) -> tuple[refs.ProjectRef, bool, datetime]:
     v0_id = plan_project["project_id"]
-    stamp, slug = _project_date_slug(v0_id, (plan_project.get("v0_git") or {}).get("created"))
+    stamp, slug = _project_date_slug(plan_project, None)
     expected_id = f"p-{stamp:%Y%m%d}-{slug}"
     root = space.root / expected_id
     if (root / "record.json").is_file():
@@ -156,7 +203,7 @@ def _builtin_dir() -> Path:
     raise ApplyError("找不到内置模板目录（templates/builtin）")
 
 
-def _register_builtins(project: refs.ProjectRef) -> list[dict]:
+def _register_templates(project: refs.ProjectRef) -> list[dict]:
     registry = TemplateRegistry(project=project)
     base = _builtin_dir()
     receipts: list[dict] = []
@@ -167,12 +214,25 @@ def _register_builtins(project: refs.ProjectRef) -> list[dict]:
         template = template_mod.parse_template(
             json.loads(path.read_text(encoding="utf-8"))
         )
-        target = registry.dir_for("project") / template_mod.filename_for(template.template_id, template.version)
+        target = registry.dir_for("project") / template_mod.filename_for(
+            template.template_id, template.version
+        )
         if target.is_file():
             receipts.append({"template_id": template.template_id, "registered": False})
             continue
         receipts.append(
             {**registry.register(template, level="project"), "registered": True}
+        )
+    # 迁移器本地任务入口（P3-12），不作为产品内置模板发布
+    mig_task = template_mod.parse_template(MIG_TASK_DATA)
+    target = registry.dir_for("project") / template_mod.filename_for(
+        mig_task.template_id, mig_task.version
+    )
+    if target.is_file():
+        receipts.append({"template_id": mig_task.template_id, "registered": False})
+    else:
+        receipts.append(
+            {**registry.register(mig_task, level="project"), "registered": True}
         )
     return receipts
 
@@ -193,7 +253,7 @@ def _resolve_entity(project: refs.ProjectRef, entity_id: str):
         return None
 
 
-def _resolve_alias_ref(project: refs.ProjectRef, table: AliasTable, new_ref: str | None):
+def _resolve_alias_ref(project: refs.ProjectRef, new_ref: str | None):
     if not new_ref:
         return None
     if new_ref.startswith(("ses-", "task-", "sec-", "ch-", "bk-")):
@@ -205,10 +265,10 @@ def _parent_ref(project: refs.ProjectRef, table: AliasTable, item: dict):
     parent = item.get("parent")
     if not parent:
         return None
-    entry = table.get(parent["domain"], parent["legacy_id"])
+    entry = table.get(parent["domain"], parent["legacy_id"], kind="session")
     if entry is None:
         return None
-    return _resolve_alias_ref(project, table, entry["new_ref"])
+    return _resolve_alias_ref(project, entry["new_ref"])
 
 
 def _marker(domain: str, legacy_id: str) -> str:
@@ -223,7 +283,9 @@ def _part_body(text: str, part: str, title: str | None) -> str:
         if not stripped.startswith("## "):
             continue
         content = stripped[3:].strip()
-        if f"{{#{part}}}" in content or (title and content.replace(f"{{#{part}}}", "").strip().startswith(title)):
+        if f"{{#{part}}}" in content or (
+            title and content.replace(f"{{#{part}}}", "").strip().startswith(title)
+        ):
             start = index
             break
     if start is None:
@@ -251,6 +313,25 @@ def _display_title(entity: Any, card: dict, part: str) -> str:
     return template_mod.DEFAULT_TITLES.get(part, part)
 
 
+def _append_block(entity: Any, part: str, block: str) -> bool:
+    """把 block 追加到实体某 part；该 part 已有 legacy marker 即 no-op。"""
+
+    card = card_mod.load_card(entity)
+    descriptor = card["parts"].get(part)
+    if descriptor is None:
+        return False
+    space = entity.project_ref.space_ref
+    current = page_mod.read_page_text(space, descriptor["page_id"])
+    title = _display_title(entity, card, part)
+    body = _part_body(current, part, title)
+    # 该 part 已有本块头 marker → 已写过，幂等跳过
+    if body and "<!-- legacy:" in body and block.splitlines()[0] in body:
+        return False
+    updated = (body.rstrip() + "\n" + block).strip() if body.strip() else block
+    page_mod.write_body(entity, updated + "\n", part=part)
+    return True
+
+
 def _append_line(entity: Any, part: str, line: str) -> dict:
     card = card_mod.load_card(entity)
     descriptor = card["parts"].get(part)
@@ -267,19 +348,171 @@ def _append_line(entity: Any, part: str, line: str) -> dict:
     return receipt
 
 
-def _material_name(path: str) -> str:
-    name = path.replace("/", "__").replace("\\", "__")
-    if len(name) <= 110:
-        return name
+def _format_value(field: str, value: Any) -> str:
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    if field == "approval" and isinstance(value, dict):
+        actor = value.get("actor", "")
+        statement = value.get("statement", "")
+        return f"批准人：{actor}｜声明：{statement}"
+    if field == "visual_review" and isinstance(value, dict):
+        parts = [
+            f"{label}={value.get(key)}"
+            for key, label in (
+                ("status", "状态"),
+                ("viewed", "已查看"),
+                ("reviewer", "复核人"),
+                ("mode", "模式"),
+                ("notes", "说明"),
+            )
+            if value.get(key) not in (None, "")
+        ]
+        return "；".join(parts)
+    if isinstance(value, list):
+        return "；".join(
+            _format_value(field, item) if not isinstance(item, dict) else json.dumps(item, ensure_ascii=False)
+            for item in value
+        )
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value).replace("\n", " ").strip()
+
+
+def _payload_block(item: dict, part: str, fields: tuple[str, ...]) -> str:
+    data = item.get("payload")
+    if not isinstance(data, dict):
+        return ""
+    lines = [
+        _marker(item["domain"], item["legacy_id"]),
+        f"### v0 {item['kind']} `{item['legacy_id']}`",
+    ]
+    for field in fields:
+        value = data.get(field)
+        if value in (None, "", [], {}):
+            continue
+        label = FIELD_LABELS.get(field, field)
+        lines.append(f"- **{label}**：{_format_value(field, value)}")
+    if len(lines) <= 2:
+        return ""
+    return "\n".join(lines)
+
+
+def _write_payload(entity: Any, item: dict, *, only_part: str | None = None) -> list[str]:
+    written: list[str] = []
+    for part, fields in BODY_FIELDS.get(item["kind"], {}).items():
+        if only_part is not None and part != only_part:
+            continue
+        block = _payload_block(item, part, fields)
+        if block and _append_block(entity, part, block):
+            written.append(part)
+    return written
+
+
+def _node_props(item: dict) -> dict[str, Any]:
+    data = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+    props: dict[str, Any] = {
+        "legacy_domain": item.get("domain"),
+        "legacy_id": item.get("legacy_id"),
+        "kind": item.get("kind"),
+        "source": item.get("source"),
+    }
+    for field in NODE_PROPS_FIELDS.get(item.get("kind"), ()):
+        value = data.get(field)
+        if value not in (None, "", [], {}):
+            props[field] = value
+    return props
+
+
+def _attach_parent(entity: Any, parent: Any) -> Any:
+    """P1-1 第二阶段：把已建 session 物理挂到父 session 根页下。"""
+
+    card = card_mod.load_card(entity)
+    current_parent = card.get("parent") or {}
+    if current_parent.get("session_id") == parent.entity_id:
+        return entity
+    space = entity.project_ref.space_ref
+    model, page_paths = _substrate.load_model(space)
+    child_page = _substrate.owner_page_id(space, page_paths, entity.root)
+    parent_page = _substrate.owner_page_id(space, page_paths, parent.root)
+    if child_page is None or parent_page is None:
+        raise ApplyError(
+            f"挂父失败：{entity.entity_id} 或父 {parent.entity_id} 的根页不在 Page 树"
+        )
+    child_rel = page_paths[child_page]
+    parent_rel = page_paths[parent_page]
+    new_rel = f"{parent_rel}/{entity.entity_id}" if parent_rel else entity.entity_id
+
+    card["parent"] = {"session_id": parent.entity_id, "mode": "direct"}
+    kind = card_mod.kind_spec_for(entity)
+    payload_bytes = card_mod.card_bytes(card, kind)
     import hashlib
 
-    digest = hashlib.sha256(path.encode("utf-8")).hexdigest()[:10]
-    return f"{digest}__{Path(path).name}"[:110]
+    card_record = next(
+        (
+            record
+            for record in model.files.values()
+            if record.owner_page_id == child_page and record.filename == kind.card_filename
+        ),
+        None,
+    )
+    if card_record is not None:
+        card_file_id = card_record.file_id
+    else:
+        from arca_wiki.core.identity.ids import mint_id
 
-
-def _existing_node(component: Any, domain: str, legacy_id: str) -> bool:
+        card_file_id = mint_id("file")
     try:
-        network = network_ops.model.load_network(component)
+        model, _receipt = wiki_commands.apply_command(
+            model,
+            wiki_commands.PutFile(
+                owner_page_id=child_page,
+                filename=kind.card_filename,
+                media_type="application/json",
+                size=len(payload_bytes),
+                sha256=hashlib.sha256(payload_bytes).hexdigest(),
+                file_id=card_file_id,
+            ),
+        )
+        model, _receipt = wiki_commands.apply_command(
+            model,
+            wiki_commands.MovePage(page_id=child_page, new_parent_id=parent_page),
+        )
+    except CommandRejected as exc:
+        raise ApplyError(
+            f"挂父被拒绝：{entity.entity_id} → {parent.entity_id}（{exc}）"
+        ) from exc
+    for page_id, relative in list(page_paths.items()):
+        if relative == child_rel or relative.startswith(child_rel + "/"):
+            page_paths[page_id] = new_rel + relative[len(child_rel) :]
+    try:
+        wiki_backend.save_space(
+            model,
+            str(space.root),
+            page_paths=dict(page_paths),
+            blobs={card_file_id: payload_bytes},
+            prune=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - 落盘失败必须中断（不留半移状态）
+        raise ApplyError(
+            f"挂父落盘失败：{entity.entity_id} → {parent.entity_id}（{exc}）"
+        ) from exc
+    # prune 会清掉旧页面元数据但可能留下旧 files/ 目录；显式删除旧实体根（新根已写全）
+    old_root = space.root / child_rel
+    if old_root.exists():
+        import shutil
+
+        shutil.rmtree(old_root, ignore_errors=True)
+    return refs.SessionRef(entity.entity_id, entity.project_ref, space.root / new_rel)
+
+
+def _ensure_network(entity: Any) -> None:
+    if not entity.network_path.exists():
+        network_ops.init_network(entity)
+
+
+def _existing_node(entity: Any, domain: str, legacy_id: str) -> bool:
+    try:
+        network = network_ops.model.load_network(entity)
     except Exception:  # noqa: BLE001 - 网络不存在
         return False
     for node in network.get("nodes") or []:
@@ -289,9 +522,14 @@ def _existing_node(component: Any, domain: str, legacy_id: str) -> bool:
     return False
 
 
-def _ensure_network(entity: Any) -> None:
-    if not entity.network_path.exists():
-        network_ops.init_network(entity)
+def _material_name(path: str) -> str:
+    name = path.replace("/", "__").replace("\\", "__")
+    if len(name) <= 110:
+        return name
+    import hashlib
+
+    digest = hashlib.sha256(path.encode("utf-8")).hexdigest()[:10]
+    return f"{digest}__{Path(path).name}"[:110]
 
 
 def _get_or_create_session(
@@ -303,13 +541,13 @@ def _get_or_create_session(
     title: str,
     slug: str,
     parent: Any = None,
-    anchor: tuple[str, str] | None = None,
+    anchor: tuple[str, str, str] | None = None,
 ) -> tuple[Any, bool]:
     """按 alias → 确定性 id → instantiate 的顺序拿一个 session（幂等）。"""
 
     if anchor is not None:
-        entry = table.get(anchor[0], anchor[1])
-        existing = _resolve_alias_ref(project, table, entry["new_ref"]) if entry else None
+        entry = table.get(anchor[0], anchor[1], kind=anchor[2])
+        existing = _resolve_alias_ref(project, entry["new_ref"]) if entry else None
         if existing is not None:
             return existing, True
     expected = None
@@ -321,7 +559,7 @@ def _get_or_create_session(
         existing = _resolve_entity(project, expected)
         if existing is not None:
             if anchor is not None:
-                table.add(anchor[0], anchor[1], expected, kind="aggregate-anchor")
+                table.add(anchor[0], anchor[1], expected, kind=anchor[2])
             return existing, True
     payload = entity_instantiate.instantiate(
         project,
@@ -331,45 +569,41 @@ def _get_or_create_session(
         parent=parent,
         date=datetime.fromisoformat(item["date"]),
     )
-    ref = refs.SessionRef(
-        payload["session_id"], project, Path(payload["session_ref"])
-    )
+    ref = refs.SessionRef(payload["session_id"], project, Path(payload["session_ref"]))
     if anchor is not None:
-        table.add(anchor[0], anchor[1], payload["session_id"], kind="aggregate-anchor")
+        table.add(anchor[0], anchor[1], payload["session_id"], kind=anchor[2])
     return ref, False
 
 
 def _ensure_materials(
     project: refs.ProjectRef, table: AliasTable, item: dict
-) -> Any:
+) -> tuple[Any, Any, bool, bool]:
     """材料库容器（宿主任务 session + cmp-materials 组件），幂等。"""
 
-    host, _ = _get_or_create_session(
+    host, host_reused = _get_or_create_session(
         project,
         table,
         item=item,
         template_id="stp-task-survey-material",
         title="v0 迁移材料与工件",
         slug="v0-materials-host",
-        anchor=("group", "materials-host"),
+        anchor=("group", "materials-host", "aggregate-anchor"),
     )
-    entry = table.get("group", "materials")
+    entry = table.get("group", "materials", kind="materials-component")
     if entry is not None:
-        existing = _resolve_alias_ref(project, table, entry["new_ref"])
+        existing = _resolve_alias_ref(project, entry["new_ref"])
         if existing is not None:
-            return existing
+            return existing, host, False, False
     expected = None
     try:
-        expected = _entity_id(
-            project, {**item, "slug": "v0-materials"}, "cmp-materials"
-        )
+        expected = _entity_id(project, {**item, "slug": "v0-materials"}, "cmp-materials")
     except Exception:  # noqa: BLE001
         pass
     if expected:
         existing = _resolve_entity(project, expected)
         if existing is not None:
             table.add("group", "materials", expected, kind="materials-component")
-            return existing
+            return existing, host, False, False
     payload = entity_instantiate.add_component(
         host,
         template_id="cmp-materials",
@@ -381,11 +615,44 @@ def _ensure_materials(
         payload["session_id"], project, Path(payload["session_ref"])
     )
     table.add("group", "materials", payload["session_id"], kind="materials-component")
-    return component
+    return component, host, not host_reused, True
 
 
 def _record_line(item: dict) -> str:
     return f"- `{item['legacy_id']}` {item['title']} {_marker(item['domain'], item['legacy_id'])}"
+
+
+def _low_entry(project_id: str, item: dict, reason: str) -> dict:
+    return {
+        "project_id": project_id,
+        "domain": item.get("domain"),
+        "legacy_id": item.get("legacy_id"),
+        "kind": item.get("kind"),
+        "source": item.get("source"),
+        "reason": reason,
+    }
+
+
+def _tick(counter: dict, fail_after: int | None, item: dict) -> None:
+    counter["value"] += 1
+    if fail_after is not None and counter["value"] >= fail_after:
+        raise ApplyError(
+            f"注入失败（fail_after={fail_after}，最后创建 {item.get('legacy_id')}）"
+        )
+
+
+def _entity_row(group: dict, item: dict, entity: Any, *, created: bool, lineage: str) -> dict:
+    return {
+        "group_id": group["group_id"],
+        "legacy_id": item.get("legacy_id") if item else None,
+        "entity_kind": getattr(entity, "kind", "session"),
+        "entity_id": entity.entity_id,
+        "entity_ref": str(entity.root),
+        "template_id": group["target"].get("template_id"),
+        "lineage": lineage,
+        "created": created,
+        "skipped": not created,
+    }
 
 
 def apply(
@@ -401,7 +668,8 @@ def apply(
 
     ``fail_after`` 仅测试用：成功创建 N 个实体后抛出 :class:`ApplyError`，
     验证「中断 → 续做」不会重复建实体。``include_preserved=False`` 可跳过
-    大目录树打包（局部迁移测试用）。
+    大目录树打包（局部迁移测试用）；被跳过的 preserved 记录**不计入**
+    ``records_accounted``，单独进 ``records_excluded_preserved``（P2-4）。
     """
 
     data = _load_plan(plan)
@@ -432,12 +700,14 @@ def apply(
         fixture_project = fixture / v0_project_id
         if not fixture_project.is_dir():
             raise ApplyError(f"fixture 中找不到项目：{fixture_project}")
-        project, project_created, stamp = _ensure_project(space, plan_project, plan_project)
-        templates = _register_builtins(project)
+        project, project_created, stamp = _ensure_project(space, plan_project)
+        templates = _register_templates(project)
         table = AliasTable.load(project)
         table.add("project", v0_project_id, project.project_id, kind="project")
         table.save()
 
+        groups = groups_by_project.get(v0_project_id, [])
+        plan_low = list(low_by_project.get(v0_project_id, []))
         project_report: dict[str, Any] = {
             "v0_project_id": v0_project_id,
             "project_id": project.project_id,
@@ -445,48 +715,52 @@ def apply(
             "project_created": project_created,
             "created_at": stamp.date().isoformat(),
             "templates": templates,
+            "groups": [
+                {
+                    "group_id": group["group_id"],
+                    "category": group["category"],
+                    "mode": group["target"]["mode"],
+                    "confidence": group["confidence"],
+                    "rationale": group["rationale"],
+                    "record_count": group["source"]["record_count"],
+                }
+                for group in groups
+            ],
             "entities": [],
             "appends": [],
             "materials": [],
             "preserved": [],
+            "low_confidence": plan_low,
         }
-        group_sessions: dict[str, Any] = {}
+        material_reported = False
 
-        for group in groups_by_project.get(v0_project_id, []):
+        # ------------------------------------------------------------------
+        # 阶段 A：只建骨架（session / aggregate / material 容器），不挂 parent
+        # ------------------------------------------------------------------
+        for group in groups:
             target = group["target"]
             mode = target["mode"]
-            if mode == "project":
+            if mode not in ("session", "aggregate", "material"):
                 continue
             if progress:
                 progress(
                     {
-                        "phase": "group",
+                        "phase": f"skeleton:{mode}",
                         "project_id": v0_project_id,
                         "group_id": group["group_id"],
-                        "mode": mode,
                         "records": group["source"]["record_count"],
                     }
                 )
             if mode == "session":
                 for item in group["per_record"]:
-                    entry = table.get(item["domain"], item["legacy_id"])
+                    entry = table.get(item["domain"], item["legacy_id"], kind="session")
                     if entry is not None:
-                        existing = _resolve_alias_ref(project, table, entry["new_ref"])
+                        existing = _resolve_alias_ref(project, entry["new_ref"])
                         if existing is not None:
                             project_report["entities"].append(
-                                {
-                                    "group_id": group["group_id"],
-                                    "legacy_id": item["legacy_id"],
-                                    "entity_kind": getattr(existing, "kind", "session"),
-                                    "entity_id": existing.entity_id,
-                                    "entity_ref": str(existing.root),
-                                    "template_id": target["template_id"],
-                                    "created": False,
-                                    "skipped": True,
-                                }
+                                _entity_row(group, item, existing, created=False, lineage=target["lineage"])
                             )
                             continue
-                    parent = _parent_ref(project, table, item)
                     entity, reused = _get_or_create_session(
                         project,
                         table,
@@ -494,25 +768,116 @@ def apply(
                         template_id=target["template_id"],
                         title=item["title"],
                         slug=item["slug"],
-                        parent=parent,
+                        parent=None,
                     )
                     table.add(item["domain"], item["legacy_id"], entity.entity_id, kind="session")
-                    _tick(created_counter, fail_after, item)
+                    if not reused:
+                        _tick(created_counter, fail_after, item)
+                    project_report["entities"].append(
+                        _entity_row(group, item, entity, created=not reused, lineage=target["lineage"])
+                    )
+            elif mode == "aggregate":
+                shared = target.get("shared") or target.get("label") or group["category"]
+                first = group["per_record"][0]
+                title, slug = SHARED_SESSIONS.get(shared, (f"v0 {shared}（迁移台账）", f"v0-{shared}"))
+                entity, reused = _get_or_create_session(
+                    project,
+                    table,
+                    item=first,
+                    template_id=target["template_id"],
+                    title=title,
+                    slug=slug,
+                    anchor=("group", shared, "aggregate-anchor"),
+                )
+                if not reused:
+                    _tick(created_counter, fail_after, first)
+                    project_report["entities"].append(
+                        _entity_row(group, None, entity, created=True, lineage=target["lineage"])
+                    )
+            elif mode == "material":
+                component, host, host_created, component_created = _ensure_materials(
+                    project, table, group["per_record"][0]
+                )
+                if not material_reported and (host_created or component_created):
                     project_report["entities"].append(
                         {
                             "group_id": group["group_id"],
-                            "legacy_id": item["legacy_id"],
+                            "legacy_id": None,
                             "entity_kind": "session",
-                            "entity_id": entity.entity_id,
-                            "entity_ref": str(entity.root),
-                            "template_id": target["template_id"],
-                            "created": not reused,
-                            "skipped": reused,
+                            "entity_id": host.entity_id,
+                            "entity_ref": str(host.root),
+                            "template_id": "stp-task-survey-material",
+                            "lineage": "material",
+                            "created": host_created,
+                            "skipped": not host_created,
                         }
                     )
+                    project_report["entities"].append(
+                        {
+                            "group_id": group["group_id"],
+                            "legacy_id": None,
+                            "entity_kind": "session",
+                            "entity_id": component.entity_id,
+                            "entity_ref": str(component.root),
+                            "template_id": "cmp-materials",
+                            "lineage": "material",
+                            "created": component_created,
+                            "skipped": not component_created,
+                        }
+                    )
+                    material_reported = True
+            table.save()
+
+        # ------------------------------------------------------------------
+        # 阶段 B：统一挂 parent / 写记录载荷 / 追加 / 网络节点
+        # ------------------------------------------------------------------
+        for group in groups:
+            target = group["target"]
+            mode = target["mode"]
+            if mode == "project":
+                continue
+            if progress:
+                progress(
+                    {
+                        "phase": f"relations:{mode}",
+                        "project_id": v0_project_id,
+                        "group_id": group["group_id"],
+                        "records": group["source"]["record_count"],
+                    }
+                )
+            if mode == "session":
+                for item in group["per_record"]:
+                    entry = table.get(item["domain"], item["legacy_id"], kind="session")
+                    entity = _resolve_alias_ref(project, entry["new_ref"]) if entry else None
+                    if entity is None:
+                        raise ApplyError(
+                            f"骨架缺失：{item['domain']}:{item['legacy_id']}（阶段 A 未建）"
+                        )
+                    parent = _parent_ref(project, table, item) if item.get("parent") else None
+                    if item.get("parent") and parent is None:
+                        project_report["low_confidence"].append(
+                            _low_entry(
+                                v0_project_id,
+                                item,
+                                f"parent_unresolved：{item['parent']['domain']}:"
+                                f"{item['parent']['legacy_id']}",
+                            )
+                        )
+                        note = (
+                            f"- ⚠ parent_unresolved：`{item['parent']['domain']}:"
+                            f"{item['parent']['legacy_id']}`"
+                        )
+                        _append_block(
+                            entity,
+                            "body" if "body" in card_mod.load_card(entity)["parts"] else "progress",
+                            f"<!-- parent-unresolved:{item['domain']}:{item['legacy_id']} -->\n{note}",
+                        )
+                    elif parent is not None:
+                        entity = _attach_parent(entity, parent)
+                    _write_payload(entity, item)
             elif mode == "append":
                 for item in group["per_record"]:
-                    entry = table.get(item["domain"], item["legacy_id"])
+                    entry = table.get(item["domain"], item["legacy_id"], kind="appended")
                     if entry is not None:
                         project_report["appends"].append(
                             {
@@ -526,25 +891,22 @@ def apply(
                         )
                         continue
                     ref_info = item.get("ref") or {}
-                    target_entry = table.get(ref_info.get("domain"), ref_info.get("legacy_id"))
-                    entity = _resolve_alias_ref(project, table, target_entry["new_ref"]) if target_entry else None
-                    if entity is None:
-                        raise ApplyError(
-                            f"追加目标未落盘：{item['domain']}:{item['legacy_id']} → "
-                            f"{ref_info.get('domain')}:{ref_info.get('legacy_id')}"
-                        )
-                    part = item.get("append_part") or "body"
-                    marker = _marker(item["domain"], item["legacy_id"])
-                    space_obj = project.space_ref
-                    card = card_mod.load_card(entity)
-                    descriptor = card["parts"].get(part)
-                    current = (
-                        page_mod.read_page_text(space_obj, descriptor["page_id"])
-                        if descriptor is not None
-                        else ""
+                    target_entry = table.get(
+                        ref_info.get("domain"), ref_info.get("legacy_id"), kind="session"
                     )
-                    already = marker in current
-                    if not already:
+                    entity = _resolve_alias_ref(project, target_entry["new_ref"]) if target_entry else None
+                    if entity is None:
+                        project_report["low_confidence"].append(
+                            _low_entry(
+                                v0_project_id,
+                                item,
+                                f"追加目标未落盘：{ref_info.get('domain')}:{ref_info.get('legacy_id')}",
+                            )
+                        )
+                        continue
+                    part = item.get("append_part") or "body"
+                    written = _write_payload(entity, item, only_part=part)
+                    if not written:
                         _append_line(entity, part, _record_line(item))
                     table.add(item["domain"], item["legacy_id"], entity.entity_id, kind="appended")
                     project_report["appends"].append(
@@ -553,40 +915,18 @@ def apply(
                             "legacy_id": item["legacy_id"],
                             "target": entity.entity_id,
                             "part": part,
-                            "created": not already,
-                            "skipped": already,
-                        }
-                    )
-            elif mode == "aggregate":
-                shared = target.get("shared") or target.get("label") or group["category"]
-                first = group["per_record"][0]
-                title, slug = SHARED_SESSIONS.get(shared, (f"v0 {shared}（迁移台账）", f"v0-{shared}"))
-                entity, reused = _get_or_create_session(
-                    project,
-                    table,
-                    item=first,
-                    template_id=target["template_id"],
-                    title=title,
-                    slug=slug,
-                    anchor=("group", shared),
-                )
-                group_sessions[shared] = entity
-                if not reused:
-                    _tick(created_counter, fail_after, first)
-                    project_report["entities"].append(
-                        {
-                            "group_id": group["group_id"],
-                            "legacy_id": None,
-                            "entity_kind": "session",
-                            "entity_id": entity.entity_id,
-                            "entity_ref": str(entity.root),
-                            "template_id": target["template_id"],
                             "created": True,
                             "skipped": False,
                         }
                     )
+            elif mode == "aggregate":
+                shared = target.get("shared") or target.get("label") or group["category"]
+                anchor_entry = table.get("group", shared, kind="aggregate-anchor")
+                entity = _resolve_alias_ref(project, anchor_entry["new_ref"]) if anchor_entry else None
+                if entity is None:
+                    raise ApplyError(f"聚合 session 缺失：{shared}（阶段 A 未建）")
                 for item in group["per_record"]:
-                    entry = table.get(item["domain"], item["legacy_id"])
+                    entry = table.get(item["domain"], item["legacy_id"], kind="aggregate")
                     if entry is not None:
                         project_report["appends"].append(
                             {
@@ -599,7 +939,9 @@ def apply(
                             }
                         )
                         continue
-                    _append_if_missing(entity, item, "progress")
+                    written = _write_payload(entity, item, only_part="progress")
+                    if not written:
+                        _append_line(entity, "progress", _record_line(item))
                     if item.get("node_type"):
                         _ensure_network(entity)
                         if not _existing_node(entity, item["domain"], item["legacy_id"]):
@@ -607,12 +949,7 @@ def apply(
                                 entity,
                                 type=item["node_type"],
                                 label=item["title"],
-                                props={
-                                    "legacy_domain": item["domain"],
-                                    "legacy_id": item["legacy_id"],
-                                    "kind": item.get("kind"),
-                                    "source": item.get("source"),
-                                },
+                                props=_node_props(item),
                             )
                     table.add(item["domain"], item["legacy_id"], entity.entity_id, kind="aggregate")
                     project_report["appends"].append(
@@ -626,9 +963,12 @@ def apply(
                         }
                     )
             elif mode == "material":
-                component = _ensure_materials(project, table, group["per_record"][0])
+                entry = table.get("group", "materials", kind="materials-component")
+                component = _resolve_alias_ref(project, entry["new_ref"]) if entry else None
+                if component is None:
+                    raise ApplyError("材料库组件缺失（阶段 A 未建）")
                 for item in group["per_record"]:
-                    if table.get(item["domain"], item["legacy_id"]) is not None:
+                    if table.get(item["domain"], item["legacy_id"], kind="file") is not None:
                         project_report["materials"].append(
                             {
                                 "group_id": group["group_id"],
@@ -668,12 +1008,7 @@ def apply(
                             component,
                             type="source" if item.get("kind") == "source" else "material",
                             label=item["title"],
-                            props={
-                                "legacy_domain": item["domain"],
-                                "legacy_id": item["legacy_id"],
-                                "kind": item.get("kind"),
-                                "source_path": item.get("source"),
-                            },
+                            props={**_node_props(item), "source_path": item.get("source")},
                             refs=refs_payload,
                         )
                     new_ref = attached[0]["file_id"] if attached else component.entity_id
@@ -694,6 +1029,9 @@ def apply(
                 raise ApplyError(f"未知 target.mode：{mode!r}（{group['group_id']}）")
             table.save()
 
+        # ------------------------------------------------------------------
+        # preserved 原字节包
+        # ------------------------------------------------------------------
         if include_preserved:
             for entry in preserved_by_project.get(v0_project_id, []):
                 result = preserve_tree(
@@ -729,37 +1067,49 @@ def apply(
 
         # preserved 记录 → alias 指向 zip / 源文件包
         preserve_files = {entry["label"]: entry for entry in project_report["preserved"]}
-        for group in groups_by_project.get(v0_project_id, []):
+        for group in groups:
             if group["target"]["mode"] != "preserved":
                 continue
-            label = PRESERVED_LABELS.get(group["category"])
+            label = PRESERVED_GROUP_LABELS.get(group["category"])
             packed = preserve_files.get(label)
             for item in group["per_record"]:
-                if table.get(item["domain"], item["legacy_id"]) is not None:
+                if table.get(item["domain"], item["legacy_id"], kind="preserved") is not None:
                     continue
                 new_ref = packed["file_id"] if packed else None
                 if new_ref:
                     table.add(item["domain"], item["legacy_id"], new_ref, kind="preserved")
         table.save()
 
+        # ------------------------------------------------------------------
+        # 对账（P2-4：preserved 被跳过时不计入 accounted）
+        # ------------------------------------------------------------------
         aliases = table.entries
         by_domain: dict[str, int] = {}
         for entry in aliases:
             by_domain[entry["domain"]] = by_domain.get(entry["domain"], 0) + 1
-        covered = sum(
-            group["source"]["record_count"] for group in groups_by_project.get(v0_project_id, [])
+        group_total = sum(group["source"]["record_count"] for group in groups)
+        preserved_group_count = sum(
+            group["source"]["record_count"]
+            for group in groups
+            if group["target"]["mode"] == "preserved"
         )
-        low = low_by_project.get(v0_project_id, [])
+        excluded = 0 if include_preserved else preserved_group_count
+        accounted = group_total + len(plan_low) - excluded
+        total = plan_project.get("records") or (group_total + len(plan_low))
+        if total != group_total + len(plan_low):
+            total = group_total + len(plan_low)
         project_report["aliases"] = {
             "count": len(aliases),
             "by_domain": by_domain,
             "entries": aliases,
         }
         project_report["degradations"] = degradation_by_project.get(v0_project_id, [])
-        project_report["low_confidence"] = low
         project_report["reconciliation"] = {
-            "records_total": covered + len(low),
-            "records_accounted": covered + len(low),
+            "records_total": total,
+            "records_accounted": accounted,
+            "records_excluded_preserved": excluded,
+            "records_complete": accounted + excluded == total,
+            "records_low_confidence": len(project_report["low_confidence"]),
             "entities_created": sum(
                 1 for item in project_report["entities"] if item["created"]
             ),
@@ -770,7 +1120,7 @@ def apply(
             "materials": len(project_report["materials"]),
             "preserved_trees": len(project_report["preserved"]),
             "aliases": len(aliases),
-            "unmapped": [item["legacy_id"] for item in low],
+            "unmapped": [item["legacy_id"] for item in project_report["low_confidence"]],
         }
         project_reports.append(project_report)
 
@@ -778,6 +1128,12 @@ def apply(
         "projects": len(project_reports),
         "records_total": sum(
             item["reconciliation"]["records_total"] for item in project_reports
+        ),
+        "records_accounted": sum(
+            item["reconciliation"]["records_accounted"] for item in project_reports
+        ),
+        "records_excluded_preserved": sum(
+            item["reconciliation"]["records_excluded_preserved"] for item in project_reports
         ),
         "entities_created": sum(
             item["reconciliation"]["entities_created"] for item in project_reports
@@ -792,6 +1148,9 @@ def apply(
         ),
         "aliases": sum(item["reconciliation"]["aliases"] for item in project_reports),
     }
+    totals["records_complete"] = all(
+        item["reconciliation"]["records_complete"] for item in project_reports
+    )
     arca_ref = refs.find_ancestor_arca(space.root)
     report = {
         "schema": REPORT_SCHEMA,
@@ -812,30 +1171,11 @@ def apply(
         "projects": project_reports,
         "totals": totals,
         "degradations": data.get("degradations", []),
-        "low_confidence": data.get("low_confidence", []),
+        "low_confidence": [
+            item for project in project_reports for item in project["low_confidence"]
+        ],
     }
     return ApplyResult(report)
-
-
-def _tick(counter: dict, fail_after: int | None, item: dict) -> None:
-    counter["value"] += 1
-    if fail_after is not None and counter["value"] >= fail_after:
-        raise ApplyError(
-            f"注入失败（fail_after={fail_after}，最后创建 {item.get('legacy_id')}）"
-        )
-
-
-def _append_if_missing(entity: Any, item: dict, part: str) -> None:
-    marker = _marker(item["domain"], item["legacy_id"])
-    card = card_mod.load_card(entity)
-    descriptor = card["parts"].get(part)
-    current = (
-        page_mod.read_page_text(entity.project_ref.space_ref, descriptor["page_id"])
-        if descriptor is not None
-        else ""
-    )
-    if marker not in current:
-        _append_line(entity, part, _record_line(item))
 
 
 class ApplyResult:
@@ -877,7 +1217,7 @@ __all__ = [
     "ApplyError",
     "ApplyResult",
     "BUILTIN_ORDER",
-    "PRESERVED_LABELS",
+    "MIG_TASK_DATA",
     "SHARED_SESSIONS",
     "apply",
 ]

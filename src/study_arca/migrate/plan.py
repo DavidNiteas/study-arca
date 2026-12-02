@@ -18,11 +18,11 @@ P4.2 的核心是「LLM 提议 → 人确认 → LLM 执行」流水线的**中�
 
 from __future__ import annotations
 
-import fnmatch
+import hashlib
 import json
 import os
 from datetime import date, datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
 from .v0 import ScanResult
@@ -33,6 +33,8 @@ GENERATOR = "study_arca.migrate.plan"
 _CONFIDENCE_ORDER = {"low": 0, "medium": 1, "high": 2}
 _TITLE_LIMIT = 120
 _SLUG_LIMIT = 56
+#: RULES 顺序 = 分组输出顺序（父/被引实体先出现；apply 两阶段的双保险）
+_CATEGORY_ORDER = {rule.category: index for index, rule in enumerate(RULES)}
 
 
 class PlanError(ValueError):
@@ -144,6 +146,23 @@ def _slug_for(rule: Rule, legacy_id: str, index: int) -> str:
     return _slug_token(f"{rule.category}-{legacy_id}")
 
 
+def _synthetic_legacy_id(
+    rule: Rule, record: dict, index: int, counts: dict[tuple[str, str], int]
+) -> str:
+    """无 v0 id 的记录（unknown/search-query）的稳定合成 id（P3-14）。
+
+    哈希取**记录内容**而不是位置：输入重排不改变 id；同内容多条用出现序号兜底。
+    """
+
+    payload = json.dumps(record.get("data"), ensure_ascii=False, sort_keys=True, default=str)
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
+    key = (rule.category, digest)
+    occurrence = counts.get(key, 0) + 1
+    counts[key] = occurrence
+    suffix = "" if occurrence == 1 else f"-{occurrence}"
+    return f"{rule.category}-{digest}{suffix}"
+
+
 def _ids_by_domain(records: Iterable[dict]) -> dict[str, set[str]]:
     found: dict[str, set[str]] = {}
     for record in records:
@@ -227,6 +246,12 @@ def _preserved_entries(project: dict) -> list[dict]:
         ("v0-dev", "_dev", None, "开发治理过程件只读子树（01 §2.8；门禁原件）"),
         ("v0-dialect", "dialect", None, "方言机制退役，原文只读保留"),
         ("v0-outputs-legacy", "outputs", ["*.record.json", "*.review.json"], "outputs 双历史：遗留散文件原字节 preserved（01 §2.8）"),
+        # P1-2 保底：原始记录容器整份进 preserved（载荷落盘是主，原件是保底）
+        ("v0-cycle-records", "research", ["cycle.json"], "研究循环原始记录容器（载荷落盘的保底原件）"),
+        ("v0-ledger-records", "synthesis", ["ledger.json"], "复盘账本原始记录容器（载荷落盘的保底原件）"),
+        ("v0-findings-records", "analysis/findings", ["*.json"], "断言层原始记录（claims/facts/conflicts）"),
+        ("v0-work-model-records", "work-model", ["model.json"], "工作模型原始记录（w-####/unknowns）"),
+        ("v0-outputs-registry", "outputs", ["registry.json"], "输出登记现行权威原件（01 §2.8 正常迁移的字节保底）"),
     ]
     result: list[dict] = []
     for label, source_dir, include, reason in entries:
@@ -236,7 +261,7 @@ def _preserved_entries(project: dict) -> list[dict]:
             if item["path"].startswith(source_dir.rstrip("/") + "/")
             and (
                 include is None
-                or any(fnmatch.fnmatch(item["path"], pattern) for pattern in include)
+                or any(PurePosixPath(item["path"]).match(pattern) for pattern in include)
             )
         ]
         if not matched:
@@ -269,6 +294,7 @@ def _plan_project(project: dict) -> dict:
     groups: list[dict] = []
     low: list[dict] = []
     counters: dict[str, int] = {}
+    synthetic_counts: dict[tuple[str, str], int] = {}
     grouped: dict[str, list[tuple[Rule, dict, int]]] = {}
 
     for record in records:
@@ -289,7 +315,8 @@ def _plan_project(project: dict) -> dict:
         counters[rule.kind] = index + 1
         grouped.setdefault(rule.category, []).append((rule, record, index))
 
-    for category, items in grouped.items():
+    for category in sorted(grouped, key=lambda item: _CATEGORY_ORDER.get(item, 999)):
+        items = grouped[category]
         first_rule = items[0][0]
         rule_list = {item[0] for item in items}
         confidence = min((rule.confidence for rule in rule_list), key=_CONFIDENCE_ORDER.get)
@@ -306,7 +333,7 @@ def _plan_project(project: dict) -> dict:
         for rule, record, index in items:
             legacy_id = record.get("id")
             if not isinstance(legacy_id, str) or not legacy_id:
-                legacy_id = f"{rule.category}-{index:04d}"
+                legacy_id = _synthetic_legacy_id(rule, record, index, synthetic_counts)
             title = _title_for(rule, record, index)
             item: dict[str, Any] = {
                 "legacy_id": legacy_id,
@@ -320,6 +347,8 @@ def _plan_project(project: dict) -> dict:
                 "mode": rule.mode,
                 "node_type": rule.node_type,
                 "append_part": rule.append_part,
+                # P1-2：记录载荷随方案走（apply 写正文/节点 props 的唯一数据源）
+                "payload": record.get("data"),
             }
             if rule.mode == "material":
                 item["files"] = _files_for_record(rule, record, file_index)
@@ -351,8 +380,19 @@ def _plan_project(project: dict) -> dict:
                 if parent_id:
                     parent = {"domain": rule.parent_domain or rule.domain, "legacy_id": parent_id}
             if parent is not None and parent["legacy_id"] not in ids_by_domain.get(parent["domain"], set()):
-                item["parent_unresolved"] = parent
-                parent = None
+                # P1-1：两阶段后仍解析不到的父链 → 低置信度上报（不静默丢）
+                low.append(
+                    {
+                        "project_id": project["id"],
+                        "domain": rule.domain,
+                        "legacy_id": legacy_id,
+                        "kind": record.get("kind"),
+                        "source": record.get("source"),
+                        "reason": f"parent_unresolved：{rule.parent_field or 'round.questions'}="
+                        f"{parent['domain']}:{parent['legacy_id']}",
+                    }
+                )
+                continue
             if parent is not None:
                 item["parent"] = parent
             per_record.append(item)
@@ -400,6 +440,7 @@ def _plan_project(project: dict) -> dict:
     project_degradations = _collect_degradations(groups, project["id"], has_gate=has_gate)
     return {
         "project_id": project["id"],
+        "project_json_id": project.get("project_json_id"),
         "profile": project.get("profile"),
         "title": _as_text(
             (project_record or {}).get("data", {}).get("title") if project_record else project["id"]
@@ -508,6 +549,7 @@ def plan(snapshot: Any, *, project_ids: Iterable[str] | str | None = None) -> "M
         "projects": [
             {
                 "project_id": project["project_id"],
+                "project_json_id": project.get("project_json_id"),
                 "profile": project["profile"],
                 "title": project["title"],
                 "v0_git": project["v0_git"],
@@ -570,30 +612,63 @@ class MigrationPlan:
 
 
 def validate_plan(data: dict) -> list[str]:
-    """结构校验（返回错误清单；供 apply/report 与测试共用）。"""
+    """结构校验（返回错误清单；供 apply/report 与测试共用）。
+
+    P2-6：不止查字段存在，还查**对账三角**——各分组 ``record_count`` 求和 +
+    ``low_confidence`` 条数 == ``records_total``；且 coverage 内部三个数字自洽。
+    """
 
     errors: list[str] = []
     if not isinstance(data, dict):
         return ["plan 必须是对象"]
     if data.get("schema") != PLAN_SCHEMA:
         errors.append(f"schema 不是 {PLAN_SCHEMA}")
-    for key in ("groups", "low_confidence", "preserved", "degradations", "coverage"):
-        if not isinstance(data.get(key), list) and key != "coverage":
+    for key in ("groups", "low_confidence", "preserved", "degradations"):
+        if not isinstance(data.get(key), list):
             errors.append(f"{key} 必须是数组")
     coverage = data.get("coverage")
-    if not isinstance(coverage, dict):
-        errors.append("coverage 必须是对象")
-    else:
-        if coverage.get("records_accounted") != coverage.get("records_total"):
-            errors.append("coverage 记录未覆盖全部（records_accounted != records_total）")
-    for group in data.get("groups", []) if isinstance(data.get("groups"), list) else []:
+    groups = data.get("groups") if isinstance(data.get("groups"), list) else []
+    low = data.get("low_confidence") if isinstance(data.get("low_confidence"), list) else []
+    group_total = 0
+    for group in groups:
         for key in ("group_id", "project_id", "category", "source", "target", "confidence", "rationale"):
             if key not in group:
                 errors.append(f"group 缺字段 {key}")
         if group.get("confidence") not in ("high", "medium", "low"):
             errors.append(f"group {group.get('group_id')} confidence 非法")
-        if "per_record" not in group:
+        per_record = group.get("per_record")
+        if not isinstance(per_record, list):
             errors.append(f"group {group.get('group_id')} 缺 per_record")
+            continue
+        source = group.get("source") if isinstance(group.get("source"), dict) else {}
+        count = source.get("record_count")
+        if not isinstance(count, int) or count < 0:
+            errors.append(f"group {group.get('group_id')} record_count 非法")
+            continue
+        if count != len(per_record):
+            errors.append(
+                f"group {group.get('group_id')} record_count={count} != per_record={len(per_record)}"
+            )
+        group_total += count
+    if not isinstance(coverage, dict):
+        errors.append("coverage 必须是对象")
+        return errors
+    total = coverage.get("records_total")
+    covered = coverage.get("records_covered")
+    low_count = coverage.get("records_low_confidence")
+    accounted = coverage.get("records_accounted")
+    if covered != group_total:
+        errors.append(f"coverage.records_covered={covered} != 分组求和 {group_total}")
+    if low_count != len(low):
+        errors.append(f"coverage.records_low_confidence={low_count} != low_confidence {len(low)}")
+    if accounted != group_total + len(low):
+        errors.append(
+            f"coverage.records_accounted={accounted} != 分组求和+low={group_total + len(low)}"
+        )
+    if total != accounted:
+        errors.append(f"coverage.records_total={total} != records_accounted={accounted}（对账三角不闭合）")
+    if coverage.get("complete") is not (total == accounted):
+        errors.append("coverage.complete 与对账三角不一致")
     return errors
 
 

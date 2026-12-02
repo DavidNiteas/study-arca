@@ -113,7 +113,7 @@ class AliasTable:
             raise AliasError(f"project 必须是 ProjectRef：{project!r}")
         self.project = project
         self._entries: list[dict[str, Any]] = []
-        self._index: dict[tuple[str, str], dict[str, Any]] = {}
+        self._index: dict[tuple[str, str, str], dict[str, Any]] = {}
         for entry in entries or ():
             self._append_entry(entry, registered_at=entry.get("registered_at"))
 
@@ -141,11 +141,26 @@ class AliasTable:
 
     # -- 查 ---------------------------------------------------------------
 
-    def get(self, domain: str, legacy_id: str) -> dict[str, Any] | None:
-        return self._index.get((domain, legacy_id))
+    def get(
+        self, domain: str, legacy_id: str, *, kind: str | None = None
+    ) -> dict[str, Any] | None:
+        """查 alias；``kind`` 缺省时返回该 (domain, id) 的**第一条**（兼容旧调用）。
 
-    def resolve(self, domain: str, legacy_id: str) -> str | None:
-        entry = self.get(domain, legacy_id)
+        P3-15：键含 kind——同域同 id 的不同落点形态（session/file/preserved）不会互相碰撞；
+        需要精确匹配时显式传 ``kind``。
+        """
+
+        if kind is not None:
+            return self._index.get((domain, legacy_id, kind))
+        for entry in self._entries:
+            if entry["domain"] == domain and entry["legacy_id"] == legacy_id:
+                return entry
+        return None
+
+    def resolve(
+        self, domain: str, legacy_id: str, *, kind: str | None = None
+    ) -> str | None:
+        entry = self.get(domain, legacy_id, kind=kind)
         return entry["new_ref"] if entry is not None else None
 
     @property
@@ -162,12 +177,12 @@ class AliasTable:
         legacy_id = _require_text(entry.get("legacy_id"), "legacy_id")
         new_ref = _require_text(entry.get("new_ref"), "new_ref")
         kind = _require_text(entry.get("kind"), "kind")
-        key = (domain, legacy_id)
+        key = (domain, legacy_id, kind)
         existing = self._index.get(key)
         if existing is not None:
             if existing["new_ref"] != new_ref:
                 raise AliasConflict(
-                    f"alias 已登记且不可改写：({domain}, {legacy_id}) 已映射到 "
+                    f"alias 已登记且不可改写：({domain}, {legacy_id}, kind={kind}) 已映射到 "
                     f"{existing['new_ref']!r}，拒绝改为 {new_ref!r}"
                 )
             return existing
@@ -228,20 +243,28 @@ def register_alias(
 
 
 def resolve_legacy(
-    project_ref: refs.ProjectRef, domain: str, legacy_id: str
+    project_ref: refs.ProjectRef,
+    domain: str,
+    legacy_id: str,
+    *,
+    kind: str | None = None,
 ) -> str | None:
     """解析 v0 ID → 新引用；未登记返回 ``None``（不猜测、不回退旧 ID）。"""
 
-    entry = AliasTable.load(project_ref).get(domain, legacy_id)
+    entry = AliasTable.load(project_ref).get(domain, legacy_id, kind=kind)
     return entry["new_ref"] if entry is not None else None
 
 
 def resolve_entry(
-    project_ref: refs.ProjectRef, domain: str, legacy_id: str
+    project_ref: refs.ProjectRef,
+    domain: str,
+    legacy_id: str,
+    *,
+    kind: str | None = None,
 ) -> dict[str, Any] | None:
     """返回完整 alias 条目（含 kind），未登记返回 ``None``。"""
 
-    entry = AliasTable.load(project_ref).get(domain, legacy_id)
+    entry = AliasTable.load(project_ref).get(domain, legacy_id, kind=kind)
     return dict(entry) if entry is not None else None
 
 

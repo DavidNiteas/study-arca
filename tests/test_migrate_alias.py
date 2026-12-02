@@ -85,6 +85,16 @@ class AliasRegistryTests(SessionWorkspaceTest):
         with self.assertRaises(AliasError):
             AliasTable.load(self.project)
 
+    def test_same_id_same_domain_different_kind_does_not_conflict(self):
+        register_alias(self.project, "cycle", "q-001", "ses-a", kind="session")
+        register_alias(self.project, "cycle", "q-001", "file_b", kind="file")
+        self.assertEqual(
+            resolve_legacy(self.project, "cycle", "q-001", kind="session"), "ses-a"
+        )
+        self.assertEqual(
+            resolve_legacy(self.project, "cycle", "q-001", kind="file"), "file_b"
+        )
+
     def test_by_domain_counts(self):
         register_alias(self.project, "sources", "s-0001", "file_a", kind="file")
         register_alias(self.project, "cycle", "q-001", "ses-a", kind="session")

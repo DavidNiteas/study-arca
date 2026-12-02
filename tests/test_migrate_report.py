@@ -26,6 +26,7 @@ def _minimal() -> dict:
                 "project_id": "p-20261201-demo",
                 "project_ref": "x",
                 "project_created": True,
+                "groups": [],
                 "entities": [],
                 "appends": [],
                 "materials": [],
@@ -34,7 +35,7 @@ def _minimal() -> dict:
                 "degradations": [],
                 "low_confidence": [],
                 "reconciliation": {
-                    key: ([] if key == "unmapped" else 0)
+                    key: ([] if key == "unmapped" else (True if key == "records_complete" else 0))
                     for key in RECONCILIATION_FIELDS
                 },
             }
@@ -75,6 +76,17 @@ class MigrationReportSchemaTests(unittest.TestCase):
         data["projects"][0]["reconciliation"]["records_total"] = 3
         data["projects"][0]["reconciliation"]["records_accounted"] = 2
         self.assertTrue(any("对账不完整" in error for error in validate_report(data)))
+
+    def test_records_complete_triangle(self):
+        data = _minimal()
+        rec = data["projects"][0]["reconciliation"]
+        rec["records_total"] = 5
+        rec["records_accounted"] = 3
+        rec["records_excluded_preserved"] = 2
+        rec["records_complete"] = True
+        self.assertEqual(validate_report(data), [])
+        rec["records_complete"] = False
+        self.assertTrue(any("records_complete" in error for error in validate_report(data)))
 
     def test_alias_block_required(self):
         data = _minimal()
