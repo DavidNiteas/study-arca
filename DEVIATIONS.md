@@ -693,4 +693,94 @@ CLI `session|section|chapter|book write-body <ref> (--file|--stdin)`（四级别
 `templates/builtin/README.md`、`SOURCES.md` 是模板交付物的一部分（守卫测试读它们），
 属 `templates/` 不在禁改清单内。
 
+## P4.1 v0 读取器批（2026-12-02，`study_arca/migrate/v0`）
+
+迁移设计权威 = 01 §2.8（scan 只枚举/哈希/转存，不解释业务）+ `research/v0-inventory.md`
+（§2.2 五十类、§2.3 ID 四域复用、§2.5 六坑）。本批只做 L0 读取，不做 plan/apply。
+
+### D-1 `sa.v0-snapshot/1` schema（快照字段表）
+
+```jsonc
+{
+  "schema": "sa.v0-snapshot/1",
+  "generated_at": "ISO8601+00:00",
+  "scanner": {"name": "study_arca.migrate.v0"},
+  "fixture_root": "<absolute path>",
+  "projects": [{
+    "id": "<fixture 目录名 / fixtures.json id>",
+    "path": "<相对 fixture_root 的目录名>",
+    "profile": "legacy-research | modern-synthesis | modern-* | legacy",
+    "project_json_id": "<project.json.id，可能与目录名不同>",
+    "git": {"head", "branch", "worktree_dirty", "status_entries", "status_sha256", "source"},
+    "file_count": 0, "total_bytes": 0,
+    "files": [{"path", "sha256", "bytes", "type"}],
+    "type_counts": {"<type>": 0},
+    "records": [{"kind", "domain", "id", "source", "data"}],
+    "record_counts": {"<kind>": 0},
+    "domain_counts": {"<domain>": 0},
+    "documents": [{"path", "type", "schema?", "keys?", "record_count?", "note?"}],
+    "unknown_files": ["<path>"]
+  }],
+  "totals": {"projects", "files", "bytes", "records", "unknown_files"}
+}
+```
+
+- `records[i].data` 是 v0 原始记录对象的**全量转存**（不裁剪）；`source` 定位到
+  `文件#records[i]` / `#items[i]` / `#line N`。
+- 解析失败插入 `kind="parse-error"` 记录（`domain="parse"`），附 `error`、
+  `raw_bytes_sha256`、`raw_bytes_length`，≤64 KiB 时另附 `raw_base64`；不中断整体。
+- `documents` 只是容器摘要（路径/类型/schema/记录数），不复制业务字段。
+
+### D-2 大文件口径：只转存记录级内容，不内联任意文本字节
+
+所有文件都记 `path + sha256 + bytes + type`（sha256 覆盖全部字节）；只有**登记的核心
+JSON/JSONL/文本记录容器**被解析成 `records`（其记录 `data` 即内容）。任意 `.md`/小 JSON/
+二进制不内联正文。理由：fixture 文本类合计 ~57 MB（JSON 125 MB，含 3×7.2 MB layout），
+内联会让快照膨胀一个数量级且与迁移无关；字节身份已由 sha256 钉住，P4.2 需要原文时按
+`path` 回读 fixture（fixture = authority）。二进制（png/pptx/pdf/zip/pyc 等）一律只记元数据。
+
+### D-3 类型映射：50 条登记 + 21 条兜底/补充
+
+`v0/types.py::TYPE_TABLE` = v0-inventory §2.2 的 **50 条**文件类型（A 8 / B 8 / C 2 / D 4 /
+E 12 / F 8 / G 4 / H 4），每条带样例路径与判定说明；`EXTRA_TYPES` = 21 条形状兜底
+（`asset-binary`、`text-markdown`、`json-document`、`source-code`、`analysis-asset`、
+`provided-input-file`、`deliverable-report-document`、`render-layout`、`dialect-asset` 等）。
+判定顺序 = 具体路径规则 → 通用扩展名兜底 → `unknown`（不猜）。两代 `project.json`
+仅靠 `schema=="sa.workspace/1"` 区分，其余全部按路径形状。黄金两 fixture 的 `unknown` = 0。
+
+### D-4 git 身份优先读 `fixtures.json`，不调用 git 子进程
+
+`scan` 只读 `.git/HEAD` 与 ref 文件解析 HEAD；若 fixture 根有 `fixtures.json`，则直接采用其
+冻结的 `git.head/branch/worktree_dirty/status_entries/status_sha256`（`git.source="fixtures.json"`）。
+理由：`git status` 可能刷新 `.git/index`，违反 fixture 只读；dirty 状态也不再由扫描器重算，
+避免 HEAD≠字节时给出假 clean。
+
+### D-5 记录计数分离，避免双计
+
+- `search/index.json` 只做 `documents` 摘要；`source` 记录以 81 个 `search/<s>/meta.json` 为准。
+- `outputs/registry.json` 记录 = `output.output` / `output.review`（11/39）；39 个遗留散文件
+  另记 `output.legacy-record` / `output.legacy-review`（1/38），域 `outputs-legacy`。
+- `synthesis/snapshots/*/snapshot.json` 是文件（`type=snapshot`），不复记 ledger 的
+  `ledger.snapshot`（10 条来自 ledger）。
+- `work-model` 的 20 个 `items` 记 `work-model.item`；10 条 `unknowns`（纯字符串）记
+  `work-model.unknown`（id=null，原样保留）。
+
+### D-6 profile 由 `project.json` 计算，不照抄凭证
+
+`project.json.schema=="sa.workspace/1"` → `modern-<workspace_type>`；无 schema 且有
+`research/cycle.json` → `legacy-research`。fixtures.json 的 `profile` 仅作人工对照，不参与判定。
+
+### D-7 测试分层
+
+- 业务包 `tests/test_migrate_v0.py`（13 项）：类型表/样例、合成 fixture 扫描、失败容忍、过滤、git 只读解析。
+- 联邦根 `tests/test_v0_scan.py`（10 项）：两 golden 全量对账（文件数/路径/sha256/bytes 对 manifest，
+  记录锚点 251/81/53/16/8/11 与 168/71/10/20/39/0），真实记录 id 抽查，类型抽样，scan 前后
+  fixture stat 签名不变（只读护栏）。fixture 依赖只在联邦根，业务包测试可独立跑。
+
+### D-8 本批未触 `_dev/`、`docs/`、`work-root/`
+
+`_dev/` 只读；`docs/` 未改；`work-root/` 未触。`study-arca` 包内不含任何 fixture 数据或
+workspace backup 副本（快照是运行期动态数据，不落发布仓）。
+
+
 
