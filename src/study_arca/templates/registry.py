@@ -487,6 +487,7 @@ class TemplateRegistry:
             "component": template.component,
             "features": list(template.features),
             "feature_tags": list(effective.feature_tags),
+            "skills": list(effective.skills),
             "warnings": warnings,
             "overwritten": previous_sha is not None,
             "previous_sha256": previous_sha,
@@ -532,6 +533,7 @@ class TemplateRegistry:
                             "component": effective.component,
                             "features": list(effective.features),
                             "feature_tags": list(effective.feature_tags),
+                            "skills": list(effective.skills),
                             "sections": [
                                 {"part": section.part, "page_policy": section.page_policy}
                                 for section in effective.sections

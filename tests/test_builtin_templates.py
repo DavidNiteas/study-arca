@@ -4,7 +4,7 @@
 
 - 仓内定义源文件逐个 `parse_template` 通过（角色/标签/前缀互锁 + 段落契约）；
 - 文件名与内容身份一致（`<id>.<version>.json`）；
-- 六个模板按 arca 级注册无 warning；`features` 展开顺序 = 入口骨架在前、特征段落追加；
+- 九个模板按 arca 级注册无 warning；`features` 展开顺序 = 入口骨架在前、特征段落追加；
 - 话题模板实例化：`ses-` 前缀、全 inline 单页、`features=["topic"]`；
 - 组合索引（话题⊕调查⊕材料）实例化：卡 `features` 记展开标签、页内有 `{#survey}`/`{#materials}` 锚点；
 - 任务组合：id 前缀变 `task-`，`goal/progress/conclusions` 锚点在页；
@@ -32,6 +32,8 @@ from study_arca.templates import template as template_mod
 BUILTIN_DIR = Path(__file__).resolve().parents[1] / "templates" / "builtin"
 #: 旧范式 7 模板存证目录（P3.1 退役，移出注册面）
 ARCHIVE_DIR = Path(__file__).resolve().parents[1] / "templates" / "archive"
+#: 产品根（skills 随包位置：src/study_arca/resources/skills）
+PRODUCT = Path(__file__).resolve().parents[1]
 
 #: 注册顺序：先特征后入口（features 目标先注册；未注册只 warning，实例化硬拒）
 REGISTER_ORDER = (
@@ -40,12 +42,18 @@ REGISTER_ORDER = (
     "ftl-material",
     "tst-task",
     "stp-topic",
+    "stp-topic-interactive",
+    "stp-topic-survey",
+    "stp-task-survey-material",
     "cmp-materials",
 )
 
 #: 模板声明的角色与标签
 EXPECTED_ROLE_TAG = {
     "stp-topic": ("entry", "topic"),
+    "stp-topic-interactive": ("entry", "topic"),
+    "stp-topic-survey": ("entry", "topic"),
+    "stp-task-survey-material": ("entry", "task"),
     "tst-task": ("feature", "task"),
     "ftl-interactive": ("feature", "interactive"),
     "ftl-survey": ("feature", "survey"),
@@ -53,14 +61,34 @@ EXPECTED_ROLE_TAG = {
     "cmp-materials": ("component", None),
 }
 
-#: 生效 sections（组合展开前）
+#: 生效 sections（组合展开前，parse 后的**自身** sections）
 EXPECTED_SECTIONS = {
     "stp-topic": ["abstract", "body", "archive"],
+    "stp-topic-interactive": ["abstract", "body", "archive"],
+    "stp-topic-survey": ["abstract", "body", "archive"],
+    "stp-task-survey-material": ["abstract", "body", "archive"],
     "tst-task": ["goal", "progress", "conclusions"],
     "ftl-interactive": ["participants"],
     "ftl-survey": ["survey"],
     "ftl-material": ["materials"],
     "cmp-materials": ["abstract", "body"],
+}
+
+#: 注册回执的生效 sections（组合已展开：入口骨架在前、特征段落按声明序追加）
+EXPECTED_EFFECTIVE_SECTIONS = {
+    **EXPECTED_SECTIONS,
+    "stp-topic-interactive": ["abstract", "body", "archive", "participants"],
+    "stp-topic-survey": ["abstract", "body", "archive", "survey"],
+    "stp-task-survey-material": [
+        "abstract",
+        "body",
+        "archive",
+        "goal",
+        "progress",
+        "conclusions",
+        "survey",
+        "materials",
+    ],
 }
 
 #: 旧范式 7 模板（存证）
@@ -211,7 +239,9 @@ class BuiltinRegistryTests(SessionWorkspaceTest):
             with self.subTest(template_id=template_id):
                 self.assertEqual(receipt["source"], "arca")
                 self.assertEqual(receipt["warnings"], [])
-                self.assertEqual(receipt["sections"], EXPECTED_SECTIONS[template_id])
+                self.assertEqual(
+                    receipt["sections"], EXPECTED_EFFECTIVE_SECTIONS[template_id]
+                )
 
     def test_combo_index_expands_feature_sections_in_order(self):
         self.register(COMBO_DATA, level="arca")
@@ -352,6 +382,86 @@ class BuiltinInstantiateTests(SessionWorkspaceTest):
         report = check_mod.check_entity(comp_ref)
         statuses = {item["name"]: item["status"] for item in report["checks"]}
         self.assertEqual(statuses["component_lifecycle"], "fail")
+
+
+class ComboEntryTests(SessionWorkspaceTest):
+    """P3.3 W5：三个常用组合入口开箱即用（entry + features，不引入新类型）。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        for template_id in REGISTER_ORDER:
+            self.register(builtin_payload(BUILTIN_DIR / f"{template_id}.1.json"), level="arca")
+
+    def _instantiate(self, template_id: str, slug: str) -> dict:
+        return self.instantiate(template_id=template_id, title=f"组合 {slug}", slug=slug)
+
+    def test_topic_interactive_combo(self):
+        payload = self._instantiate("stp-topic-interactive", "talk")
+        self.assertEqual(payload["session_id"], "ses-20261130-talk")
+        self.assertEqual(payload["features"], ["topic", "interactive"])
+        body = (Path(payload["entity_ref"]) / "index.md").read_text(encoding="utf-8")
+        self.assertIn("{#participants}", body)
+        report = check_mod.check_entity(self.session_ref(payload))
+        self.assertEqual(report["status"], "ok", check_mod.report_lines(report))
+
+    def test_topic_survey_combo(self):
+        payload = self._instantiate("stp-topic-survey", "probe")
+        self.assertEqual(payload["session_id"], "ses-20261130-probe")
+        self.assertEqual(payload["features"], ["topic", "survey"])
+        body = (Path(payload["entity_ref"]) / "index.md").read_text(encoding="utf-8")
+        self.assertIn("{#survey}", body)
+        report = check_mod.check_entity(self.session_ref(payload))
+        self.assertEqual(report["status"], "ok", check_mod.report_lines(report))
+
+    def test_task_survey_material_combo_uses_task_prefix(self):
+        payload = self._instantiate("stp-task-survey-material", "migrate")
+        self.assertEqual(payload["session_id"], "task-20261130-migrate")
+        self.assertEqual(payload["features"], ["task", "survey", "material"])
+        body = (Path(payload["entity_ref"]) / "index.md").read_text(encoding="utf-8")
+        for anchor in ("goal", "progress", "conclusions", "survey", "materials"):
+            self.assertIn(f"{{#{anchor}}}", body)
+        report = check_mod.check_entity(self.session_ref(payload))
+        self.assertEqual(report["status"], "ok", check_mod.report_lines(report))
+
+    def test_combo_entries_declare_skills(self):
+        # P3.3 W10：模板 skills[] 是机器可读的 skill 钩子（与 description 双写）
+        expected = {
+            "stp-topic-interactive": ["interactive-writing"],
+            "stp-topic-survey": ["survey-log"],
+            "stp-task-survey-material": ["survey-log", "material-mount"],
+        }
+        for template_id, skills in expected.items():
+            with self.subTest(template_id=template_id):
+                template = self.registry().load(template_id).template
+                self.assertEqual(list(template.skills), skills)
+
+
+class BuiltinSkillsFieldTests(unittest.TestCase):
+    """P3.3 W10：`skills[]` 字段解析 + 引用必须落在随包 skill 上（格式校验在模板层）。"""
+
+    def test_skills_field_parses_and_rejects_bad_shape(self):
+        payload = dict(COMBO_DATA, id="stp-skill-demo", features=[], skills=["survey-log"])
+        template = template_mod.parse_template(payload)
+        self.assertEqual(template.skills, ("survey-log",))
+        bad = dict(COMBO_DATA, id="stp-skill-bad", features=[], skills=["Bad_Skill"])
+        with self.assertRaises(template_mod.TemplateError):
+            template_mod.parse_template(bad)
+        duplicate = dict(
+            COMBO_DATA, id="stp-skill-dup", features=[], skills=["survey-log", "survey-log"]
+        )
+        with self.assertRaises(template_mod.TemplateError):
+            template_mod.parse_template(duplicate)
+
+    def test_builtin_skills_reference_shipped_skills(self):
+        shipped = {
+            path.name
+            for path in (PRODUCT / "src" / "study_arca" / "resources" / "skills").iterdir()
+            if path.is_dir()
+        }
+        for path in sorted(BUILTIN_DIR.glob("*.json")):
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            for name in payload.get("skills") or ():
+                self.assertIn(name, shipped, f"{path.name} 引用了未随包的 skill：{name}")
 
 
 class LegacyArchiveTests(unittest.TestCase):

@@ -273,7 +273,9 @@ class ViewsLibraryTest(NarrativeWorkspaceTest):
         self.assertEqual(row["archive_versions"], 1)
         self.assertEqual(row["archive_current"], "v1")
         text = self.page_text(self.project_root_page_id())
-        self.assertIn("归档 v1（共 1 版）", text)
+        # P3.3 W12：已发布切片与生命周期分开说（旧文案 `归档 v1（共 1 版）· archived`）
+        self.assertIn("已发布 v1（全部）｜ lifecycle: archived", text)
+        self.assertNotIn("归档 v1（共 1 版）", text)
 
     def test_project_view_is_idempotent_and_keeps_manual_text(self):
         page_id = self.project_root_page_id()

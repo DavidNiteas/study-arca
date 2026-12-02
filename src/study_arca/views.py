@@ -177,14 +177,17 @@ def _entity_rows(project: ProjectRef) -> tuple[list[dict[str, Any]], list[str]]:
                 # 组件 session 继承宿主身份：业务视图感知不到（P3.1R §2.10.4 透明性）
                 continue
             archive = card.get("archive") or {}
+            current = archive.get("current")
+            coverage = (archive.get("parts") or {}).get(current) if current else None
             rows.append(
                 {
                     "kind": kind.name,
                     "entity_id": card[kind.id_field],
                     "title": card["title"],
                     "lifecycle": lifecycle.derive(card),
-                    "archive_current": archive.get("current"),
+                    "archive_current": current,
                     "archive_versions": len(archive.get("versions") or []),
+                    "archive_coverage": list(coverage) if coverage else None,
                 }
             )
     rows.sort(key=lambda row: (row["kind"], row["entity_id"]))
@@ -391,6 +394,21 @@ def print_space_view(report: dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _archive_phrase(row: dict[str, Any]) -> str:
+    """归档摘要（P3.3 W12）：把「已发布切片」与「生命周期」拆成两个维度。
+
+    旧文案 `归档 v1（共 1 版）· active` 易被读成「归档了为什么还活动」；部分归档只声明
+    「这一片可以拿去用」，不改 lifecycle。新文案：`已发布 v1（部分：conclusions）`。
+    """
+
+    current = row.get("archive_current")
+    if not current:
+        return "无归档切片"
+    coverage = row.get("archive_coverage")
+    scope = f"部分：{', '.join(coverage)}" if coverage else "全部"
+    return f"已发布 {current}（{scope}）"
+
+
 def project_view_body(rows: list[dict[str, Any]], totals: dict[str, Any]) -> str:
     """项目根页的实体清单正文（确定性渲染）。"""
 
@@ -426,13 +444,9 @@ def project_view_body(rows: list[dict[str, Any]], totals: dict[str, Any]) -> str
                 continue
             lines.append(f"### {kind.name}")
             for row in kind_rows:
-                extra = (
-                    f" · 归档 {row['archive_current']}（共 {row['archive_versions']} 版）"
-                    if row["archive_current"]
-                    else " · 无归档切片"
-                )
                 lines.append(
-                    f"- `{row['entity_id']}` {row['title']} · {row['lifecycle']}{extra}"
+                    f"- `{row['entity_id']}` {row['title']} ｜ "
+                    f"{_archive_phrase(row)}｜ lifecycle: {row['lifecycle']}"
                 )
             lines.append("")
         lines.pop()

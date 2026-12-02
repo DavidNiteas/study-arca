@@ -555,6 +555,9 @@ check 按锚点值检查；Rich 页若出现，check 直接按 `ast.block_ids()`
 
 锚点：`scripts/demo_p33.py::_attach_file`；`test_p33_demo.py` 断言字节 sha256 与来源一致。
 
+> **已被本批取代（P3.3 入口层修复批 D-1）**：W1 原语落地后，`_attach_file` 改为调
+> `entity.attach_file`；此条保留作历史存证。
+
 ### D-5 本批产品代码零改动（评估批口径）
 
 除新增 `scripts/demo_p33.py`、`tests/test_p33_demo.py`、`tests/test_skill_assets.py`、
@@ -587,5 +590,107 @@ check 按锚点值检查；Rich 页若出现，check 直接按 `ast.block_ids()`
 理由：走通报告引用演示的步骤/计数，但它属工单文档（联邦仓），无法与演示脚本同 commit；
 评估文档同理。跨仓拆块不改变「每 commit 可独立构建/测试」的要求。
 
+
+## P3.3 入口层修复批（2026-12-02，W1–W12 全覆盖）
+
+> 来源：`research/p33-business-walkthrough.md` §4 别扭清单 + 用户三条裁定（W1 从 Page 层
+> 实现 / W2 现在打通 / W3 修机制不绕行）。
+
+### D-1 W1：File 挂载原语落在 **entity 层 Page 操作面**（`entity/page.py`），不是 session 专属
+
+任务书说「`entity` 层（或 page 操作模块）新增 `attach_file(page_ref, …)`」。实现没有
+`page_ref` 这个引用类型（Page 只有 PageId + Space），因此签名是
+`attach_file(entity_ref, source_path, *, name=None, media_type=None, page_id=None)`——
+默认挂到实体根页，`page_id=` 可指定**任意页**；`mgmt` 写路径仍走 wiki `PutFile` +
+全量物化（受管 File + manifest 一致）。session 只是「有根页的实体」之一，原语对四级
+同样成立（CLI 的 `sa session attach` 是第一个透传面）。
+
+- **同名文件语义**：同页同名已存在 → 更新**同一条** File 记录（同一 FileId），不插第二条。
+  原因：`files/` 物理按文件名落盘，两条记录同名会写到同一路径（manifest 与实际字节必错）。
+- **材料段联动**：卡 `features` 含 `material` 且卡里有 `materials` part 时自动登记一行
+  （按文件名 upsert，sha256 + FileId + 字节数）；未打材料标签则只挂字节，不动正文。
+- **演示绕行已抽走**：`scripts/demo_p33.py::_attach_file` 改为调用公开原语（P3.3 D-4 的
+  绕行不再成立）；section 正文改用 `entity.write_body`。
+
+锚点：`tests/test_p33_entry_fixes.py::AttachFileTests`、`test_p33_demo.py`。
+
+### D-2 W2：forge skill 原语加 `package` 参数（`af skill inject --from <包>`），forge 版本 0.1.1
+
+`skills.py` 的 `resources_root/skills_root/skill_source/collect_source_entries/
+compute_content_sha256/list_skills/inject/verify` 全部加 `package: str | None = None`，
+缺省仍是 forge 自己（向后兼容，行为不变）；CLI 三条 skill 命令加 `--from`。注入元数据
+新增 `package` 字段（溯源：这批字节从哪个包来）。**分层口径不变**：forge 只读各包的
+`resources/skills/`，不复制业务内容。
+
+- **版本处理**：forge 是独立成员仓，`0.1.0 → 0.1.1`（`__init__.__version__` + pyproject）；
+  editable 安装只变版本号，import 路径不变。study-arca 侧无新依赖。
+- 真跑验证：`af skill inject --from study_arca interactive-writing --target <tmp>` →
+  `committed`（4 文件）；`af skill verify --from study_arca …` → `ok`。
+
+锚点：`study-arca-forge/tests/test_skills.py::test_from_package_*`；
+`study-arca/tests/test_skill_assets.py::test_forge_primitive_injects_business_skills_end_to_end`。
+
+### D-3 W3：叙事级卡 schema 演进——模板三键**可选**（session 不变）
+
+`arca.section/1` / `chapter/1` / `book/1` 的 `template_id` / `template_version` 从必填降为
+可选（整组缺席 = 按元类骨架直接实例化）；`template_sha256` 本来就是可选。session 卡的
+`template_id`/`template_version` 仍是必填（session 是模板铺出的受规范原子）。0.x 演进，
+不 bump schema；**缺键的旧卡不受影响**（原本就有键），新卡少三键也合法。
+
+连带适配：`instantiate(template_id=None)` 走 `_meta_skeleton_template`（摘要 + 正文 inline，
+不查注册表、不做模板校验/合并）；`query`/`check` 对缺键卡给 `template=ok（无模板）`；
+归档切片的 `template.{id,version}` 允许 null（session 切片仍必须钉模板）。
+
+锚点：`tests/test_p33_entry_fixes.py::SkeletonInstantiateTests`。
+
+### D-4 W3：`ntl-` 前缀「从强制改为可选」的解释 = **模板本身不再是创建必要条件**
+
+注册规则仍是「`ntl-` ↔ 叙事级、`stp-/tst-/ftl-/cmp-/stl-` ↔ session 级」（前缀↔级别互锁
+保留，防换前缀绕开级别）；「可选」体现在：建 section/chapter/book **可以完全不给模板**。
+不新造前缀、不放松级别互锁。用户已否决「发 ntl-basic 机制模板绕行」，本批不建该模板。
+
+### D-5 W4：`_substrate.write_page_text` 转正（`entity.page.write_page_text`）+ `write_body`
+
+`write_body(entity, text, *, part="body", expected_revision=None)`：inline part 只替换该段
+（`## <标题>` 块，标题按卡钉住的模板解析、解析不到退回骨架默认名），独立页 part 整页覆盖；
+条件写沿用承载层 `WriteContent(expected_revision=…)`（不匹配即 `revision_conflict`）。
+CLI `session|section|chapter|book write-body <ref> (--file|--stdin)`（四级别对称）。
+
+### D-6 W8：切片 `selection` 新增**可选** `node_ids`（显式归档节点集）
+
+`archive --nodes n-…`（可重复）→ `selection.node_ids` 记录显式集合；`--part` 可并存
+（只用于 coverage 记录）。显式选择优先于 `props.part` 自动收集，但 **basis 闭包照旧下行**
+（切片有结论没证据不是合法交付）。`full` 判定 = `parts is None and node_ids is None`；
+只有整归档推进 lifecycle（回拨同口径）。`selection` 校验从「精确集合」改为
+「必填四键 + 可选 node_ids」。
+
+### D-7 W9：公开助手 `is_component_card` / `is_component_ref`（`study_arca.entity` 顶层导出）
+
+`is_component_ref` 读卡判定（卡不可读返回 False，保守不当组件）；文档明确「第三方脚本
+判断组件用此助手，勿扫目录」——组件与业务 session 同层，目录遍历看得见它。
+
+### D-8 W10：模板 `skills[]` 只做**格式校验**，不断言「在已知清单」
+
+模板层不能依赖 forge/业务包的 skill 目录（依赖方向模板 ← 实体 ← 业务；模板跑在任意 arca
+里）。`skills[]` 元素只校验小写短名形态（`^[a-z][a-z0-9-]{0,63}$`）+ 去重；「引用的 skill
+确实随包」由 study-arca 侧测试保证（`BuiltinSkillsFieldTests`）。三件 `ftl-*` 模板已迁移
+（description 里的 `skill:` 字符串保留，双写过渡）。
+
+### D-9 W6 由裁定 4（语义重构）消解
+
+来源节点坐标问题已消解：迁移统一「先挂 File 再 `refs.file`」，来源落 File、`refs.file`
+即坐标（见 W1 原语）。本批不改 network refs.kind。
+
+### D-10 W12：归档摘要改用「已发布切片｜生命周期」两个维度
+
+- 发布/回拨回执新增 `summary`：`已发布 v1（部分：conclusions）｜lifecycle: active`；
+- `project view` 实体行从 `归档 v1（共 1 版）· active` 改为
+  `` `id` title ｜ 已发布 v1（部分：conclusions）｜ lifecycle: active``（整归档 = `已发布 v1（全部）`）。
+
+### D-11 本批未触 `_dev/`、`workspace_backup_v0/`、`work-root/`、`docs/`
+
+`_dev/` 只读（设计权威 = 01 §2.10 + research/p33 原文）；`docs/` 未改（文档翻新归 P6.1）；
+`templates/builtin/README.md`、`SOURCES.md` 是模板交付物的一部分（守卫测试读它们），
+属 `templates/` 不在禁改清单内。
 
 

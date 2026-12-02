@@ -57,7 +57,8 @@ PAGE_POLICIES = ("inline", "own-page", "sub-pages")
 #: 模板角色（P3.1R）：entry = 业务实例化入口；feature = 特征片段（被 features 组合）；
 #: component = 组件 session（随宿主，不直接做业务入口）
 TEMPLATE_ROLES = ("entry", "feature", "component")
-#: 模板顶层键白名单（P3.1R 增补 `features` / `role` / `tag` / `component`）
+#: 模板顶层键白名单（P3.1R 增补 `features` / `role` / `tag` / `component`；
+#: P3.3 W10 增补 `skills[]`——机器可读的 skill 钩子）
 TEMPLATE_KEYS = frozenset(
     {
         "schema",
@@ -74,6 +75,7 @@ TEMPLATE_KEYS = frozenset(
         "role",
         "tag",
         "component",
+        "skills",
     }
 )
 #: section 键白名单
@@ -108,6 +110,9 @@ DIRECT_CHILD_KINDS = {
     "chapter": ("section",),
     "book": ("chapter",),
 }
+
+#: skill 名形态（`interactive-writing` 这类小写短名；`skill:` 钩子的机器可读版）
+SKILL_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 
 #: 继承深度 lint 阈值（超过则注册回执带 warning；不硬拒）
 MAX_INHERITANCE_DEPTH = 3
@@ -178,6 +183,8 @@ class Template:
     tag: str | None = None
     #: 组件模板标记（`component: true`；与 role=component 互锁）
     component: bool = False
+    #: 机器可读的 skill 钩子（P3.3 W10）：模板依赖的 skill 名清单（可空）
+    skills: tuple[str, ...] = ()
     #: 生效标签（派生，不落盘）：本模板 tag ∪ 各特征模板 tag
     feature_tags: tuple[str, ...] = ()
 
@@ -215,6 +222,8 @@ class Template:
             payload["component"] = True
         if self.features:
             payload["features"] = list(self.features)
+        if self.skills:
+            payload["skills"] = list(self.skills)
         return payload
 
     def effective_dict(self) -> dict[str, Any]:
@@ -427,6 +436,17 @@ def parse_template(data: Any) -> Template:
             "section 性质由持有拓扑决定（A19 §2.10.5）——section/chapter/book 不声明特征标签"
         )
 
+    skills: list[str] = []
+    for item in _require_sequence(data.get("skills"), "skills"):
+        if not isinstance(item, str) or not SKILL_NAME_RE.match(item.strip()):
+            raise TemplateError(
+                f"skills 元素形态非法：{item!r}（应为小写短名，如 interactive-writing）"
+            )
+        name = item.strip()
+        if name in skills:
+            raise TemplateError(f"skills 重复：{name}")
+        skills.append(name)
+
     raw_sections = _require_sequence(data.get("sections"), "sections")
     if not raw_sections:
         raise TemplateError("sections 不能为空（模板至少覆盖元类骨架）")
@@ -456,6 +476,7 @@ def parse_template(data: Any) -> Template:
         role=role,
         tag=tag,
         component=component_flag,
+        skills=tuple(skills),
     )
     validate_template(template)
     return template
@@ -572,11 +593,13 @@ def merge_templates(child: Template, parent: Template, *, inherited_sha256: str)
         dict.fromkeys(parent.allowed_child_templates + child.allowed_child_templates)
     )
     constraints = tuple(dict.fromkeys(parent.constraints + child.constraints))
+    skills = tuple(dict.fromkeys(parent.skills + child.skills))
     return replace(
         child,
         sections=tuple(merged[part] for part in order),
         allowed_child_templates=allowed,
         constraints=constraints,
+        skills=skills,
         inherited_sha256=inherited_sha256,
     )
 
@@ -601,11 +624,13 @@ def compose_feature(base: Template, feature: Template) -> Template:
         dict.fromkeys(base.allowed_child_templates + feature.allowed_child_templates)
     )
     constraints = tuple(dict.fromkeys(base.constraints + feature.constraints))
+    skills = tuple(dict.fromkeys(base.skills + feature.skills))
     return replace(
         base,
         sections=tuple(merged[part] for part in order),
         allowed_child_templates=allowed,
         constraints=constraints,
+        skills=skills,
     )
 
 

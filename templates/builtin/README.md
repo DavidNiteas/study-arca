@@ -26,11 +26,19 @@
 | 文件 | id | 角色 / 标签 | 段落契约 | 说明 |
 |---|---|---|---|---|
 | `stp-topic.1.json` | `stp-topic` | entry / topic | 骨架 abstract+body（archive 可选） | 话题：一次疑问及其定论的实录；全 inline 单页、零 extra |
+| `stp-topic-interactive.1.json` | `stp-topic-interactive` | entry / topic | + `participants` | 话题 ⊕ 互动（P3.3 W5 常用组合入口） |
+| `stp-topic-survey.1.json` | `stp-topic-survey` | entry / topic | + `survey` | 话题 ⊕ 调查（P3.3 W5；v0 调研轮次可直接落） |
+| `stp-task-survey-material.1.json` | `stp-task-survey-material` | entry / task | + `goal`/`progress`/`conclusions`/`survey`/`materials` | 任务 ⊕ 调查 ⊕ 材料（P3.3 W5；P4.2 迁移主力） |
 | `tst-task.1.json` | `tst-task` | feature / task | `goal` / `progress` / `conclusions` | 任务三段；不能直接实例化 |
 | `ftl-interactive.1.json` | `ftl-interactive` | feature / interactive | `participants` | 互动（依赖话题） |
 | `ftl-survey.1.json` | `ftl-survey` | feature / survey | `survey` | 调查（依赖话题或任务） |
 | `ftl-material.1.json` | `ftl-material` | feature / material | `materials` | 材料（依赖任意） |
 | `cmp-materials.1.json` | `cmp-materials` | component | — | 材料库组件（files 分区 / index 自治 / 内部 network） |
+
+> 三件组合入口（`stp-topic-interactive` / `stp-topic-survey` / `stp-task-survey-material`）
+> 是 **entry 角色**，前缀互锁只看角色（`stp-` → entry）；实例 id 前缀由根标签派生
+> （`tag: topic` → `ses-`，`tag: task` → `task-`）。模板可选 `skills[]` 字段声明机器可读的
+> skill 钩子（与 description 里的 `skill:<name>` 字符串双写过渡，P3.3 W10）。
 
 ## 组合索引（怎么用特征）
 
@@ -74,12 +82,15 @@ foreach ($f in @(
   "ftl-material.1.json",
   "tst-task.1.json",
   "stp-topic.1.json",
+  "stp-topic-interactive.1.json",
+  "stp-topic-survey.1.json",
+  "stp-task-survey-material.1.json",
   "cmp-materials.1.json"
 )) {
   sa template register $arca --file "$builtin/$f"
 }
 
-sa template list $arca          # count=6
+sa template list $arca          # count=9
 ```
 
 > 等价做法：把本目录 `*.json` 全部复制到 `<arca>/templates/`。但 `register` 会规范化重写
@@ -90,8 +101,11 @@ sa template list $arca          # count=6
 ```powershell
 # 话题
 sa session new $project --template stp-topic --title "话题：如何选底座" --slug "choose-base"
-# 组合索引：话题 ⊕ 调查 ⊕ 材料（先在项目级注册该组合模板）
-sa session new $project --template stp-topic-material-survey --title "带料调研" --slug "survey-1"
+# 组合索引：任务 ⊕ 调查 ⊕ 材料（P3.3 W5 内置组合入口，开箱即用）
+sa session new $project --template stp-task-survey-material --title "带料调研" --slug "survey-1"
+# 或：话题 ⊕ 互动 / 话题 ⊕ 调查（同样开箱即用）
+sa session new $project --template stp-topic-interactive --title "访谈" --slug "talk-1"
+sa session new $project --template stp-topic-survey --title "取证" --slug "probe-1"
 # 组件：材料库挂在宿主下（显式创建，不自动铺）
 sa session add-component <宿主 session 目录> --template cmp-materials --title "材料库" --slug "library"
 ```

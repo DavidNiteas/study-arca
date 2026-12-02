@@ -187,7 +187,7 @@ class TemplateHookTests(unittest.TestCase):
 
 
 class SkillInjectionEquivalenceTests(unittest.TestCase):
-    """字节级「注入 → 校验」等价（`af skill inject` 现状只读 forge 包内 skill 的对策）。"""
+    """注入等价（P3.3 W2：`af skill inject --from <package>` 已打通业务 skill 交付）。"""
 
     def test_injected_copy_has_same_content_hash_and_drift_is_visible(self):
         forge = forge_skills()
@@ -214,6 +214,25 @@ class SkillInjectionEquivalenceTests(unittest.TestCase):
                     self.assertNotEqual(
                         content_sha256(entries), content_sha256(collect_entries(copied))
                     )
+
+    def test_forge_primitive_injects_business_skills_end_to_end(self):
+        """真跑 forge 原语：`--from study_arca` 等价于注入本包的 skills（W2 验收）。"""
+
+        forge = forge_skills()
+        if forge is None:  # pragma: no cover - 非联邦开发环境
+            self.skipTest("arca_forge 不可导入")
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, root in skill_dirs().items():
+                with self.subTest(skill=name):
+                    result = forge.inject(name, tmp, package="study_arca")
+                    self.assertEqual(result.status, "committed", result.to_dict())
+                    receipt = result.result
+                    self.assertEqual(receipt["package"], "study_arca")
+                    self.assertEqual(
+                        receipt["content_sha256"], forge.content_sha256_of(collect_entries(root))
+                    )
+                    checked = forge.verify(name, tmp, package="study_arca")
+                    self.assertEqual(checked.status, "ok", checked.to_dict())
 
 
 if __name__ == "__main__":

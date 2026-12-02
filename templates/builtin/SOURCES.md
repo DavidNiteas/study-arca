@@ -23,14 +23,21 @@
 | # | template_id | 角色 / 标签 | 段落 | 来源（一句话） |
 |---|---|---|---|---|
 | 1 | `stp-topic` | entry / topic | abstract、body、archive | §2.10.1 业务原子=话题；§2.10.8 话题模板 |
-| 2 | `tst-task` | feature / task | goal、progress、conclusions | §2.10.2 任务谱系；元类收缩后的三段归位 |
-| 3 | `ftl-interactive` | feature / interactive | participants | §2.10.3 四标签之互动（依赖话题） |
-| 4 | `ftl-survey` | feature / survey | survey | §2.10.3 四标签之调查（依赖话题或任务） |
-| 5 | `ftl-material` | feature / material | materials | §2.10.3 四标签之材料（依赖任意） |
-| 6 | `cmp-materials` | component | — | §2.10.4 组件 session；§2.10.3 文件分区三档之「大量」 |
+| 2 | `stp-topic-interactive` | entry / topic | + participants | P3.3 W5 常用组合入口（话题 ⊕ 互动；纪要/访谈开箱即用） |
+| 3 | `stp-topic-survey` | entry / topic | + survey | P3.3 W5 常用组合入口（话题 ⊕ 调查；P4.2 调研轮次落点） |
+| 4 | `stp-task-survey-material` | entry / task | + goal/progress/conclusions/survey/materials | P3.3 W5 常用组合入口（任务 ⊕ 调查 ⊕ 材料；P4.2 迁移主力） |
+| 5 | `tst-task` | feature / task | goal、progress、conclusions | §2.10.2 任务谱系；元类收缩后的三段归位 |
+| 6 | `ftl-interactive` | feature / interactive | participants | §2.10.3 四标签之互动（依赖话题） |
+| 7 | `ftl-survey` | feature / survey | survey | §2.10.3 四标签之调查（依赖话题或任务） |
+| 8 | `ftl-material` | feature / material | materials | §2.10.3 四标签之材料（依赖任意） |
+| 9 | `cmp-materials` | component | — | §2.10.4 组件 session；§2.10.3 文件分区三档之「大量」 |
 
 > 「纪要」是 section 级的**组合**（主 session + 持有话题集），不是标签——不发纪要特征模板
 > （§2.10.5：「纪要标签是伪需求」）。`chapter/book` 纯自由区，永缓不发模板。
+>
+> 组合入口（#2–#4）是 P3.3 W5「开箱即用」补齐层：它们仍是**数据**（entry 模板 + features[]
+> 组合索引），不是新类型。`skills[]` 字段（P3.3 W10）把模板依赖的 skill 从 description 里的
+> 字符串升级为机器可读清单，与 `skill:<name>` 双写过渡。
 
 ## 2. 逐模板取舍
 
