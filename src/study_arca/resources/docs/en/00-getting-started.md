@@ -2,82 +2,76 @@
 
 [中文](../00-使用指南.md) | English
 
-This guide is the first entry point for Study Arca users. It explains the system shape, workspace types, common commands, and where detailed authority lives.
+This guide is the first entry point for Study Arca users. It explains the system shape, common commands, and where detailed authority lives.
 
 ## System model
 
 ```text
-Program
-  └─ Workspace
-       ├─ brief/
-       ├─ work-orders/
-       ├─ references/
-       ├─ synthesis/ or research/
-       ├─ report/
-       ├─ outputs/
-       ├─ deliverables/
-       ├─ archive/
-       └─ publish/
+arca (root container, created explicitly)
+  └─ Space (bookshelf, root page is the index)
+       └─ Project (Page subtree + record.json)
+            ├─ ses-*   topic session (discuss)
+            ├─ task-*  task session (do; goal/progress/conclusions)
+            ├─ view-*  view session (present)
+            ├─ files/  material bytes + manifest (sha256)
+            └─ network reasoning network (basis / contradiction / fork)
 ```
 
-A Program is a thin graph of member Workspaces. A Workspace owns facts, work orders, evidence, reports, reviews, and releases.
+arca only lists members; Space is the bookshelf; Project owns facts, materials, conclusions, and delivery. A session is the business atom: abstract + body + optional archive. An archive slice is a delivery declaration, not project closure.
 
-## Workspace identities
+## Two ways of working
 
-- `research`: external investigation, source collection, analysis, and argument.
-- `synthesis`: review, design, alignment, freezing, and audience-specific output for the researcher's own work.
+| Purpose | Main lineages | Authority |
+|---|---|---|
+| Investigate external questions | topic + task sessions, survey skill | [09](09-research-loop.md), [03](03-evidence-and-traceability.md) |
+| Review, design, align, adapt output | topic + task + view sessions | [16](16-synthesis-and-output.md), [17](17-collaboration-roles.md) |
 
-The identity is stored in `project.json`; it is never inferred from a directory name.
+Identity is no longer a `workspace_type`: differences come from templates and feature tags. Layout: [02](02-project-layout.md); identity and work-order mapping: [15](15-workspaces-and-programs.md).
 
 ## First use
 
 ```powershell
-# Create a Program outside the product checkout
-python scripts/sa.py program init <program-path> --id prog-main --title "My Research Program"
+python -m pip install "study-arca[docx,pptx,preview]"   # choose extras as needed
+sa doctor                                               # Python / deps / entry / resources / skill drift
 
-# Create a research Workspace
-python scripts/sa.py new market-scan --title "Market scan" --type research --program <program-path>
+sa arca init my-arca --name my-research
+sa space create my-arca --name research
+sa project new my-arca/research --title "Market scan" --slug market-scan
 
-# Create a synthesis Workspace
-python scripts/sa.py new project-review --title "Project review" --type synthesis --program <program-path>
+sa template register my-arca --file src/study_arca/resources/templates/builtin/stp-topic.1.json
+sa session new <project> --template stp-topic --title "First question" --slug first-question
+sa session attach <session> ./materials/brief.pdf
+sa session write-body <session> --file draft.md
+sa network init <session>
+sa session check <session>
 ```
 
-Program resolution order:
-
-1. `--program`;
-2. `SA_PROGRAM_ROOT`;
-3. nearest ancestor `program.json`;
-4. legacy product-local `work-root/` or `workspace/`, with a migration warning.
-
-`--root` is a low-level escape hatch: it selects only a workspace container and does not attach the new Workspace to a Program. Normal use should establish a Program first.
-
-The product repository does not contain a default data root.
+`sa` and `study-arca` are the same entry; `python -m study_arca` is equivalent. `sa docs export`, `sa agent init`, and `sa skill inject` handle documentation export and skill injection. Archive with `sa session archive --part conclusions`; cite with `sa session cite --version vN`.
 
 ## Reports and presentations
 
 ```powershell
-python scripts/sa.py report init <workspace> --id rpt-0001 --title "Report title"
-python scripts/sa.py report build <workspace> --id rpt-0001 --format pptx
-python scripts/sa.py deck validate <workspace> --plan <plan.json> --layout <layout.json>
-python scripts/sa.py deck build <workspace> --plan <plan.json> --layout <layout.json> --output <deck.pptx>
-python scripts/sa.py deck preview <workspace> --pptx <deck.pptx> --out-dir <preview-dir>
-python scripts/sa.py output lint <workspace>
+sa report init|validate|document|build|register|status <project> …
+sa deck validate|build|preview <project> …
+sa output lint <project>
 ```
+
+The seed → plan → document → render → review → registry chain is defined in [18](18-report-orchestration.md); presentation semantics and the view lineage are in [07](07-delivery-and-ppt.md).
 
 ## Release lifecycle
 
 | Location/action | Purpose |
 |---|---|
-| `publish/vX.Y/` | Immutable release |
-| `publish/release/` | Latest stable release copy |
-| `sa pack` | Explicit external delivery archive |
-| `sa report archive` | Retire superseded development artifacts |
+| `files/archive/vN.json` | Immutable, citable archive slice |
+| `publish/vX.Y/` + `publish/release/` | Legacy project release directories |
+| `sa pack` | Explicit external delivery archive only |
+| three wheels + skills (`build.py release`) | Product release, separate from project release |
 
-Packaging, publication, and Git history cleanup are separate authorized actions.
+`sa report archive` is retired. Generating, packaging, releasing, and history cleanup are separate authorized actions.
 
 ## Recommended reading
 
-- Workspace model: [02](02-project-layout.md), [15](15-workspaces-and-programs.md)
+- Container and layout: [02](02-project-layout.md), [15](15-workspaces-and-programs.md)
 - Research: [09](09-research-loop.md), [03](03-evidence-and-traceability.md)
 - Review/design: [16](16-synthesis-and-output.md), [17](17-collaboration-roles.md)
 - Reports/PPT: [18](18-report-orchestration.md), [11](11-ppt-design.md), [07](07-delivery-and-ppt.md)

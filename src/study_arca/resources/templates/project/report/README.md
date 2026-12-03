@@ -11,7 +11,7 @@
 | `report.docx` | Word（生成物，可选） |
 | `deck.pptx` | PPT（生成物，可选） |
 | `rpt-NNNN/` | 正式独立报告：ReportPlan、来源映射、格式计划、产物和预览 |
-| `archive/reports/rpt-NNNN/`（项目根） | 项目级旧版本冷归档与 manifest；zip 默认不入 Git |
+| `archive/reports/rpt-NNNN/`（项目根） | v0 旧版本冷归档与 manifest；zip 默认不入 Git |
 
 ## 规则
 
@@ -23,13 +23,14 @@
 ## 当前可用生成命令
 
 ```bash
-python scripts/sa.py render html <project>
-python scripts/sa.py render docx <project>
-python scripts/sa.py report init <project> --id rpt-0001 --title "..."
-python scripts/sa.py report validate <project> --id rpt-0001
-python scripts/sa.py report build <project> --id rpt-0001 --format html
-python scripts/sa.py report register <project> --id rpt-0001 --format html
-python scripts/sa.py report archive <project> --id rpt-0001 --before v1.0
+sa render html <project>
+sa render docx <project>
+sa report init <project> --id rpt-0001 --title "..."
+sa report validate <project> --id rpt-0001
+sa report build <project> --id rpt-0001 --format html
+sa report register <project> --id rpt-0001 --format html
 ```
+
+`sa report archive` 已退役：旧开发历史改用快照 + 归档切片 + GC/导出管理。
 
 正式报告见 [docs/18](../../../docs/18-报告编排与输出.md)。根目录 `document.json` 等文件保留给旧 `synthesis build`/`render` 快捷路径；PPT 正式构建走 `sa report build --format pptx` 与 `sa deck preview`。

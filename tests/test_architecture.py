@@ -206,6 +206,37 @@ class RenameResidueTests(unittest.TestCase):
         self.assertFalse((SRC / "sa").exists(), "src/sa 应已改名为 src/study_arca")
         self.assertTrue((SRC / "study_arca" / "__init__.py").is_file())
 
+    def test_no_src_sa_path_references_in_product_tree(self):
+        """P6.1 护栏：docs/templates/脚本/README 不得再引用旧包路径（防回潮）。
+
+        P2.1 移交的 20 处 `src/sa/` 残留已在 P6.1 清零；本测试守住这条线。
+        只匹配旧包路径（`src/sa/` 或 Windows 反斜杠形态），不误伤 `src/study_arca/`。
+        """
+
+        pattern = re.compile(r"src[\\/]sa(?![A-Za-z0-9_])")
+        self_path = Path(__file__).resolve()
+        suffixes = {".md", ".json", ".py", ".toml", ".txt", ".ps1", ".sh"}
+        offenders = []
+        for path in PRODUCT.rglob("*"):
+            if not path.is_file() or path.suffix.lower() not in suffixes:
+                continue
+            if path.resolve() == self_path:
+                continue
+            if any(part in IGNORE_PARTS for part in path.parts):
+                continue
+            if path.parent == PRODUCT and path.name in {"DEVIATIONS.md", "RELEASE.json"}:
+                continue
+            try:
+                lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+            except OSError:
+                continue
+            for lineno, line in enumerate(lines, 1):
+                if pattern.search(line):
+                    offenders.append(
+                        f"{path.relative_to(PRODUCT).as_posix()}:{lineno}: {line.strip()}"
+                    )
+        self.assertEqual(offenders, [], "产品树不得残留旧包路径 src/sa（P6.1 清零）")
+
 
 if __name__ == "__main__":
     unittest.main()

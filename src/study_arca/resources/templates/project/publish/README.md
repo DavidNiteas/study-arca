@@ -9,7 +9,7 @@
 普通研究和呈现完成不等于打包。需要发送压缩包时，在 Study Arca 仓根运行：
 
 ```powershell
-python scripts/sa.py pack <project> --version vX.Y
+sa pack <project> --version vX.Y
 ```
 
 压缩包名形如 `p-YYYYMMDD-slug-vX.Y.zip`，解压后只有一个

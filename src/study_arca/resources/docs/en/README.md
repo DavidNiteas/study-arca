@@ -9,7 +9,7 @@ This directory is the English-language companion for **human-facing** documentat
 | Task | Start here |
 |---|---|
 | First use | [Getting started](00-getting-started.md) |
-| Workspaces and Programs | [Project layout](02-project-layout.md), [Workspaces and Programs](15-workspaces-and-programs.md) |
+| Containers and projects | [Project layout](02-project-layout.md), [Identity and dialects](15-workspaces-and-programs.md) |
 | External research | [Research loop](09-research-loop.md), [Evidence and traceability](03-evidence-and-traceability.md) |
 | Analysis and argument | [Research analysis](13-analysis-and-argument.md) |
 | Review and design | [Synthesis and output](16-synthesis-and-output.md), [Collaboration roles](17-collaboration-roles.md) |
@@ -20,22 +20,20 @@ This directory is the English-language companion for **human-facing** documentat
 ## System model
 
 ```text
-Program
-  └─ Workspace
-       ├─ brief / work-orders / references
-       ├─ research or synthesis
-       ├─ report: ReportPlan → ReportDocument → output
-       ├─ outputs: output and review registry
-       ├─ deliverables: frozen snapshots
-       ├─ archive: retired development history
-       └─ publish: external releases
+arca
+  └─ Space
+       └─ Project
+            ├─ ses-* / task-* / view-* sessions
+            ├─ files/ (materials + manifest)
+            ├─ network (basis / contradiction / gap)
+            └─ files/archive/vN.json (delivery slices)
 ```
 
-- Program is a thin graph of member nodes and commit pins.
-- Workspace owns facts, work orders, reports, and outputs.
+- arca lists Spaces; Space is the bookshelf; Project owns facts, materials, conclusions, and delivery.
+- session is the business atom; archive slices are delivery declarations, not closure.
 - Formal reports derive from frozen content.
 - PPTX remains editable and must pass real-render visual review.
-- Release packaging, development archive, and Git history cleanup are separate actions.
+- Release packaging, archive, and Git history cleanup are separate actions.
 
 ## Documentation set
 
@@ -55,7 +53,7 @@ Program
 | [12 · 系统定位](../12-系统定位与能力管理.md) | [System scope](12-system-scope.md) |
 | [13 · 研究分析](../13-研究分析与论证.md) | [Research analysis](13-analysis-and-argument.md) |
 | [14 · 产品组件](../14-产品组件与资产.md) | [Product components](14-product-components.md) |
-| [15 · 工作区与 Program](../15-工作区身份工单与方言.md) | [Workspaces and Programs](15-workspaces-and-programs.md) |
+| [15 · 身份、工单与方言](../15-工作区身份工单与方言.md) | [Identity and dialects](15-workspaces-and-programs.md) |
 | [16 · Synthesis](../16-复盘对齐与适配输出.md) | [Synthesis and output](16-synthesis-and-output.md) |
 | [17 · 研究协作角色](../17-研究协作角色.md) | [Collaboration roles](17-collaboration-roles.md) |
 | [18 · 报告编排](../18-报告编排与输出.md) | [Report orchestration](18-report-orchestration.md) |
@@ -67,7 +65,7 @@ Program
 2. Normative documents: executable rules, fields, gates, and quality boundaries.
 3. Agent skills: task routing and minimum checks.
 4. Templates and cases: structures and bounded experience.
-5. Workspace: actual sources, state, outputs, and release records.
+5. Project: actual sources, state, outputs, and archive records.
 
 `docs/legacy/` is retained only for migration reference.
 
@@ -76,5 +74,5 @@ Program
 - Update the entry points, normative document, skill, template, and CLI help together when behavior changes.
 - Keep paths, commands, and implementation status aligned with the product tree.
 - Cases entering the product repository must be stripped of project identity, objects, version/page statistics, local paths, personnel information, and unauthorized screenshots.
-- Hard constraints should map to lint, schema checks, stage gates, or review checklists.
-- `AGENTS.md`, `.agents/` skills, and the agent work protocol are agent-facing and stay Chinese-only. Do not add English companions for them.
+- Hard constraints should map to `sa … check/validate`, schema checks, or review checklists.
+- `AGENTS.md`, `resources/skills/`, and the agent work protocol are agent-facing and stay Chinese-only. Do not add English companions for them.

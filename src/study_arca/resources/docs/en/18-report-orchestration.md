@@ -6,6 +6,8 @@
 
 A report is an independent narrative product derived from frozen content. Audience, purpose, disclosure scope, and format shape selection and order, not facts.
 
+New-system bridge: the **view lineage (view-)** carries the deliverable-to-evidence relation. A view session records view definition, IR structure, and output tags, and cites upstream sessions; see [07](07-delivery-and-ppt.md). The projection specification will be rebuilt in P6.2; the chain below is the currently runnable contract.
+
 ## Pipeline
 
 ```text
@@ -33,11 +35,11 @@ HTML, DOCX, and PPTX may differ in structure and density, but must agree on fact
 ## CLI
 
 ```powershell
-python scripts/sa.py report init|validate|document|build|register|status|archive ...
-python scripts/sa.py deck validate|build|preview ...
-python scripts/sa.py output apply|status|lint ...
+sa report init|validate|document|build|register|status ...
+sa deck validate|build|preview ...
+sa output apply|status|lint ...
 ```
 
 ## Release boundary
 
-Output registration is not publication. Packaging into `publish/packed/` requires an explicit user request. Retiring development history uses `sa report archive`.
+Output registration is not publication. Packaging into `publish/packed/` requires an explicit user request. `sa report archive` is retired; cleanup uses snapshots, archive slices, GC, and export.

@@ -1278,3 +1278,39 @@ console 入口检查口径：发行版已安装 → 校验 `entry_points` 是否
 - `RELEASE.json` 仍未显式记录「开发树是否 dirty」（`_dev/dual-repo-release/01` §7 的一项）：
   现以全量 `files`/`tree_sha256` 取代（dirty 必然体现在哈希差异）。若 P6.3 的发布登记
   需要该字段，届时补入 `sa.release/2` 的向后兼容扩展。
+
+## P6.1 文档批（2026-12-04）
+
+### D-53 顾问 B §5.5 的 4/6/4/5 分类按实际内容重新归类
+
+原始清单无独立文档存世（仅在 02 P6.1 行概括为「4 重写 + 6 中改 + 4 轻改 + 5 不变」）。
+本批按内容冲突度重新归类，结果仍为 4/6/4/5：
+
+- 重写：02 / 07 / 14 / 15（指定批）。
+- 中改：00 / 09 / 10 / 12 / 16 / 18（入口与命令树、代理启动、三层库能力边界、
+  新体系桥接、报告链现状）。
+- 轻改：01 / 03 / 04 / 06（原则/证据/工作流保留，补新体系桥接与命令前缀；
+  06 的 `scripts/sa.py` 示例改为 `sa`）。
+- 不变：05 / 08 / 11 / 13 / 17（内容与新体系不冲突；17 角色模型未变）。
+
+理由：09/16/18 的业务域深度重写归 P6.2（02 已定），本批只做「不误导当前使用」的桥接；
+05/08/11/13/17 属方法论或数据源目录，未受 session-network 换底影响。
+
+### D-54 `sa migrate` CLI 只暴露 verify，scan/plan/apply 走 Python API
+
+任务书概括「sa migrate（scan/plan/apply/verify 四段，P4 全链）」。实际实现：
+`study_arca.migrate.v0.scan` / `migrate.plan` / `migrate.apply` 是 Python API
+（`scripts/demo_p42_plan.py` 演示 plan），CLI 只提供只读复验 `sa migrate verify`。
+文档按实现写「scan/plan/apply 由 API 执行，CLI 暴露 verify」，不伪造四段子命令。
+
+锚点：`tests/test_migrate_*.py`；`src/study_arca/cli.py::cmd_migrate`。
+
+### D-55 视图谱系以语义描述，view 模板待 P6.2
+
+新体系事实基线包含视图谱系（view-，呈）。当前 builtin 只有话题 / 任务 / 特征 / 组件
+9 件，没有 view 入口模板；报告投影规范归 P6.2（A19 report 域下线）。P6.1 文档把
+view 写成**交付语义与目标形态**，并注明「承载原语可用、入口模板与投影规范 P6.2 落地」，
+不宣称 `sa view` / `--template view-*` 已存在。
+
+锚点：`src/study_arca/resources/templates/builtin/` 清单；docs/07 §2、docs/18 桥接段。
+

@@ -2,36 +2,103 @@
 
 [中文](../07-交付与PPT.md) | English
 
-## Delivery chain
+> Principle: **delivery = a citable archive declaration; presentation = a projection of the view lineage.**
+>
+> One source, three renders still holds, but the source moves up from a single `document.json` to **archive slices + knowledge IR**. DOCX, HTML, and PPTX are projections of the same settled content and may not silently change facts, unknowns, or boundaries.
+
+## Delivery: archive declaration, not closure
+
+- Delivery is publishing an immutable slice at `files/archive/vN.json`, appending to the card's `archive.versions`, and taking a subtree snapshot.
+- Archive means “this content can be used”, not “the lifecycle ended”. A published session may remain active or suspended.
+- Partial archive (`sa session archive --part conclusions`) publishes only the conclusion slice; goal and progress keep evolving without forcing consumers to update.
+- Publishers and consumers are decoupled: consumers cite a concrete version with `sa session cite --version vN` and decide when to follow.
+- A view session cites its upstream sessions, so the coverage matrix and network record which conclusions a deliverable rests on.
+
+## View lineage (view-, presentation)
+
+A view is an audience-facing **reorganisation** of settled knowledge: goals, audience, emphasis, selection, partial disclosure, and re-orderable structure.
+
+| Element | Content |
+|---|---|
+| View definition | goal / audience / message / emphasis / selection |
+| Reasoning structure | IR (the PPT content ⊕ layout split is an implementation detail) |
+| Output tags | PPT / HTML / Word, a compositional feature set |
+| Versions | a versioned materials library (component session) holding one version session per release |
 
 ```text
-Frozen research inputs
-→ ReportPlan / ContentMap / NarrativePlan
-→ ReportDocument
-→ DOCX / HTML / PPTX
-→ preview and review
-→ deliverables/
-→ publish/
+view session (full business identity)
+└── versioned materials library (component)
+    ├── version session v7.0  ── files/: pptx + previews/
+    ├── version session v9.0
+    └── version session v11.1 ── current release
+archive slice ──→ links the current release
 ```
 
-## Formats
+- Same audience iteration = one view session with multiple outputs; a changed audience or goal = a new view session.
+- Version cards record `previous` for explicit lineage; layout-only changes can be checked against unchanged content.
+- View sessions may be mounted under a project or any section / chapter / book.
+- **Status (P6.1)**: carrier primitives (session / component / version chain / archive / cites) are available; the view entry template and report projection spec land with P6.2 (the A19 report domain was retired). The currently runnable chain is below.
 
-- HTML: self-contained evidence browsing.
-- DOCX: formal report and archive.
-- PPTX: live presentation with editable native objects.
+## Render chain (current implementation)
 
-## PPT
+```text
+Frozen sources / knowledge IR
+  → ReportPlan (brief / ContentMap / NarrativePlan)
+  → ReportDocument
+  ├─ DocumentPlan   → DOCX
+  ├─ ExperiencePlan → HTML
+  └─ DeckPlan + RenderLayout → native PPTX
+  → actual preview and review
+  → outputs/registry.json
+```
 
-Use DeckPlan and RenderLayout. Compile with `sa deck build`, render with `sa deck preview`, inspect actual images, revise the layout, and re-render. Machine overflow checks do not replace visual review.
+`sa` and `study-arca` are the same console entry; `python -m study_arca` is equivalent. `scripts/sa.py` is a deprecated shell.
 
-## Release
+```powershell
+sa report init|validate|document|build|register|status <project> …
+sa deck convert|validate|build|preview <project> …
+sa document|experience convert|validate|build <project> …
+sa render build|html|docx <project>        # compatibility shortcuts
+```
 
-`publish/vX.Y/` is immutable. `publish/release/` is an exact copy of the latest release. `sa pack` creates an external delivery archive only when explicitly requested.
+- `sa render pptx` is retired: it fails immediately and points to `sa deck build`.
+- Optional extras: `study-arca[docx]`, `[pptx]`, `[preview]`. Missing dependencies produce a one-line hint and exit code 2, never a traceback.
+- `[preview]` adds pywin32 for PowerPoint-driven PNG/PDF/measurement/contact sheets; core PPTX compilation does not require COM.
 
-## Development archive
+## Output registry
 
-`sa report archive` retires old report development versions into `archive/reports/<report-id>/`. It first creates a verifiable ZIP and manifest, then removes source files only after hash validation.
+All formal outputs register in `outputs/registry.json` (`sa.outputs/1`, append-only).
 
-## Git history maintenance
+```powershell
+sa output init|apply|status|lint <project>
+```
 
-History rewriting requires explicit authorization. Create and verify a complete Git bundle, dry-run the path filter, rewrite, run `git fsck --strict`, preserve an old-to-new commit map, and update Program pins.
+An `output` binds the report ID, frozen sources, ReportDocument, format plan, final artifact, and optional preview. A `review` records `pending | passed | failed` after actual reading or image inspection and must reference the frozen preview. Reviews are appended; failed/repaired/re-verified runs never overwrite history. Machine measurement does not replace visual review.
+
+## Deliverables, release, packaging
+
+| Layer | Location / action | Note |
+|---|---|---|
+| Archive slice | `files/archive/vN.json` | immutable conclusion slice |
+| Delivery snapshot | `deliverables/` (legacy projects) | frozen internal deliverables with manifest |
+| External release | `publish/vX.Y/` + `publish/release/` | immutable version; exact copy for `release/` |
+| Packaging | `sa pack <project> --version vX.Y` | only on explicit request |
+| Product release | three wheels + skills (`build.py release`, dev repo) | separate from project release |
+
+- `sa report archive` and `sa report archive --verify` are retired: version closure uses snapshots + archive slices, cleanup uses snapshot chains, `aw gc`, and export. Git history rewriting remains a separate explicit action.
+- Generating, packaging, releasing, and history cleanup are four different authorization boundaries.
+
+## Visual acceptance
+
+Read the final preview page by page. Check hierarchy, reading order, edge direction, density, cropping, and contrast. Every figure and number must trace to a source or frozen snapshot. Reviewers mark `self` or `independent`. Successful export and zero overflow do not mean “looked at”.
+
+## Delivery checklist
+
+- [ ] Archive slice hash verifiable; cited version equals consumed version
+- [ ] Conclusions, numbers, and definitions agree across formats
+- [ ] Every key figure traces to a source / fact / conclusion node
+- [ ] No directional “should / recommend / must / go-no-go” language
+- [ ] Options are symmetric with conditions, cost, time, risk, counter-evidence
+- [ ] HTML is self-contained; Word TOC/notes correct; PPT visually inspected
+- [ ] Output and review registered with the final preview
+- [ ] Classification and citation permissions confirmed before external delivery
