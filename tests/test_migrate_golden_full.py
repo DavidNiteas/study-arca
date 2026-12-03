@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import os
 import tempfile
 import unittest
@@ -118,15 +119,17 @@ class GoldenFullApplyTests(unittest.TestCase):
         self.assertEqual(totals["entities_created"], 194)
         self.assertEqual(totals["appends"], 330)
         self.assertEqual(totals["materials"], 302)
+        self.assertEqual(totals["documents"], 47)
         self.assertEqual(totals["preserved_trees"], 0)
+        self.assertEqual(len(self.plan_data["documents"]), 47)
 
     def test_per_project_reconciliation(self):
         by_v0 = {item["v0_project_id"]: item for item in self.report["projects"]}
         expectations = {
-            FUNGICIDE: (502, 0, 62, 221, 224),
-            METAENGINE: (355, 40, 132, 109, 78),
+            FUNGICIDE: (502, 0, 62, 221, 224, 19),
+            METAENGINE: (355, 40, 132, 109, 78, 28),
         }
-        for v0_id, (records, excluded, entities, appends, materials) in expectations.items():
+        for v0_id, (records, excluded, entities, appends, materials, documents) in expectations.items():
             reconciliation = by_v0[v0_id]["reconciliation"]
             self.assertEqual(reconciliation["records_total"], records)
             self.assertEqual(reconciliation["records_excluded_preserved"], excluded)
@@ -134,6 +137,7 @@ class GoldenFullApplyTests(unittest.TestCase):
             self.assertEqual(reconciliation["entities_created"], entities)
             self.assertEqual(reconciliation["appends"], appends)
             self.assertEqual(reconciliation["materials"], materials)
+            self.assertEqual(reconciliation["documents"], documents)
             self.assertEqual(reconciliation["unmapped"], [])
             self.assertTrue(reconciliation["records_complete"])
             self.assertEqual(by_v0[v0_id]["low_confidence"], [])
@@ -215,22 +219,30 @@ class GoldenFullApplyTests(unittest.TestCase):
                 self.assertEqual(card["parent"]["session_id"], round_id)
 
     def test_network_nodes_real(self):
+        def record_nodes(net):
+            # P4.3 补迁的语义文档节点（v0-doc）另计，不改变原记录台账断言
+            return [
+                node
+                for node in net["nodes"]
+                if (node.get("props") or {}).get("legacy_domain") != "v0-doc"
+            ]
+
         fungicide = self.projects[FUNGICIDE]
         fung_nets = {
             path: _read_json(path) for path in fungicide.root.glob("**/files/network.json")
         }
         self.assertTrue(
             any(
-                len(net["nodes"]) == 77
-                and {node["type"] for node in net["nodes"]} == {"structured", "dispute"}
+                len(record_nodes(net)) == 77
+                and {node["type"] for node in record_nodes(net)} == {"structured", "dispute"}
                 for net in fung_nets.values()
             ),
             "杀菌剂断言台账应有 77 个 structured/dispute 节点",
         )
         self.assertTrue(
             any(
-                len(net["nodes"]) == 224
-                and {node["type"] for node in net["nodes"]} == {"material", "source"}
+                len(record_nodes(net)) == 224
+                and {node["type"] for node in record_nodes(net)} == {"material", "source"}
                 for net in fung_nets.values()
             ),
             "杀菌剂材料库应有 224 个 material/source 节点",
@@ -242,17 +254,72 @@ class GoldenFullApplyTests(unittest.TestCase):
         }
         self.assertTrue(
             any(
-                len(net["nodes"]) == 78
-                and {node["type"] for node in net["nodes"]} == {"material"}
+                len(record_nodes(net)) == 78
+                and {node["type"] for node in record_nodes(net)} == {"material"}
                 for net in meta_nets.values()
             )
         )
         self.assertTrue(
             any(
-                len(net["nodes"]) == 10
-                and {node["type"] for node in net["nodes"]} == {"gap"}
+                len(record_nodes(net)) == 10
+                and {node["type"] for node in record_nodes(net)} == {"gap"}
                 for net in meta_nets.values()
             )
+        )
+
+    def test_project_legacy_status_lands(self):
+        expected = {
+            FUNGICIDE: ("delivered", "archived"),
+            METAENGINE: ("active", "active"),
+        }
+        for v0_id, project in self.projects.items():
+            record = refs.read_project_record(project.root)
+            self.assertEqual(
+                (record.get("legacy_status"), record.get("lifecycle")),
+                expected[v0_id],
+                v0_id,
+            )
+            row = next(p for p in self.report["projects"] if p["v0_project_id"] == v0_id)
+            self.assertEqual(row["project_legacy"]["v0_status"], expected[v0_id][0])
+            self.assertEqual(row["project_legacy"]["lifecycle"], expected[v0_id][1])
+
+    def test_brief_inbox_semantics_landed(self):
+        project = self.projects[METAENGINE]
+        table = AliasTable.load(project)
+        expectations = {
+            "q-0017": ("CASMI Top-k", "high", "缺"),
+            "a-0019": ("deferred", "u-0047"),
+            "s-0015": ("w-0009", "u-0038"),
+        }
+        for legacy_id, needles in expectations.items():
+            target = table.resolve("brief-inbox", legacy_id, kind="session")
+            self.assertIsNotNone(target, legacy_id)
+            entity = refs.resolve_entity(target, project=project)
+            text = (Path(entity.root) / "index.md").read_text(encoding="utf-8")
+            for needle in needles:
+                self.assertIn(needle, text, f"{legacy_id} 正文缺 {needle}")
+
+    def test_documents_landed(self):
+        by_v0 = {item["v0_project_id"]: item for item in self.report["projects"]}
+        self.assertEqual(len(by_v0[FUNGICIDE]["documents"]), 19)
+        self.assertEqual(len(by_v0[METAENGINE]["documents"]), 28)
+        project = self.projects[METAENGINE]
+        docs = by_v0[METAENGINE]["documents"]
+        sample = next(d for d in docs if d["path"] == "brief/brief.md")
+        path = Path(sample["path_on_disk"])
+        self.assertTrue(path.is_file(), path)
+        self.assertEqual(
+            hashlib.sha256(path.read_bytes()).hexdigest(), sample["sha256"]
+        )
+        nodes = []
+        for net_path in project.root.glob("**/files/network.json"):
+            for node in _read_json(net_path)["nodes"]:
+                if (node.get("props") or {}).get("legacy_domain") == "v0-doc":
+                    nodes.append(node)
+        self.assertEqual(len(nodes), 28)
+        self.assertIn(
+            "brief/brief.md",
+            {node["props"]["legacy_id"] for node in nodes},
         )
 
     def test_project_entity_tree_present(self):

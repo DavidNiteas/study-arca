@@ -563,6 +563,8 @@ def list_projects(
                     "root_page_id": root_page_id,
                     "created_at": record.get("created_at"),
                     "legacy": bool(record.get("legacy", False)),
+                    "legacy_status": record.get("legacy_status"),
+                    "lifecycle": record.get("lifecycle"),
                     "project_ref": str(entry),
                     "page_present": page_present,
                     "root_page_ok": root_ok,

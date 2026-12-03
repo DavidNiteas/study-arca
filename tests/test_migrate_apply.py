@@ -33,7 +33,11 @@ def _write(path: Path, data) -> None:
 
 def _build_fixture(fixtures: Path) -> None:
     project = fixtures / V0_ID
-    _write(project / "project.json", {"id": V0_ID, "title": "Demo v0", "created": "2026-12-01"})
+    _write(
+        project / "project.json",
+        {"id": V0_ID, "title": "Demo v0", "created": "2026-12-01", "status": "delivered"},
+    )
+    _write(project / "brief" / "brief.md", "# 项目简报\n\n用户原文与目标。\n")
     _write(
         project / "research" / "cycle.json",
         {
@@ -125,6 +129,36 @@ class ApplySyntheticTests(_ApplyBase):
     def test_report_schema_valid(self):
         self.assertEqual(self.report["schema"], REPORT_SCHEMA)
         self.assertEqual(validate_report(self.report), [])
+
+    def test_project_legacy_status_lands(self):
+        record = refs.read_project_record(self.project_ref.root)
+        self.assertEqual(record.get("legacy_status"), "delivered")
+        self.assertEqual(record.get("lifecycle"), "archived")
+        report_project = self.report["projects"][0]
+        self.assertEqual(report_project["project_legacy"]["v0_status"], "delivered")
+        self.assertEqual(report_project["project_legacy"]["lifecycle"], "archived")
+        listed = arca_ops.list_projects(self.project_ref.space_ref)["projects"]
+        row = next(item for item in listed if item["project_id"] == V0_ID)
+        self.assertEqual(row["legacy_status"], "delivered")
+        self.assertEqual(row["lifecycle"], "archived")
+
+    def test_document_lands_as_material_file_and_node(self):
+        report_project = self.report["projects"][0]
+        documents = report_project["documents"]
+        self.assertEqual(len(documents), 1)
+        doc = documents[0]
+        self.assertEqual(doc["path"], "brief/brief.md")
+        self.assertEqual(doc["status"], "ok")
+        path = Path(doc["path_on_disk"])
+        self.assertTrue(path.is_file(), path)
+        self.assertIn("用户原文", path.read_text(encoding="utf-8"))
+        self.assertEqual(report_project["reconciliation"]["documents"], 1)
+        nodes = []
+        for net_path in self.project_ref.root.glob("**/files/network.json"):
+            for node in json.loads(net_path.read_text(encoding="utf-8"))["nodes"]:
+                if (node.get("props") or {}).get("legacy_domain") == "v0-doc":
+                    nodes.append(node)
+        self.assertEqual([node["props"]["legacy_id"] for node in nodes], ["brief/brief.md"])
 
     def test_project_identity_承接(self):
         project = self.report["projects"][0]

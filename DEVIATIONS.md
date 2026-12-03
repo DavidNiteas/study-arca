@@ -905,3 +905,49 @@ registry）另进 preserved，作为载荷落盘的字节保底。
 
 
 
+
+## P4.3 补迁轮（2026-12-03，用户裁定 01 §2.10.11）
+
+### D-25 project record 扩展 `legacy_status` / `lifecycle`（P2-3）
+
+`sa.project/1` 没有 status/lifecycle 字段。v1 Project 又不是 session-like 实体，没有卡片可
+挂生命周期。**实现**：在 `record.json`（项目 sidecar，不进 Space 语义投影）追加两个可选键
+`legacy_status`（v0 原值）与 `lifecycle`（active/suspended/archived；delivered→archived）。
+`read_project_record` 不校验额外键，`project list` 增加同名字段输出；幂等（值相同不写）。
+
+理由：这是“最小侵入 + 显式可查”的落点；改 `sa.project/1` 必填字段会牵动所有既有项目与
+测试，且 Project 生命周期原语尚未在设计中定形（01 §2.3 只到书面语）。锚点：
+`tests/test_migrate_apply.py::test_project_legacy_status_lands`、
+`tests/test_migrate_golden_full.py::test_project_legacy_status_lands`。
+
+### D-26 语义文档落点是“材料库 File + material 节点”，不是 section 正文（裁定 2）
+
+`brief/brief.md`、`synthesis/**/*.md`（含 10 篇 alignment）、`analysis/datasets/*.csv`、
+`analysis/coverage.md`、`analysis/findings/*.md` 共 47 篇，按“内容是可消费语义资产”补塞：
+挂到项目材料库组件（受管 File，sha256 寻址）+ `v0-doc` material 节点（props: category/
+path/sha256/bytes）+ 报告 `documents` 行。**不**新建 section/chapter/book（裁定 1 维持 0）。
+
+理由：section 是 P6 业务编排形态；迁移期把文档塞进 section 等于伪造叙事结构。材料库是 v1
+已有的一等语义落点（素材/工件），且可按 FileId/sha 引用。锚点：
+`tests/test_migrate_apply.py::test_document_lands_as_material_file_and_node`、
+`tests/test_migrate_golden_full.py::test_documents_landed`。
+
+### D-27 `documents` 是 plan/report 的附加段，不计入记录对账（裁定 2）
+
+`sa.migration-plan/1` 增加顶层 `documents[]`（与 `preserved[]` 同级），`sa.migration-report/1`
+增加 `projects[].documents[]` 与 `totals.documents`。它们**不是 v0 记录**，不进
+`records_total/records_covered` 与 alias；`validate_plan`/`validate_report` 不把它们列为必填。
+
+### D-28 inbox 5 篇 MD 不重复补塞（字节同源）
+
+`brief/inbox/*.md` 5 篇与 `brief/provided/u-0038/0047/0069/0070/0071` 逐字节相同（sha256
+已比对），后者已作为 provided-input 材料挂材料库；故 inbox 副本不重复落盘，登记为
+“已有 v1 落点”。`brief/inbox/README.md` 为脚手架 → v1 完备性清单。
+
+### D-29 无 v1 语义落点的细节件登记而非补字节（裁定 2）
+
+`archive/`（190 MB v0 仓库归档包/历史重写清单）、`analysis/structures/`（派生可视化）、
+`analysis/research-ir/`（v0 ResearchIR 内部状态）、`tools/`（项目本地脚本）、各类 README/
+`.git*`/`references/index.json` 登记进 `.tmp/p43/v1-gaps.md`（P5 backlog 输入），不做
+“把所有字节塞进 v1”的形态补迁。`synthesis/snapshots/*/snapshot.json` 10 个仅被
+`ledger.snapshot` 以 path/sha 引用、字节未落 v1（归档切片按裁定维持 0）→ 同清单附录。

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 from datetime import datetime, timezone
@@ -194,6 +195,41 @@ def _ensure_project(
         space, title=plan_project.get("title") or v0_id, slug=slug, date=stamp
     )
     return refs.resolve_project(payload["project_ref"]), True, stamp
+
+
+def _v0_project_lifecycle(status: str) -> str:
+    """v0 项目状态 → v1 生命周期三态（2026-12-03 用户裁定 3：delivered→archived）。"""
+
+    return {
+        "active": "active",
+        "suspended": "suspended",
+        "paused": "suspended",
+        "archived": "archived",
+        "delivered": "archived",
+    }.get(status, "active")
+
+
+def _sync_project_legacy_status(project: refs.ProjectRef, v0_status: str | None) -> dict | None:
+    """把 v0 项目状态写进 ``record.json`` 的 ``legacy_status`` + ``lifecycle``。
+
+    P2-3：v1 Project 还没有 lifecycle 字段，最小侵入落点是 record 扩展
+    （``record.json`` 是项目 sidecar，不进 Space 语义投影，故不影响快照哈希）。
+    幂等：值相同不重写。
+    """
+
+    if not v0_status:
+        return None
+    lifecycle = _v0_project_lifecycle(v0_status)
+    record = refs.read_project_record(project.root)
+    if record.get("legacy_status") == v0_status and record.get("lifecycle") == lifecycle:
+        return {"v0_status": v0_status, "lifecycle": lifecycle, "updated": False}
+    record["legacy_status"] = v0_status
+    record["lifecycle"] = lifecycle
+    path = project.root / refs.PROJECT_RECORD_NAME
+    temp = path.parent / (path.name + ".tmp")
+    temp.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(temp, path)
+    return {"v0_status": v0_status, "lifecycle": lifecycle, "updated": True}
 
 
 def _builtin_dir() -> Path:
@@ -799,6 +835,137 @@ def _material_name(path: str) -> str:
     return f"{digest}__{stem or 'file'}{ext_part}"
 
 
+def _document_name(path: str) -> str:
+    """文档物理名：``doc__`` 前缀 + 路径展平，确保与材料文件不撞名。"""
+
+    return _material_name(f"doc/{path}")
+
+
+def _apply_documents(
+    writer: "_BatchWriter",
+    project: refs.ProjectRef,
+    table: AliasTable,
+    fixture_project: Path,
+    v0_project_id: str,
+    project_report: dict,
+    documents: list[dict],
+) -> None:
+    """P4.3 补迁（用户裁定 2）：把有 v1 语义落点的文档挂进材料库。
+
+    落点 = 材料库组件 File（按 sha 寻址）+ ``v0-doc`` material 节点（props 带
+    类别/路径/sha）+ 报告 ``documents`` 行。幂等：节点已在即跳过（不重写字节）。
+    """
+
+    if not documents:
+        return
+    entry = table.get("group", "materials", kind="materials-component")
+    component = _resolve_alias_ref(project, entry["new_ref"]) if entry else None
+    if component is None:
+        for doc in documents:
+            project_report["documents"].append(
+                {
+                    "path": doc["path"],
+                    "category": doc.get("category"),
+                    "title": doc.get("title"),
+                    "status": "missing_component",
+                    "skipped": True,
+                    "files": [],
+                }
+            )
+            project_report["low_confidence"].append(
+                {
+                    "project_id": v0_project_id,
+                    "domain": "documents",
+                    "legacy_id": doc["path"],
+                    "kind": "document",
+                    "source": doc["path"],
+                    "reason": "documents_component_missing",
+                }
+            )
+        return
+    component_id = component.entity_id
+    for doc in documents:
+        row: dict[str, Any] = {
+            "path": doc["path"],
+            "category": doc.get("category"),
+            "title": doc.get("title"),
+            "sha256": doc.get("sha256"),
+            "bytes": doc.get("bytes"),
+            "skipped": False,
+            "files": [],
+        }
+        if writer.has_node(component_id, "v0-doc", doc["path"]):
+            row.update(status="skipped", skipped=True)
+            project_report["documents"].append(row)
+            continue
+        source = fixture_project / doc["path"]
+        if not source.is_file():
+            row.update(status="missing")
+            project_report["documents"].append(row)
+            project_report["low_confidence"].append(
+                {
+                    "project_id": v0_project_id,
+                    "domain": "documents",
+                    "legacy_id": doc["path"],
+                    "kind": "document",
+                    "source": doc["path"],
+                    "reason": "document_missing",
+                }
+            )
+            continue
+        result = writer.attach_file(
+            component_id,
+            source,
+            name=_document_name(doc["path"]),
+            expected_sha256=doc.get("sha256"),
+        )
+        row.update(
+            status="ok",
+            file_id=result["file_id"],
+            filename=result["filename"],
+            path_on_disk=result["path"],
+            updated=result["updated"],
+        )
+        row["files"] = [
+            {
+                "file_id": result["file_id"],
+                "sha256": result["sha256"],
+                "filename": result["filename"],
+                "path_on_disk": result["path"],
+                "updated": result["updated"],
+            }
+        ]
+        if result.get("sha_mismatch"):
+            row["status"] = "partial"
+            project_report["low_confidence"].append(
+                {
+                    "project_id": v0_project_id,
+                    "domain": "documents",
+                    "legacy_id": doc["path"],
+                    "kind": "document",
+                    "source": doc["path"],
+                    "reason": "sha_mismatch",
+                }
+            )
+        writer.add_node(
+            component_id,
+            node_type="material",
+            label=doc.get("title") or Path(doc["path"]).stem,
+            props={
+                "legacy_domain": "v0-doc",
+                "legacy_id": doc["path"],
+                "category": doc.get("category"),
+                "path": doc["path"],
+                "sha256": result["sha256"],
+                "bytes": doc.get("bytes"),
+            },
+            refs_payload=[
+                {"kind": "file", "value": result["sha256"], "note": doc["path"]}
+            ],
+        )
+        project_report["documents"].append(row)
+
+
 def _reconcile_entity_refs(project: refs.ProjectRef, project_report: dict) -> None:
     """P2-8 前置：flush 后按物理树回填实体真实路径。
 
@@ -843,13 +1010,17 @@ def _reconcile_material_paths(
         for entry in manifest.get("files") or []
         if isinstance(entry, dict)
     }
-    for row in project_report.get("materials") or []:
-        for item in row.get("files") or []:
-            relative = by_id.get(item.get("file_id"))
-            if not relative:
-                continue
-            item["path_on_disk"] = str(page_dir / "files" / relative)
-            item["filename"] = str(relative).split("/")[-1]
+    for rows in (
+        project_report.get("materials") or [],
+        project_report.get("documents") or [],
+    ):
+        for row in rows:
+            for item in row.get("files") or []:
+                relative = by_id.get(item.get("file_id"))
+                if not relative:
+                    continue
+                item["path_on_disk"] = str(page_dir / "files" / relative)
+                item["filename"] = str(relative).split("/")[-1]
 
 
 def _get_or_create_session(
@@ -1009,6 +1180,9 @@ def apply(
     preserved_by_project: dict[str, list[dict]] = {}
     for entry in data.get("preserved", []):
         preserved_by_project.setdefault(entry["project_id"], []).append(entry)
+    documents_by_project: dict[str, list[dict]] = {}
+    for entry in data.get("documents", []) or []:
+        documents_by_project.setdefault(entry["project_id"], []).append(entry)
     low_by_project: dict[str, list[dict]] = {}
     for entry in data.get("low_confidence", []):
         low_by_project.setdefault(entry["project_id"], []).append(entry)
@@ -1026,6 +1200,7 @@ def apply(
         if not fixture_project.is_dir():
             raise ApplyError(f"fixture 中找不到项目：{fixture_project}")
         project, project_created, stamp = _ensure_project(space, plan_project)
+        project_legacy = _sync_project_legacy_status(project, plan_project.get("v0_status"))
         templates = _register_templates(project)
         table = AliasTable.load(project)
         table.add("project", v0_project_id, project.project_id, kind="project")
@@ -1039,6 +1214,7 @@ def apply(
             "project_ref": str(project.root),
             "project_created": project_created,
             "created_at": stamp.date().isoformat(),
+            "project_legacy": project_legacy,
             "templates": templates,
             "groups": [
                 {
@@ -1054,6 +1230,7 @@ def apply(
             "entities": [],
             "appends": [],
             "materials": [],
+            "documents": [],
             "preserved": [],
             "low_confidence": plan_low,
         }
@@ -1423,6 +1600,15 @@ def apply(
             else:
                 raise ApplyError(f"未知 target.mode：{mode!r}（{group['group_id']}）")
 
+        _apply_documents(
+            writer,
+            project,
+            table,
+            fixture_project,
+            v0_project_id,
+            project_report,
+            documents_by_project.get(v0_project_id, []),
+        )
         writer.flush()
         _reconcile_entity_refs(project, project_report)
         _reconcile_material_paths(project, project_report, materials_component)
@@ -1522,6 +1708,7 @@ def apply(
             ),
             "appends": len(project_report["appends"]),
             "materials": len(project_report["materials"]),
+            "documents": len(project_report["documents"]),
             "preserved_trees": len(project_report["preserved"]),
             "aliases": len(aliases),
             "unmapped": [item["legacy_id"] for item in project_report["low_confidence"]],
@@ -1547,6 +1734,7 @@ def apply(
         ),
         "appends": sum(item["reconciliation"]["appends"] for item in project_reports),
         "materials": sum(item["reconciliation"]["materials"] for item in project_reports),
+        "documents": sum(item["reconciliation"]["documents"] for item in project_reports),
         "preserved_trees": sum(
             item["reconciliation"]["preserved_trees"] for item in project_reports
         ),

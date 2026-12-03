@@ -38,12 +38,17 @@ L0 清单 / L1 身份 / L2 业务 / L3 字节四层判定。
     ``low_confidence``（``source_missing`` / ``sha_mismatch``，P2-6）。
 ``preserved[]``：``{group_id, label, file_id, sha256, file_count, total_bytes,
     archive, manifest_file_id, source_dir, updated}``；
+``documents[]``：P4.3 补迁的语义文档（brief/synthesis/analysis 文本）
+    ``{path, category, title, sha256, bytes, file_id, filename, path_on_disk,
+    status, skipped, files}``；
+``project_legacy``：v0 项目状态承接 ``{v0_status, lifecycle, updated}``
+    （写入 ``record.json`` 的 ``legacy_status`` / ``lifecycle``，P2-3）；
 ``aliases``：``{count, by_domain, entries}``；
 ``degradations`` / ``low_confidence``：方案条目 + apply 发现的 parent_unresolved；
 ``reconciliation``：``{records_total, records_accounted,
     records_excluded_preserved, records_complete, records_low_confidence,
-    entities_created, entities_reused, appends, materials, preserved_trees,
-    aliases, unmapped}``。
+    entities_created, entities_reused, appends, materials, documents,
+    preserved_trees, aliases, unmapped}``。
 """
 
 from __future__ import annotations

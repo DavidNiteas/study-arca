@@ -557,8 +557,14 @@ BODY_FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
             "next_steps", "materials",
         )
     },
+    # P2-4（2026-12-03 用户裁定 4）：inbox 语义内容必须补塞——原文/优先级/状态/
+    # 材料/改动/缺口全部转写进正文，不能只留 type/round/summary 空壳。
     "brief-inbox-entry": {
-        "body": ("type", "round", "summary", "narrative", "items", "next_steps")
+        "body": (
+            "type", "round", "summary", "narrative", "text", "question",
+            "status", "priority", "why", "materials", "items", "changes",
+            "gaps", "next_steps",
+        )
     },
     "ledger.round": {"progress": ("goal", "at")},
     "ledger.question": {"body": ("text", "priority", "why", "round", "at")},

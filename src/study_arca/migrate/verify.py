@@ -186,6 +186,22 @@ def verify_report(
         entity_paths = _entity_paths(project_root)
         file_index = _file_index(project_root)
         reconciliation = project.get("reconciliation") or {}
+        project_legacy = project.get("project_legacy") or {}
+        if project_legacy:
+            record = refs.read_project_record(project_root)
+            legacy_ok = (
+                record.get("legacy_status") == project_legacy.get("v0_status")
+                and record.get("lifecycle") == project_legacy.get("lifecycle")
+            )
+            layers["L1"].append(
+                _item(
+                    "L1",
+                    f"project_legacy:{v0_id}",
+                    "ok" if legacy_ok else "fail",
+                    f"legacy_status={record.get('legacy_status')!r} / "
+                    f"lifecycle={record.get('lifecycle')!r}",
+                )
+            )
 
         # ---------------------------------------------------------- L1 身份
         try:
@@ -284,6 +300,21 @@ def verify_report(
                 accounted=reconciliation.get("records_accounted"),
             )
         )
+        documents = project.get("documents") or []
+        bad_documents = [
+            row.get("path")
+            for row in documents
+            if row.get("file_id") is not None and row.get("file_id") not in file_index
+        ]
+        layers["L2"].append(
+            _item(
+                "L2",
+                f"documents:{v0_id}",
+                "ok" if not bad_documents else "fail",
+                f"{len(documents)} 行语义文档；file_id 缺失 {len(bad_documents)}",
+                missing=bad_documents[:5],
+            )
+        )
 
         # ---------------------------------------------------------- L3 字节
         material_bad: list[str] = []
@@ -305,6 +336,26 @@ def verify_report(
                 f"{sum(len(r.get('files') or []) for r in materials)} 个文件"
                 + ("" if not material_bad else f"；{len(material_bad)} 个不符"),
                 bad=material_bad[:5],
+            )
+        )
+
+        document_bad: list[str] = []
+        for row in documents:
+            for file_row in row.get("files") or []:
+                path = Path(str(file_row.get("path_on_disk") or ""))
+                if not path.is_file():
+                    document_bad.append(f"missing:{path}")
+                    continue
+                if _sha256_file(path) != file_row.get("sha256"):
+                    document_bad.append(f"sha:{path}")
+        layers["L3"].append(
+            _item(
+                "L3",
+                f"document_bytes:{v0_id}",
+                "ok" if not document_bad else "fail",
+                f"{sum(len(r.get('files') or []) for r in documents)} 个语义文档"
+                + ("" if not document_bad else f"；{len(document_bad)} 个不符"),
+                bad=document_bad[:5],
             )
         )
 

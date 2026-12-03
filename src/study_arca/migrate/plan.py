@@ -282,6 +282,66 @@ def _preserved_entries(project: dict) -> list[dict]:
     return result
 
 
+def _document_entries(project: dict) -> list[dict]:
+    """P4.3 补迁（2026-12-03 用户裁定 2）：v1 有语义落点的非记录文档。
+
+    只收「内容本身是读者/下游要用的语义资产」的文本文件；脚本、索引、README、
+    快照 JSON、仓库归档包等“无 v1 语义落点”的细节件不在此列（见 v1 完备性清单）。
+    统一落到项目材料库组件（File + material 节点 + 报告 documents 行）。
+    """
+
+    files = project.get("files") or []
+    selected: list[tuple[dict, str, str]] = []
+
+    def add_by_path(path: str, category: str, title: str) -> None:
+        for item in files:
+            if item["path"] == path:
+                selected.append((item, category, title))
+                return
+
+    add_by_path("brief/brief.md", "brief", "项目简报（brief.md）")
+
+    for item in files:
+        path = item["path"]
+        if not path.startswith("synthesis/") or not path.endswith(".md"):
+            continue
+        if path == "synthesis/README.md":
+            continue
+        if path.startswith("synthesis/alignments/"):
+            title = f"对齐正文 {PurePosixPath(path).stem}"
+            selected.append((item, "alignment", title))
+        else:
+            selected.append((item, "synthesis", PurePosixPath(path).stem))
+
+    for item in files:
+        path = item["path"]
+        if path.startswith("analysis/datasets/") and path.endswith(".csv"):
+            selected.append((item, "dataset", PurePosixPath(path).stem))
+        elif path == "analysis/coverage.md":
+            selected.append((item, "analysis", "分析覆盖说明"))
+        elif path.startswith("analysis/findings/") and path.endswith(".md"):
+            selected.append((item, "analysis", f"断言层台账 {PurePosixPath(path).stem}"))
+
+    result: list[dict] = []
+    seen: set[str] = set()
+    for item, category, title in selected:
+        if item["path"] in seen:
+            continue
+        seen.add(item["path"])
+        result.append(
+            {
+                "project_id": project["id"],
+                "path": item["path"],
+                "category": category,
+                "title": title,
+                "sha256": item["sha256"],
+                "bytes": item["bytes"],
+            }
+        )
+    result.sort(key=lambda entry: entry["path"])
+    return result
+
+
 def _plan_project(project: dict) -> dict:
     files = project.get("files") or []
     records = project.get("records") or []
@@ -435,6 +495,9 @@ def _plan_project(project: dict) -> dict:
         )
 
     preserved = _preserved_entries(project)
+    documents = _document_entries(project)
+    project_data = (project_record or {}).get("data") if project_record else None
+    v0_status = project_data.get("status") if isinstance(project_data, dict) else None
     # 门禁原件降级：只有 _dev/03 存在时才登记（D16）
     has_gate = any(item["path"].startswith("_dev/03") for item in files)
     project_degradations = _collect_degradations(groups, project["id"], has_gate=has_gate)
@@ -447,9 +510,12 @@ def _plan_project(project: dict) -> dict:
         )
         or project["id"],
         "v0_git": project.get("git"),
+        # P2-3：v0 项目状态随方案走，apply 落 project record 的 lifecycle/legacy_status
+        "v0_status": v0_status if isinstance(v0_status, str) and v0_status else None,
         "groups": groups,
         "low_confidence": low,
         "preserved": preserved,
+        "documents": documents,
         "degradations": project_degradations,
     }
 
@@ -513,6 +579,7 @@ def plan(snapshot: Any, *, project_ids: Iterable[str] | str | None = None) -> "M
     groups = [group for project in project_plans for group in project["groups"]]
     low = [item for project in project_plans for item in project["low_confidence"]]
     preserved = [item for project in project_plans for item in project["preserved"]]
+    documents = [item for project in project_plans for item in project["documents"]]
     degradations = _merge_degradations(
         [item for project in project_plans for item in project["degradations"]]
     )
@@ -553,7 +620,9 @@ def plan(snapshot: Any, *, project_ids: Iterable[str] | str | None = None) -> "M
                 "profile": project["profile"],
                 "title": project["title"],
                 "v0_git": project["v0_git"],
+                "v0_status": project.get("v0_status"),
                 "groups": len(project["groups"]),
+                "documents": len(project["documents"]),
                 "records": sum(group["source"]["record_count"] for group in project["groups"])
                 + len(project["low_confidence"]),
             }
@@ -562,6 +631,7 @@ def plan(snapshot: Any, *, project_ids: Iterable[str] | str | None = None) -> "M
         "groups": groups,
         "low_confidence": low,
         "preserved": preserved,
+        "documents": documents,
         "degradations": degradations,
         "coverage": coverage,
         "rules": {
