@@ -399,27 +399,43 @@ def _check_component(card: dict[str, Any]) -> dict[str, Any]:
     return _item("component_lifecycle", "P3.1R", "ok", "非组件卡有生命周期输入域")
 
 
-def check_entity(entity: Any) -> dict[str, Any]:
-    """单实体体检：返回 `{kind, entity_id, status, checks[]}`（只读，不打印）。"""
+_MISSING = object()
+
+
+def check_entity(
+    entity: Any,
+    *,
+    model: Any = _MISSING,
+    page_paths: Mapping[str, str] | None = None,
+    space_note: str = "",
+) -> dict[str, Any]:
+    """单实体体检：返回 `{kind, entity_id, status, checks[]}`（只读，不打印）。
+
+    P2-2（终修）：``model``/``page_paths`` 可由 :func:`check_project` 传入——
+    项目级体检已加载过一次 Space，逐实体再 ``load_model_lenient`` 会 N 次全量扫描
+    （实测 145–296s）。独立调用（不传 model）仍自行加载，语义不变。
+    """
 
     kind = card_mod.kind_spec_for(entity)
     project = getattr(entity, "project_ref", None)
-    model = None
-    page_paths: dict[str, str] = {}
-    space_note = ""
-    if project is not None:
-        try:
-            model, page_paths, errors, _notices = _substrate.load_model_lenient(
-                project.space_ref
-            )
-            if errors:
-                space_note = (
-                    f"Space 物理树有 {len(errors)} 条结构错误（"
-                    + "; ".join(f"{item.code}" for item in errors[:3])
-                    + "）"
+    if model is _MISSING:
+        model = None
+        page_paths = {}
+        if project is not None:
+            try:
+                model, page_paths, errors, _notices = _substrate.load_model_lenient(
+                    project.space_ref
                 )
-        except SessionError as exc:  # pragma: no cover - SpaceRef 非法
-            space_note = str(exc)
+                if errors:
+                    space_note = (
+                        f"Space 物理树有 {len(errors)} 条结构错误（"
+                        + "; ".join(f"{item.code}" for item in errors[:3])
+                        + "）"
+                    )
+            except SessionError as exc:  # pragma: no cover - SpaceRef 非法
+                space_note = str(exc)
+    else:
+        page_paths = dict(page_paths or {})
 
     card_item, card = _check_card(entity, kind)
     checks: list[dict[str, Any]] = [card_item]
@@ -471,9 +487,12 @@ def check_project(project: ProjectRef) -> dict[str, Any]:
         raise SessionError(f"project 必须是 ProjectRef：{project!r}")
 
     model = None
+    page_paths: dict[str, str] = {}
     space_item: dict[str, Any]
+    errors: list[Any]
+    notices: list[Any]
     try:
-        _model, _page_paths, errors, notices = _substrate.load_model_lenient(
+        model, page_paths, errors, notices = _substrate.load_model_lenient(
             project.space_ref
         )
     except SessionError as exc:  # pragma: no cover - 防御
@@ -515,7 +534,7 @@ def check_project(project: ProjectRef) -> dict[str, Any]:
                     }
                 )
                 continue
-            rows.append(check_entity(ref))
+            rows.append(check_entity(ref, model=model, page_paths=page_paths))
 
     counts = {status: 0 for status in STATUS_ORDER}
     by_kind: dict[str, dict[str, int]] = {}

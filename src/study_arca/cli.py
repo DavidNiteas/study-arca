@@ -271,6 +271,25 @@ def cmd_project(args) -> int:
 
 
 
+def cmd_migrate(args) -> int:
+    """`sa migrate verify <report>`：迁移报告四层复验（P2-8）。"""
+
+    from .migrate.verify import VerifyError, report_lines, verify_report
+
+    try:
+        if args.action != "verify":
+            raise ProjectError(f"未知 migrate 操作：{args.action}")
+        result = verify_report(
+            args.report, sample=args.sample, fixture_root=args.fixtures
+        )
+    except VerifyError as exc:
+        raise ProjectError(str(exc)) from exc
+    for line in report_lines(result):
+        print(line)
+    _emit(result)
+    return 1 if result["status"] == "fail" else 0
+
+
 def cmd_session(args) -> int:
     """`sa session new|add-component|list|show|archive|versions|cite|suspend|resume|check`。
 
@@ -1744,6 +1763,20 @@ def build_parser() -> argparse.ArgumentParser:
     project.add_argument("--title", default=None)
     project.add_argument("--slug", default=None, help="project_id 的 slug（缺省由标题派生）")
     project.set_defaults(func=cmd_project)
+
+    migrate = sub.add_parser(
+        "migrate",
+        help="v0→v1 迁移：verify 读 sa.migration-report/1 做 L0–L3 四层复验（只读）",
+    )
+    migrate.add_argument("action", choices=["verify"])
+    migrate.add_argument("report", help="migration-report JSON 路径")
+    migrate.add_argument(
+        "--sample", type=int, default=5, help="L3 preserved manifest 每棵树抽检条数（默认 5）"
+    )
+    migrate.add_argument(
+        "--fixtures", default=None, help="fixture 根（源树不可用时用于 L3 抽检）"
+    )
+    migrate.set_defaults(func=cmd_migrate)
 
     session = sub.add_parser(
         "session",

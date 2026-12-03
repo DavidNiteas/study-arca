@@ -457,7 +457,12 @@ def project_view_body(rows: list[dict[str, Any]], totals: dict[str, Any]) -> str
 
 
 def project_view(project: ProjectRef) -> dict[str, Any]:
-    """生成/刷新项目根页正文的实体清单段落（受管写 Page 正文）。"""
+    """生成/刷新项目根页正文的实体清单段落（**受管写 Page 正文，不是只读**）。
+
+    警示（P3-7）：本函数会 `write_page_text` 刷新根页的受管块，**改变 Space 语义
+    哈希**；只读汇总请用 ``project_view_space``/``coverage_matrix``。P4.4 基线快照
+    前后不要把它当只读命令混用。
+    """
 
     if not isinstance(project, ProjectRef):
         raise SessionError(f"project 必须是 ProjectRef：{project!r}")

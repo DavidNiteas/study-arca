@@ -30,8 +30,12 @@ L0 清单 / L1 身份 / L2 业务 / L3 字节四层判定。
 ``entities[]``：每个新实体 ``{group_id, legacy_id, entity_kind, entity_id,
     entity_ref, template_id, lineage, created, skipped}``（P3-8 台账可见性）；
 ``appends[]``：追加记录 ``{group_id, legacy_id, target, part, created, skipped}``；
-``materials[]``：材料挂载 ``{group_id, legacy_id, file_id, sha256, filename,
-    path, files, node_id, updated, skipped}``；
+``materials[]``：材料挂载 ``{group_id, legacy_id, status, file_id, sha256,
+    files[], expected_files, attached_files, missing_files, sha_mismatch_files,
+    skipped}``；``files[]`` 每项 ``{path, file_id, sha256, filename,
+    path_on_disk, updated}``（``path_on_disk`` 是 flush 后的真实物理路径，P2-5）。
+    ``status`` ∈ ``ok/partial/missing/empty/skipped``；缺源文件与 sha 失配进
+    ``low_confidence``（``source_missing`` / ``sha_mismatch``，P2-6）。
 ``preserved[]``：``{group_id, label, file_id, sha256, file_count, total_bytes,
     archive, manifest_file_id, source_dir, updated}``；
 ``aliases``：``{count, by_domain, entries}``；

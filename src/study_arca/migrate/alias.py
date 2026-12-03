@@ -18,8 +18,13 @@
         "aliases": [
           {"domain": "cycle", "legacy_id": "q-mvp-coverage",
            "new_ref": "ses-20261026-cycle-question-q-mvp-coverage",
-           "kind": "session", "registered_at": "ISO8601+00:00"}
+           "kind": "session", "original_id": "q-mvp-coverage",
+           "registered_at": "ISO8601+00:00"}
         ]
+
+``original_id``（P3-6，0.x 演进）记录 v0 原始 id；记录本身没有 id 时（合成 id
+``search-query-<hash>`` / ``work-model-…``）为 ``null``。老表缺该字段按 ``null``
+读入，不视为损坏。
       }
 
 - **只写不改（追加式）**：同一 ``(domain, legacy_id)`` 只能登记一次；
@@ -177,6 +182,9 @@ class AliasTable:
         legacy_id = _require_text(entry.get("legacy_id"), "legacy_id")
         new_ref = _require_text(entry.get("new_ref"), "new_ref")
         kind = _require_text(entry.get("kind"), "kind")
+        original_id = entry.get("original_id")
+        if original_id is not None and (not isinstance(original_id, str) or not original_id.strip()):
+            raise AliasError(f"alias.original_id 必须是非空字符串或 null：{original_id!r}")
         key = (domain, legacy_id, kind)
         existing = self._index.get(key)
         if existing is not None:
@@ -191,16 +199,31 @@ class AliasTable:
             "legacy_id": legacy_id,
             "new_ref": new_ref,
             "kind": kind,
+            "original_id": original_id.strip() if isinstance(original_id, str) else None,
             "registered_at": registered_at or _now(),
         }
         self._entries.append(record)
         self._index[key] = record
         return record
 
-    def add(self, domain: str, legacy_id: str, new_ref: str, *, kind: str) -> dict[str, Any]:
+    def add(
+        self,
+        domain: str,
+        legacy_id: str,
+        new_ref: str,
+        *,
+        kind: str,
+        original_id: str | None = None,
+    ) -> dict[str, Any]:
         """追加一条映射；同键同值幂等返回既有条目，同键异值抛 :class:`AliasConflict`。"""
         return self._append_entry(
-            {"domain": domain, "legacy_id": legacy_id, "new_ref": new_ref, "kind": kind}
+            {
+                "domain": domain,
+                "legacy_id": legacy_id,
+                "new_ref": new_ref,
+                "kind": kind,
+                "original_id": original_id,
+            }
         )
 
     # -- 落盘 -------------------------------------------------------------
@@ -233,11 +256,12 @@ def register_alias(
     new_ref: str,
     *,
     kind: str,
+    original_id: str | None = None,
 ) -> dict[str, Any]:
     """登记一条 v0 ID → 新引用的映射（追加式；同键异值即冲突）。"""
 
     table = AliasTable.load(project_ref)
-    entry = table.add(domain, legacy_id, new_ref, kind=kind)
+    entry = table.add(domain, legacy_id, new_ref, kind=kind, original_id=original_id)
     saved = table.save()
     return {**entry, "saved": saved}
 

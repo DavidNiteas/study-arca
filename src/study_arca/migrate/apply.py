@@ -693,7 +693,14 @@ class _BatchWriter:
             file_id=file_id,
         )
 
-    def attach_file(self, entity_id: str, source: Path, *, name: str) -> dict:
+    def attach_file(
+        self,
+        entity_id: str,
+        source: Path,
+        *,
+        name: str,
+        expected_sha256: str | None = None,
+    ) -> dict:
         payload = Path(source).read_bytes()
         root = Path(self.ref(entity_id).root)
         page_id = self._page_id(root)
@@ -707,12 +714,14 @@ class _BatchWriter:
             None,
         )
         file_id = self._put_file(page_id, name, payload, media)
+        digest = hashlib.sha256(payload).hexdigest()
         return {
             "file_id": file_id,
-            "sha256": hashlib.sha256(payload).hexdigest(),
+            "sha256": digest,
             "filename": name,
             "path": str(root / "files" / name),
             "updated": existing is not None,
+            "sha_mismatch": bool(expected_sha256) and expected_sha256 != digest,
         }
 
     def flush(self) -> None:
@@ -745,13 +754,102 @@ class _BatchWriter:
                 shutil.rmtree(old_root, ignore_errors=True)
 
 
+#: 与承载层单段名上限一致（`arca_wiki.fsops.SEGMENT_MAX_BYTES`）。
+_SEGMENT_MAX_BYTES = 80
+
+
+def _truncate_utf8(text: str, limit_bytes: int) -> str:
+    """按 UTF-8 字节上限截断，末尾多字节字符不会截半。"""
+
+    data = text.encode("utf-8")
+    if len(data) <= limit_bytes:
+        return text
+    return data[:limit_bytes].decode("utf-8", "ignore")
+
+
 def _material_name(path: str) -> str:
-    name = path.replace("/", "__").replace("\\", "__")
-    if len(name) <= 110:
-        return name
+    """v0 相对路径 → **物理安全**的材料文件名（ASCII、≤80 字节、保留扩展名）。
+
+    P2-5：旧实现只按 110 **字符**截断，超长/中文路径会被承载层
+    ``safe_file_name`` 静默回退成 ``file``/``file-2``/破折号名，报告与物理盘不符。
+    这里先做 ASCII 化（承载层逻辑名只允许 ASCII，非 ASCII 一律换成 ``-``），
+    再按字节预算截断；一旦发生转换/截断就加内容哈希前缀，保证可追溯且不碰撞。
+    """
+
+    raw = path.replace("/", "__").replace("\\", "__")
+    safe = "".join(
+        char if (char.isascii() and (char.isalnum() or char in "-_.")) else "-"
+        for char in raw
+    ).strip("-. ")
+    if not safe:
+        safe = "file"
+    if safe == raw and len(safe.encode("utf-8")) <= _SEGMENT_MAX_BYTES:
+        return safe
 
     digest = hashlib.sha256(path.encode("utf-8")).hexdigest()[:10]
-    return f"{digest}__{Path(path).name}"[:110]
+    stem, dot, ext = safe.rpartition(".")
+    if not dot or not ext:
+        stem, ext = safe, ""
+    ext_part = f".{ext}" if ext else ""
+    budget = _SEGMENT_MAX_BYTES - len(digest) - 2 - len(ext_part.encode("utf-8"))
+    if budget < 1:
+        ext_part = ""
+        budget = _SEGMENT_MAX_BYTES - len(digest) - 2
+    stem = _truncate_utf8(stem, budget).strip("-_.")
+    return f"{digest}__{stem or 'file'}{ext_part}"
+
+
+def _reconcile_entity_refs(project: refs.ProjectRef, project_report: dict) -> None:
+    """P2-8 前置：flush 后按物理树回填实体真实路径。
+
+    报告里的 ``entity_ref`` 是创建时位置；嵌套 session 在 phase B 被 MovePage 搬入
+    父 session，旧路径已不存在。报告必须写**当前物理路径**（验证命令按 id 判存在，
+    但报告自身不应指向空路径）。
+    """
+
+    paths: dict[str, Path] = {}
+    for kind in ("session", "section", "chapter", "book"):
+        for root in refs.iter_entity_dirs(project.root, kind):
+            paths[root.name] = root
+    for row in project_report.get("entities") or []:
+        root = paths.get(row.get("entity_id"))
+        if root is not None:
+            row["entity_ref"] = str(root)
+
+
+def _reconcile_material_paths(
+    project: refs.ProjectRef, project_report: dict, component: Any
+) -> None:
+    """P2-5：flush 后按页面 manifest 回填材料**真实物理路径**。
+
+    承载层 ``safe_file_name`` 可能在渲染时改名（长度/非法字符/同名冲突）；
+    报告必须写盘上真相，不能写 attach 时的逻辑名。
+    """
+
+    if component is None:
+        return
+    candidates = [Path(component.root) / "files" / "manifest.json"]
+    candidates.extend(project.root.rglob(f"{component.entity_id}/files/manifest.json"))
+    manifest_path = next((path for path in candidates if path.is_file()), None)
+    if manifest_path is None:  # pragma: no cover - 组件刚建必有一份 manifest
+        return
+    page_dir = manifest_path.parent.parent
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):  # pragma: no cover
+        return
+    by_id = {
+        entry.get("file_id"): entry.get("path")
+        for entry in manifest.get("files") or []
+        if isinstance(entry, dict)
+    }
+    for row in project_report.get("materials") or []:
+        for item in row.get("files") or []:
+            relative = by_id.get(item.get("file_id"))
+            if not relative:
+                continue
+            item["path_on_disk"] = str(page_dir / "files" / relative)
+            item["filename"] = str(relative).split("/")[-1]
 
 
 def _get_or_create_session(
@@ -844,8 +942,10 @@ def _record_line(item: dict) -> str:
     return f"- `{item['legacy_id']}` {item['title']} {_marker(item['domain'], item['legacy_id'])}"
 
 
-def _low_entry(project_id: str, item: dict, reason: str) -> dict:
-    return {
+def _low_entry(
+    project_id: str, item: dict, reason: str, *, detail: str | None = None
+) -> dict:
+    payload = {
         "project_id": project_id,
         "domain": item.get("domain"),
         "legacy_id": item.get("legacy_id"),
@@ -853,6 +953,9 @@ def _low_entry(project_id: str, item: dict, reason: str) -> dict:
         "source": item.get("source"),
         "reason": reason,
     }
+    if detail is not None:
+        payload["detail"] = detail
+    return payload
 
 
 def _tick(counter: dict, fail_after: int | None, item: dict) -> None:
@@ -926,7 +1029,7 @@ def apply(
         templates = _register_templates(project)
         table = AliasTable.load(project)
         table.add("project", v0_project_id, project.project_id, kind="project")
-        table.save()
+        # P2-1：项目 alias 也只在项目收尾统一落盘（避免首尾两次全量物化）。
 
         groups = groups_by_project.get(v0_project_id, [])
         plan_low = list(low_by_project.get(v0_project_id, []))
@@ -955,6 +1058,7 @@ def apply(
             "low_confidence": plan_low,
         }
         material_reported = False
+        materials_component = None
 
         # ------------------------------------------------------------------
         # 阶段 A：只建骨架（session / aggregate / material 容器），不挂 parent
@@ -992,7 +1096,13 @@ def apply(
                         slug=item["slug"],
                         parent=None,
                     )
-                    table.add(item["domain"], item["legacy_id"], entity.entity_id, kind="session")
+                    table.add(
+                        item["domain"],
+                        item["legacy_id"],
+                        entity.entity_id,
+                        kind="session",
+                        original_id=item.get("original_id"),
+                    )
                     if not reused:
                         _tick(created_counter, fail_after, item)
                     project_report["entities"].append(
@@ -1020,6 +1130,7 @@ def apply(
                 component, host, host_created, component_created = _ensure_materials(
                     project, table, group["per_record"][0]
                 )
+                materials_component = component
                 if not material_reported and (host_created or component_created):
                     project_report["entities"].append(
                         {
@@ -1048,7 +1159,9 @@ def apply(
                         }
                     )
                     material_reported = True
-            table.save()
+
+        # P2-1（终修）：alias 条目在 phase A/B 全程只在内存累积；
+        # 每组一次 save 会触发整 Space 全量物化（实测 8.7s/次），改为项目收尾一次写。
 
         # ------------------------------------------------------------------
         # 阶段 B：统一挂 parent / 写记录载荷 / 追加 / 网络节点
@@ -1179,7 +1292,13 @@ def apply(
                                 label=item["title"],
                                 props=_node_props(item),
                             )
-                    table.add(item["domain"], item["legacy_id"], entity.entity_id, kind="aggregate")
+                    table.add(
+                        item["domain"],
+                        item["legacy_id"],
+                        entity.entity_id,
+                        kind="aggregate",
+                        original_id=item.get("original_id"),
+                    )
                     project_report["appends"].append(
                         {
                             "group_id": group["group_id"],
@@ -1195,6 +1314,7 @@ def apply(
                 component = _resolve_alias_ref(project, entry["new_ref"]) if entry else None
                 if component is None:
                     raise ApplyError("材料库组件缺失（阶段 A 未建）")
+                materials_component = component
                 component_id = component.entity_id
                 for item in group["per_record"]:
                     if table.get(item["domain"], item["legacy_id"], kind="file") is not None:
@@ -1202,19 +1322,49 @@ def apply(
                             {
                                 "group_id": group["group_id"],
                                 "legacy_id": item["legacy_id"],
+                                "status": "skipped",
                                 "skipped": True,
                                 "updated": False,
+                                "files": [],
+                                "expected_files": len(item.get("files") or []),
+                                "attached_files": 0,
                             }
                         )
                         continue
                     attached: list[dict] = []
-                    for file_entry in item.get("files") or []:
+                    missing: list[str] = []
+                    mismatched: list[str] = []
+                    expected_files = list(item.get("files") or [])
+                    for file_entry in expected_files:
                         source = fixture_project / file_entry["path"]
+                        expected = file_entry.get("sha256")
                         if not source.is_file():
+                            missing.append(file_entry["path"])
+                            project_report["low_confidence"].append(
+                                _low_entry(
+                                    v0_project_id,
+                                    item,
+                                    "source_missing",
+                                    detail=file_entry["path"],
+                                )
+                            )
                             continue
                         result = writer.attach_file(
-                            component_id, source, name=_material_name(file_entry["path"])
+                            component_id,
+                            source,
+                            name=_material_name(file_entry["path"]),
+                            expected_sha256=expected,
                         )
+                        if result.get("sha_mismatch"):
+                            mismatched.append(file_entry["path"])
+                            project_report["low_confidence"].append(
+                                _low_entry(
+                                    v0_project_id,
+                                    item,
+                                    "sha_mismatch",
+                                    detail=file_entry["path"],
+                                )
+                            )
                         attached.append(
                             {
                                 "path": file_entry["path"],
@@ -1225,6 +1375,14 @@ def apply(
                                 "updated": result["updated"],
                             }
                         )
+                    if missing and not attached:
+                        status = "missing"
+                    elif missing or mismatched:
+                        status = "partial"
+                    elif not expected_files:
+                        status = "empty"
+                    else:
+                        status = "ok"
                     if not writer.has_node(component_id, item["domain"], item["legacy_id"]):
                         refs_payload = [
                             {"kind": "file", "value": entry["sha256"], "note": entry["path"]}
@@ -1238,14 +1396,25 @@ def apply(
                             refs_payload=refs_payload,
                         )
                     new_ref = attached[0]["file_id"] if attached else component_id
-                    table.add(item["domain"], item["legacy_id"], new_ref, kind="file")
+                    table.add(
+                        item["domain"],
+                        item["legacy_id"],
+                        new_ref,
+                        kind="file",
+                        original_id=item.get("original_id"),
+                    )
                     project_report["materials"].append(
                         {
                             "group_id": group["group_id"],
                             "legacy_id": item["legacy_id"],
+                            "status": status,
                             "file_id": attached[0]["file_id"] if attached else None,
                             "sha256": attached[0]["sha256"] if attached else None,
                             "files": attached,
+                            "expected_files": len(expected_files),
+                            "attached_files": len(attached),
+                            "missing_files": missing,
+                            "sha_mismatch_files": mismatched,
                             "skipped": False,
                         }
                     )
@@ -1255,7 +1424,8 @@ def apply(
                 raise ApplyError(f"未知 target.mode：{mode!r}（{group['group_id']}）")
 
         writer.flush()
-        table.save()
+        _reconcile_entity_refs(project, project_report)
+        _reconcile_material_paths(project, project_report, materials_component)
 
         # ------------------------------------------------------------------
         # preserved 原字节包
@@ -1305,7 +1475,13 @@ def apply(
                     continue
                 new_ref = packed["file_id"] if packed else None
                 if new_ref:
-                    table.add(item["domain"], item["legacy_id"], new_ref, kind="preserved")
+                    table.add(
+                        item["domain"],
+                        item["legacy_id"],
+                        new_ref,
+                        kind="preserved",
+                        original_id=item.get("original_id"),
+                    )
         table.save()
 
         # ------------------------------------------------------------------

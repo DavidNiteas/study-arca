@@ -8,7 +8,8 @@
 - :mod:`.apply` —— ``apply`` 执行方案并产出 ``sa.migration-report/1``；
 - :mod:`.alias` —— M2 legacy alias 注册表（v0 ID → 新引用，追加式）；
 - :mod:`.preserve` —— M3 原字节子树打包（``sa.preserved-tree/1``）；
-- :mod:`.report` —— 迁移报告 schema 与结构校验。
+- :mod:`.report` —— 迁移报告 schema 与结构校验；
+- :mod:`.verify` —— 报告四层复验（``study_arca.migration-verify/1``，P2-8）。
 """
 
 from .alias import AliasTable, register_alias, resolve_legacy
@@ -17,6 +18,7 @@ from .plan import MigrationPlan, plan
 from .preserve import preserve_tree
 from .report import validate_report
 from .v0 import ScanResult, scan
+from .verify import VerifyError, report_lines, verify_report
 
 __all__ = [
     "AliasTable",
@@ -24,11 +26,14 @@ __all__ = [
     "ApplyResult",
     "MigrationPlan",
     "ScanResult",
+    "VerifyError",
     "apply",
     "plan",
     "preserve_tree",
     "register_alias",
+    "report_lines",
     "resolve_legacy",
     "scan",
     "validate_report",
+    "verify_report",
 ]
