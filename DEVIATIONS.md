@@ -981,3 +981,74 @@ P4.4 往返 diff（857 条记录 / 6689 字段）发现 4 类 v0 记录字段在
 锚点：`_dev/ark-refoundation/acceptance/p44-验收报告.md` §6；数据：同目录
 `roundtrip-summary.json` / `roundtrip-raw.json` / `noop-diag.json`。
 
+## P4.5 基线清扫（2026-12-03，用户裁定 01 §2.10.12）
+
+### D-31 D-30 四类记录缺口补全（A 项）
+
+不再登记为 P5 backlog，全部在迁移器内补塞：
+
+1. **project.json 元数据**（12 字段）→ 三处落点：① 项目页正文规范化段落
+   （问题声明/范围外/验收标准/干系人/其他元数据；`###### sa:generated:v0-project-meta:begin/end`
+   包裹、重跑幂等，沿用 D-5 的 H6 生成块约定以避开 Raw HTML 噪音）；② `record.json`
+   的 `v0_metadata` 结构化 props（项目没有卡片 props 域，record sidecar 是既有扩展位，
+   同 P2-3 的 `legacy_status`）；③ `project.json` 本体进 `documents`
+   （category=project-meta，<2KB）。
+2. **ledger.round `topic`/`topic_title`**（r-0002..r-0011 共 10 轮）→ BODY_FIELDS
+   写进 round session 的 progress 正文；同时在该 session 迷你网络加一个 `structured`
+   节点，props 记 `topic/topic_title`（session 卡无任意 props 域，网络节点是 v1 的
+   结构化存储位）。
+3. **cycle.agreement `change_reason`**（5 条非空，含 1 条 draft；D-30 记为 4 条是只数
+   approved）→ `BODY_FIELDS["cycle.agreement"]` 增加字段，正文「变更原因」。
+4. **ledger.alignment `items`/`narrative`/`model_sha256`**（28 字段）→ 正文补
+   items/narrative/model_sha256；另在 body 加「对齐文档」引用段指向已补塞的
+   `synthesis/alignments/r-####.md`，并在 session 网络 `structured` 节点 props 记
+   `alignment_doc/round/model_sha256`；对应文档的 `v0-doc` material 节点 props 也带
+   `model_sha256`（plan documents 行扩展两个可选键）。
+
+锚点：`tests/test_migrate_golden_full.py::test_project_metadata_and_alignment_refs_landed`。
+
+### D-32 B 项：142 缺口文件按类闭合（不造单独文件）
+
+`analysis/structures` 43 文件（15,986,579 B）→ 并入 v0-materials 材料库
+`documents`（category=structure），物理落 `cmp-materials` 组件的受管 files；
+`analysis/research-ir` 3 JSON → 登记可再生（D17，不落字节）；`tools` 67 脚本 →
+D18 退役；`archive` 5 文件（190,477,066 B）→ D19 冷存储指针（`record.json` 的
+`v0_cold_storage` + 项目页「冷存储指针」段，path+sha256+「冷存储=_fixtures」；
+两项目都写段，无 archive 的写“无”）；README/.gitignore/index.json/.gitkeep、
+analysis/research-ir/README.md 与 brief 根级授权摘录共 24 文件 → D20 脚手架登记。`.tmp/p43/v1-gaps.md` 142 行逐行
+`closed(...)`，192 文件全部有结论（40 补塞 + 10 已有落点 + 142 闭合）。
+
+口径注记：任务书写 structures 48 文件 / 16.43 MiB；fixture 实测 43 文件 /
+15,986,579 B（按 scan 的文件清单为准）。
+
+### D-33 C 项：preserve_tree sha 短路（W14）
+
+`preserve_tree` 在压缩前先按输入逐文件 path/sha256/bytes 与既有
+`preserved-<label>.manifest.json` 比对；全等且既有 zip 的 sha 复验通过 → 直接返回
+`reused=True/updated=False`，跳过重压缩与 `_substrate.put_file` 的两次全空间物化。
+确定性 zip 是前提（路径排序 + 固定时间戳），故“输入全等 ⇒ zip 字节全等”。
+锚点：`tests/test_migrate_preserve.py::test_second_run_short_circuits_by_sha`、
+`::test_changed_source_repackages`。
+
+### D-34 D 项：legacy marker 豁免（W18）与 source 坐标 info（W6）
+
+W18：`arca_wiki` 的 plain 正文诊断（`layout._scan_plain_links`）在生成
+`degraded_syntax` 前过滤「整段就是 `<!-- legacy:domain:id -->`」的 raw html
+（行首整行或行内整段）；其他 HTML 注释/标签仍报告。space 级 notices 实测
+535（533 degraded_syntax + 2 page_dir_unexpected_entry）→ 2（仅保留两条
+record.json sidecar 真实信号）。
+
+W6：`network.lint` 对 `type=source` 且 props 含 `v0_source_id`/`v0_path` 的节点
+加 `[source_internal_coord]` info（建议 refs.file），不进 warnings、不改 status。
+锚点：`tests/test_network_lint.py::test_source_internal_coord_is_info_only`、
+`study-arca-wiki/tests/test_layout.py::test_legacy_marker_comment_is_exempt_but_other_html_is_not`。
+
+### D-35 脚手架口径覆盖 8 篇 brief 授权摘录（解释性偏离登记）
+
+B 项把 `brief/*.md`（8 篇授权/纠偏摘录，约 6KB）归入“脚手架/过程件”闭合，
+而不是补塞为 documents。理由：其语义（用户授权与边界）已由 cycle.agreement
+的 approval/change_reason 与 `preserved-v0-cycle-records` 字节承接；用户裁定 B
+明确要求“脚手架 22 文件登记关闭、不落文件”。若后续要求逐篇补塞，只需把这 8
+条移入 `_document_entries` 的 brief 类。
+
+

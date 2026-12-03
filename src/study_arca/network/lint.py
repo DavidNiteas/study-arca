@@ -201,6 +201,22 @@ def lint_network(entity: Any) -> dict[str, Any]:
                 "也可能该连到品种/裁定上；显式列出便于人/agent 看到"
             )
 
+    # P4.5 D（W6）：source 节点若用 v0 记录坐标当定位（v0_source_id/v0_path），
+    # 提示改挂 refs.file；info 级，不告警不阻断。
+    for node in nodes:
+        if node.get("type") != "source":
+            continue
+        props = node.get("props") or {}
+        coords = [
+            key for key in ("v0_source_id", "v0_path") if props.get(key) not in (None, "", [], {})
+        ]
+        if not coords:
+            continue
+        report["infos"].append(
+            f"[source_internal_coord] {node['node_id']}：props 含 {', '.join(coords)}"
+            "（项目内记录坐标）；建议用 refs.file 指向受管文件，坐标仅作溯源注记"
+        )
+
     ref_warnings = _ref_warnings(entity, nodes)
     report["warnings"].extend(ref_warnings)
     # P3-2：引用解析被跳过时不是「完全体检通过」——降为 degraded（退码不变，仍 0）

@@ -73,6 +73,34 @@ class PlanFixtureTests(unittest.TestCase):
             "p-20261020-ag-fungicide",
         })
 
+    def test_project_metadata_and_closure_registrations(self):
+        """P4.5：project 元数据/冷存储指针/structures 文档/闭合降级随方案走。"""
+
+        projects = {p["project_id"]: p for p in self.data["projects"]}
+        fung = projects["p-20261020-ag-fungicide"]
+        self.assertIn("question", fung["metadata"])
+        self.assertIn("acceptance", fung["metadata"])
+        self.assertEqual(fung["cold_storage"], [])
+        meta = projects["MetaEngine-checkpoint-report-20261103"]
+        self.assertEqual(len(meta["cold_storage"]), 5)
+        self.assertIn(
+            "archive/reports/rpt-0001/pre-v1.0-development.zip",
+            {item["path"] for item in meta["cold_storage"]},
+        )
+        docs = {item["path"]: item for item in self.data["documents"]}
+        self.assertEqual(docs["project.json"]["category"], "project-meta")
+        self.assertEqual(
+            len([item for item in self.data["documents"] if item["category"] == "structure"]),
+            43,
+        )
+        alignment_docs = [
+            item for item in self.data["documents"] if item["category"] == "alignment"
+        ]
+        self.assertEqual(len(alignment_docs), 10)
+        self.assertTrue(all(item.get("model_sha256") for item in alignment_docs))
+        degradation_ids = {item["id"] for item in self.data["degradations"]}
+        self.assertTrue({"D17", "D18", "D19", "D20"}.issubset(degradation_ids))
+
     def test_cycle_question_maps_to_topic_sessions(self):
         group = self._group("p-20261020-ag-fungicide", "cycle-question")
         self.assertEqual(group["source"]["record_count"], 10)
@@ -157,7 +185,7 @@ class PlanFixtureTests(unittest.TestCase):
         categories = {item["category"] for item in self.data["degradations"]}
         self.assertTrue({"权限语义", "多对多复核", "时序迭代", "轮次分组"}.issubset(categories))
         for item in self.data["degradations"]:
-            self.assertIn(item["id"], {"D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "D14", "D15", "D16"})
+            self.assertIn(item["id"], {"D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "D14", "D15", "D16", "D17", "D18", "D19", "D20"})
             self.assertTrue(item["v0_semantics"])
             self.assertTrue(item["new_expression"])
             self.assertTrue(item["lost"])

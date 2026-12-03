@@ -119,15 +119,16 @@ class GoldenFullApplyTests(unittest.TestCase):
         self.assertEqual(totals["entities_created"], 194)
         self.assertEqual(totals["appends"], 330)
         self.assertEqual(totals["materials"], 302)
-        self.assertEqual(totals["documents"], 47)
+        # P4.5：47 篇语义文档 + 2 个 project.json + 43 个 structures（16.0 MB）
+        self.assertEqual(totals["documents"], 92)
         self.assertEqual(totals["preserved_trees"], 0)
-        self.assertEqual(len(self.plan_data["documents"]), 47)
+        self.assertEqual(len(self.plan_data["documents"]), 92)
 
     def test_per_project_reconciliation(self):
         by_v0 = {item["v0_project_id"]: item for item in self.report["projects"]}
         expectations = {
-            FUNGICIDE: (502, 0, 62, 221, 224, 19),
-            METAENGINE: (355, 40, 132, 109, 78, 28),
+            FUNGICIDE: (502, 0, 62, 221, 224, 63),
+            METAENGINE: (355, 40, 132, 109, 78, 29),
         }
         for v0_id, (records, excluded, entities, appends, materials, documents) in expectations.items():
             reconciliation = by_v0[v0_id]["reconciliation"]
@@ -145,7 +146,9 @@ class GoldenFullApplyTests(unittest.TestCase):
     def test_degradations_carried_through(self):
         degradations = {item["id"] for item in self.report["degradations"]}
         self.assertTrue({"D1", "D2", "D3", "D4", "D7", "D14"}.issubset(degradations))
-        self.assertEqual(len(self.report["degradations"]), 16)
+        # P4.5 B：D17 可再生 / D18 脚本退役 / D19 冷存储指针 / D20 脚手架登记
+        self.assertTrue({"D17", "D18", "D19", "D20"}.issubset(degradations))
+        self.assertEqual(len(self.report["degradations"]), 20)
         self.assertEqual(self.report["low_confidence"], [])
 
     # -- 身份层：alias 覆盖全部可识别记录 --------------------------------
@@ -301,8 +304,8 @@ class GoldenFullApplyTests(unittest.TestCase):
 
     def test_documents_landed(self):
         by_v0 = {item["v0_project_id"]: item for item in self.report["projects"]}
-        self.assertEqual(len(by_v0[FUNGICIDE]["documents"]), 19)
-        self.assertEqual(len(by_v0[METAENGINE]["documents"]), 28)
+        self.assertEqual(len(by_v0[FUNGICIDE]["documents"]), 63)
+        self.assertEqual(len(by_v0[METAENGINE]["documents"]), 29)
         project = self.projects[METAENGINE]
         docs = by_v0[METAENGINE]["documents"]
         sample = next(d for d in docs if d["path"] == "brief/brief.md")
@@ -316,11 +319,68 @@ class GoldenFullApplyTests(unittest.TestCase):
             for node in _read_json(net_path)["nodes"]:
                 if (node.get("props") or {}).get("legacy_domain") == "v0-doc":
                     nodes.append(node)
-        self.assertEqual(len(nodes), 28)
+        self.assertEqual(len(nodes), 29)
         self.assertIn(
             "brief/brief.md",
             {node["props"]["legacy_id"] for node in nodes},
         )
+
+    def test_project_metadata_and_alignment_refs_landed(self):
+        fung = self.projects[FUNGICIDE]
+        record = refs.read_project_record(fung.root)
+        metadata = record.get("v0_metadata") or {}
+        for field in ("question", "out_of_scope", "acceptance", "owner", "deliverables"):
+            self.assertIn(field, metadata)
+        page_text = (fung.root / "index.md").read_text(encoding="utf-8")
+        for needle in ("问题声明", "范围外", "验收标准", "干系人", "冷存储指针"):
+            self.assertIn(needle, page_text)
+        # 结构性文件已经并入材料库（43 个）
+        structure_docs = [
+            doc
+            for doc in next(
+                item for item in self.report["projects"] if item["v0_project_id"] == FUNGICIDE
+            )["documents"]
+            if doc["category"] == "structure"
+        ]
+        self.assertEqual(len(structure_docs), 43)
+        for doc in structure_docs[:5]:
+            self.assertTrue(Path(doc["path_on_disk"]).is_file(), doc["path"])
+
+        meta = self.projects[METAENGINE]
+        alignment_docs = [
+            doc
+            for doc in next(
+                item for item in self.report["projects"] if item["v0_project_id"] == METAENGINE
+            )["documents"]
+            if doc["category"] == "alignment"
+        ]
+        self.assertEqual(len(alignment_docs), 10)
+        self.assertTrue(all(doc.get("model_sha256") for doc in alignment_docs))
+        table = AliasTable.load(meta)
+        alignment_id = table.resolve("ledger", "g-0002", kind="session")
+        entity = refs.resolve_entity(alignment_id, project=meta)
+        body = (Path(entity.root) / "index.md").read_text(encoding="utf-8")
+        self.assertIn("对齐文档", body)
+        self.assertIn("synthesis/alignments/r-0002.md", body)
+        networks = [
+            _read_json(path) for path in meta.root.glob("**/files/network.json")
+        ]
+        props = [
+            node["props"]
+            for net in networks
+            for node in net["nodes"]
+            if (node.get("props") or {}).get("kind") == "ledger.alignment"
+        ]
+        self.assertTrue(any(item.get("model_sha256") for item in props))
+        round_props = [
+            node["props"]
+            for net in networks
+            for node in net["nodes"]
+            if (node.get("props") or {}).get("kind") == "ledger.round"
+        ]
+        self.assertEqual(len(round_props), 10)
+        self.assertIn("fraglift-method", {item.get("topic") for item in round_props})
+
 
     def test_project_entity_tree_present(self):
         # 体检（project check）在验收材料里逐项目跑过（见 _dev P4.3 交付）；

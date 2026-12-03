@@ -7,6 +7,7 @@ import io
 import json
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from session_support import SessionWorkspaceTest
 
@@ -43,6 +44,33 @@ class PreserveTreeTests(SessionWorkspaceTest):
         second = preserve_tree(self.project, ".", label="v0-test", source_root=source)
         self.assertEqual(first["sha256"], second["sha256"])
         self.assertEqual(first["file_count"], 3)
+
+    def test_second_run_short_circuits_by_sha(self):
+        """P4.5 C（W14）：输入逐文件 sha 全等 → 不重压缩、不重写、复用同一 zip。"""
+
+        source = self._source()
+        first = preserve_tree(self.project, ".", label="v0-test", source_root=source)
+        zip_path = Path(first["archive_path"])
+        before = zip_path.read_bytes()
+        with patch(
+            "study_arca.migrate.preserve._zip_bytes",
+            side_effect=AssertionError("不应重新压缩"),
+        ):
+            second = preserve_tree(self.project, ".", label="v0-test", source_root=source)
+        self.assertTrue(second["reused"])
+        self.assertFalse(second["updated"])
+        self.assertEqual(second["sha256"], first["sha256"])
+        self.assertEqual(second["file_id"], first["file_id"])
+        self.assertIsNotNone(second["manifest_file_id"])
+        self.assertEqual(zip_path.read_bytes(), before)
+
+    def test_changed_source_repackages(self):
+        source = self._source()
+        first = preserve_tree(self.project, ".", label="v0-test", source_root=source)
+        (source / "top.md").write_text("hello 变更后的顶层\n", encoding="utf-8")
+        second = preserve_tree(self.project, ".", label="v0-test", source_root=source)
+        self.assertFalse(second["reused"])
+        self.assertNotEqual(second["sha256"], first["sha256"])
 
     def test_manifest_records_source_and_entries(self):
         source = self._source()

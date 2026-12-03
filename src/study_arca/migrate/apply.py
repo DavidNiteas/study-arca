@@ -209,27 +209,53 @@ def _v0_project_lifecycle(status: str) -> str:
     }.get(status, "active")
 
 
-def _sync_project_legacy_status(project: refs.ProjectRef, v0_status: str | None) -> dict | None:
+def _sync_project_legacy_status(
+    project: refs.ProjectRef,
+    v0_status: str | None,
+    *,
+    metadata: dict | None = None,
+    cold_storage: list[dict] | None = None,
+) -> dict | None:
     """把 v0 项目状态写进 ``record.json`` 的 ``legacy_status`` + ``lifecycle``。
 
     P2-3：v1 Project 还没有 lifecycle 字段，最小侵入落点是 record 扩展
     （``record.json`` 是项目 sidecar，不进 Space 语义投影，故不影响快照哈希）。
-    幂等：值相同不重写。
+    P4.5 A1/B：同一 sidecar 再承载 ``v0_metadata``（12 字段结构化 props）与
+    ``v0_cold_storage``（archive 冷存储指针）。幂等：值相同不重写。
     """
 
-    if not v0_status:
+    if not v0_status and not metadata and not cold_storage:
         return None
-    lifecycle = _v0_project_lifecycle(v0_status)
+    lifecycle = _v0_project_lifecycle(v0_status) if v0_status else None
     record = refs.read_project_record(project.root)
-    if record.get("legacy_status") == v0_status and record.get("lifecycle") == lifecycle:
-        return {"v0_status": v0_status, "lifecycle": lifecycle, "updated": False}
-    record["legacy_status"] = v0_status
-    record["lifecycle"] = lifecycle
+    changed = False
+    if v0_status:
+        if record.get("legacy_status") != v0_status or record.get("lifecycle") != lifecycle:
+            record["legacy_status"] = v0_status
+            record["lifecycle"] = lifecycle
+            changed = True
+    if metadata:
+        if record.get("v0_metadata") != metadata:
+            record["v0_metadata"] = metadata
+            changed = True
+    if cold_storage:
+        if record.get("v0_cold_storage") != cold_storage:
+            record["v0_cold_storage"] = cold_storage
+            changed = True
+    elif cold_storage == [] and "v0_cold_storage" in record:
+        record["v0_cold_storage"] = []
+    if not changed:
+        return {
+            "v0_status": v0_status,
+            "lifecycle": lifecycle,
+            "updated": False,
+        }
     path = project.root / refs.PROJECT_RECORD_NAME
     temp = path.parent / (path.name + ".tmp")
     temp.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(temp, path)
     return {"v0_status": v0_status, "lifecycle": lifecycle, "updated": True}
+
 
 
 def _builtin_dir() -> Path:
@@ -456,6 +482,77 @@ def _node_props(item: dict) -> dict[str, Any]:
         if value not in (None, "", [], {}):
             props[field] = value
     return props
+
+
+PROJECT_META_BEGIN = "###### sa:generated:v0-project-meta:begin"
+PROJECT_META_END = "###### sa:generated:v0-project-meta:end"
+
+
+def _render_project_page(metadata: dict | None, cold_storage: list[dict] | None) -> str:
+    """P4.5 A1/B：项目页正文块（问题声明/范围外/验收标准/干系人 + 冷存储指针）。
+
+    规范化 Markdown 段落；用起止标记包裹，重跑幂等替换。元数据缺失的段不写。
+    """
+
+    metadata = metadata or {}
+    cold_storage = cold_storage or []
+    lines: list[str] = [PROJECT_META_BEGIN, "## 项目元数据（v0 project.json）", ""]
+
+    question = _format_value("question", metadata["question"]) if metadata.get("question") else ""
+    if question:
+        lines += ["### 问题声明", "", question, ""]
+
+    def bullets(field: str) -> list[str]:
+        value = metadata.get(field)
+        if not value:
+            return []
+        if isinstance(value, list):
+            return [f"- {_format_value(field, entry)}" for entry in value]
+        return [f"- {_format_value(field, value)}"]
+
+    out_of_scope = bullets("out_of_scope")
+    if out_of_scope:
+        lines += ["### 范围外", ""] + out_of_scope + [""]
+    acceptance = bullets("acceptance")
+    if acceptance:
+        lines += ["### 验收标准", ""] + acceptance + [""]
+
+    stakeholders: list[str] = []
+    if metadata.get("owner"):
+        stakeholders.append(f"- **所有者**：{_format_value('owner', metadata['owner'])}")
+    if metadata.get("requester"):
+        stakeholders.append(f"- **需求方**：{_format_value('requester', metadata['requester'])}")
+    if metadata.get("deliverables"):
+        stakeholders.append(
+            f"- **交付物**：{_format_value('deliverables', metadata['deliverables'])}"
+        )
+    if metadata.get("review_level"):
+        stakeholders.append(
+            f"- **评审级别**：{_format_value('review_level', metadata['review_level'])}"
+        )
+    if stakeholders:
+        lines += ["### 干系人", ""] + stakeholders + [""]
+
+    others: list[str] = []
+    for field in ("as_of", "stale_days", "schema", "workspace_type", "workflow"):
+        if metadata.get(field) not in (None, "", [], {}):
+            label = FIELD_LABELS.get(field, field)
+            others.append(f"- **{label}**：{_format_value(field, metadata[field])}")
+    if others:
+        lines += ["### 其他元数据", ""] + others + [""]
+
+    lines += ["### 冷存储指针", ""]
+    if cold_storage:
+        for entry in cold_storage:
+            lines.append(
+                f"- `{entry['path']}` · sha256 `{entry.get('sha256')}` · "
+                f"{entry.get('bytes', 0)} B · 冷存储=_fixtures，见 fixtures.json"
+            )
+    else:
+        lines.append("- 本项目无 archive 冷存储文件；原件锚点见 fixtures.json")
+    lines += ["", PROJECT_META_END]
+    return "\n".join(lines).rstrip() + "\n"
+
 
 
 class _BatchWriter:
@@ -760,6 +857,107 @@ class _BatchWriter:
             "sha_mismatch": bool(expected_sha256) and expected_sha256 != digest,
         }
 
+    def write_project_page(self, project: refs.ProjectRef, block: str) -> bool:
+        """P4.5 A1/B：把项目元数据/冷存储块写进项目根页正文（幂等）。"""
+
+        record = refs.read_project_record(project.root)
+        page_id = record.get("root_page_id")
+        if not isinstance(page_id, str) or page_id not in self.model.pages:
+            return False
+        page = self.model.pages[page_id]
+        current = page.content if isinstance(page.content, str) else ""
+        if PROJECT_META_BEGIN in current and PROJECT_META_END in current:
+            head = current.split(PROJECT_META_BEGIN, 1)[0]
+            tail = current.split(PROJECT_META_END, 1)[1]
+            tail = tail.lstrip("\n")
+            final = head + block + ("\n" + tail if tail.strip() else "")
+        elif current.strip():
+            final = current.rstrip("\n") + "\n\n" + block
+        else:
+            final = block
+        if final == current:
+            return False
+        try:
+            self.model, _receipt = wiki_commands.apply_command(
+                self.model,
+                wiki_commands.WriteContent(
+                    page_id=page_id,
+                    content_profile=_substrate.PLAIN_PROFILE,
+                    content=final,
+                ),
+            )
+        except CommandRejected as exc:
+            raise ApplyError(f"项目页正文写入被拒绝（{project.project_id}）：{exc}") from exc
+        return True
+
+    def write_round_props(self, entity_id: str, item: dict) -> bool:
+        """P4.5 A2：round session 的网络节点 props 记 topic/topic_title。"""
+
+        data = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+        topic = data.get("topic")
+        topic_title = data.get("topic_title")
+        if topic in (None, "", [], {}) and topic_title in (None, "", [], {}):
+            return False
+        if self.has_node(entity_id, item["domain"], item["legacy_id"]):
+            return False
+        self.add_node(
+            entity_id,
+            node_type="structured",
+            label=str(topic_title or topic),
+            props={
+                "legacy_domain": item["domain"],
+                "legacy_id": item["legacy_id"],
+                "kind": item["kind"],
+                "source": item.get("source"),
+                "topic": topic,
+                "topic_title": topic_title,
+            },
+        )
+        return True
+
+    def write_alignment_ref(
+        self,
+        entity_id: str,
+        item: dict,
+        documents_by_path: dict[str, dict],
+    ) -> str | None:
+        """P4.5 A4：对齐 session 正文加「对齐文档」引用段 + props 记 model_sha256。"""
+
+        data = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+        round_id = data.get("round")
+        if not isinstance(round_id, str) or not round_id:
+            return None
+        path = f"synthesis/alignments/{round_id}.md"
+        doc = documents_by_path.get(path)
+        model_sha256 = data.get("model_sha256")
+        if doc is None and model_sha256 in (None, "", [], {}):
+            return None
+        lines = [
+            "### 对齐文档",
+            "",
+            f"- 路径：`{path}`" + ("（材料库 documents，category=alignment）" if doc else "（仅登记）"),
+        ]
+        if model_sha256:
+            lines.append(f"- 模型摘要：{_format_value('model_sha256', model_sha256)}")
+        block = "\n".join(lines)
+        self.write_part(entity_id, "body", block)
+        if not self.has_node(entity_id, item["domain"], item["legacy_id"]):
+            self.add_node(
+                entity_id,
+                node_type="structured",
+                label=f"对齐文档 {round_id}",
+                props={
+                    "legacy_domain": item["domain"],
+                    "legacy_id": item["legacy_id"],
+                    "kind": item["kind"],
+                    "source": item.get("source"),
+                    "alignment_doc": path,
+                    "round": round_id,
+                    "model_sha256": model_sha256,
+                },
+            )
+        return path
+
     def flush(self) -> None:
         for entity_id, (network, file_id) in self.networks.items():
             network_ops.model.validate_network(
@@ -894,6 +1092,10 @@ def _apply_documents(
             "skipped": False,
             "files": [],
         }
+        if doc.get("alignment_round"):
+            row["alignment_round"] = doc["alignment_round"]
+        if doc.get("model_sha256"):
+            row["model_sha256"] = doc["model_sha256"]
         if writer.has_node(component_id, "v0-doc", doc["path"]):
             row.update(status="skipped", skipped=True)
             project_report["documents"].append(row)
@@ -958,6 +1160,16 @@ def _apply_documents(
                 "path": doc["path"],
                 "sha256": result["sha256"],
                 "bytes": doc.get("bytes"),
+                **(
+                    {"alignment_round": doc["alignment_round"]}
+                    if doc.get("alignment_round")
+                    else {}
+                ),
+                **(
+                    {"model_sha256": doc["model_sha256"]}
+                    if doc.get("model_sha256")
+                    else {}
+                ),
             },
             refs_payload=[
                 {"kind": "file", "value": result["sha256"], "note": doc["path"]}
@@ -1200,7 +1412,13 @@ def apply(
         if not fixture_project.is_dir():
             raise ApplyError(f"fixture 中找不到项目：{fixture_project}")
         project, project_created, stamp = _ensure_project(space, plan_project)
-        project_legacy = _sync_project_legacy_status(project, plan_project.get("v0_status"))
+        project_legacy = _sync_project_legacy_status(
+            project,
+            plan_project.get("v0_status"),
+            metadata=plan_project.get("metadata") or {},
+            cold_storage=plan_project.get("cold_storage") or [],
+        )
+        project_documents = documents_by_project.get(v0_project_id, [])
         templates = _register_templates(project)
         table = AliasTable.load(project)
         table.add("project", v0_project_id, project.project_id, kind="project")
@@ -1233,6 +1451,8 @@ def apply(
             "documents": [],
             "preserved": [],
             "low_confidence": plan_low,
+            "project_metadata": plan_project.get("metadata") or {},
+            "cold_storage": plan_project.get("cold_storage") or [],
         }
         material_reported = False
         materials_component = None
@@ -1345,6 +1565,8 @@ def apply(
         # 全部变更先落在同一 SpaceModel，最后一次 save_space（P2-1 批量落盘）
         # ------------------------------------------------------------------
         writer = _BatchWriter(project)
+        documents_by_path = {doc["path"]: doc for doc in project_documents}
+        alignment_refs: list[dict] = []
         for group in groups:
             target = group["target"]
             mode = target["mode"]
@@ -1393,6 +1615,21 @@ def apply(
                         )
                         writer.attach_parent(entity_id, parent.entity_id)
                     writer.write_payload(entity_id, item)
+                    if item.get("kind") == "ledger.round":
+                        writer.write_round_props(entity_id, item)
+                    elif item.get("kind") == "ledger.alignment":
+                        referenced = writer.write_alignment_ref(
+                            entity_id, item, documents_by_path
+                        )
+                        if referenced:
+                            alignment_refs.append(
+                                {
+                                    "legacy_id": item["legacy_id"],
+                                    "target": entity_id,
+                                    "alignment_doc": referenced,
+                                    "model_sha256": (item.get("payload") or {}).get("model_sha256"),
+                                }
+                            )
             elif mode == "append":
                 for item in group["per_record"]:
                     entry = table.get(item["domain"], item["legacy_id"], kind="appended")
@@ -1607,8 +1844,16 @@ def apply(
             fixture_project,
             v0_project_id,
             project_report,
-            documents_by_project.get(v0_project_id, []),
+            project_documents,
         )
+        project_page_meta = writer.write_project_page(
+            project,
+            _render_project_page(
+                project_report["project_metadata"], project_report["cold_storage"]
+            ),
+        )
+        project_report["project_page_meta"] = {"updated": project_page_meta}
+        project_report["alignment_refs"] = alignment_refs
         writer.flush()
         _reconcile_entity_refs(project, project_report)
         _reconcile_material_paths(project, project_report, materials_component)

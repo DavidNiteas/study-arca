@@ -145,20 +145,30 @@ class ApplySyntheticTests(_ApplyBase):
     def test_document_lands_as_material_file_and_node(self):
         report_project = self.report["projects"][0]
         documents = report_project["documents"]
-        self.assertEqual(len(documents), 1)
-        doc = documents[0]
-        self.assertEqual(doc["path"], "brief/brief.md")
+        brief_docs = [doc for doc in documents if doc["path"] == "brief/brief.md"]
+        self.assertEqual(len(brief_docs), 1)
+        doc = brief_docs[0]
+        self.assertEqual(doc["category"], "brief")
         self.assertEqual(doc["status"], "ok")
         path = Path(doc["path_on_disk"])
         self.assertTrue(path.is_file(), path)
         self.assertIn("用户原文", path.read_text(encoding="utf-8"))
-        self.assertEqual(report_project["reconciliation"]["documents"], 1)
+        self.assertEqual(report_project["reconciliation"]["documents"], len(documents))
+        # P4.5 A1：project.json 本体进 documents（category=project-meta）
+        meta_docs = [doc for doc in documents if doc["category"] == "project-meta"]
+        self.assertEqual([doc["path"] for doc in meta_docs], ["project.json"])
         nodes = []
         for net_path in self.project_ref.root.glob("**/files/network.json"):
             for node in json.loads(net_path.read_text(encoding="utf-8"))["nodes"]:
                 if (node.get("props") or {}).get("legacy_domain") == "v0-doc":
                     nodes.append(node)
-        self.assertEqual([node["props"]["legacy_id"] for node in nodes], ["brief/brief.md"])
+        self.assertEqual(
+            [node["props"]["legacy_id"] for node in nodes], ["brief/brief.md", "project.json"]
+        )
+        meta_node = next(
+            node for node in nodes if node["props"]["legacy_id"] == "project.json"
+        )
+        self.assertEqual(meta_node["props"]["category"], "project-meta")
 
     def test_project_identity_承接(self):
         project = self.report["projects"][0]

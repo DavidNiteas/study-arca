@@ -283,23 +283,42 @@ def _preserved_entries(project: dict) -> list[dict]:
 
 
 def _document_entries(project: dict) -> list[dict]:
-    """P4.3 补迁（2026-12-03 用户裁定 2）：v1 有语义落点的非记录文档。
+    """P4.3 补迁（2026-12-03 用户裁定 2）+ P4.5 基线清扫（裁定 B）：v1 有语义落点的非记录文档。
 
-    只收「内容本身是读者/下游要用的语义资产」的文本文件；脚本、索引、README、
+    只收「内容本身是读者/下游要用的语义资产」的文本/结构文件；脚本、索引、README、
     快照 JSON、仓库归档包等“无 v1 语义落点”的细节件不在此列（见 v1 完备性清单）。
     统一落到项目材料库组件（File + material 节点 + 报告 documents 行）。
+
+    P4.5 增补：``project.json`` 本体（category=project-meta）与 ``analysis/structures``
+    全部派生结构文件（category=structure；2026-12-03 用户裁定「并入 v0-materials session
+    的 files」）。
     """
 
     files = project.get("files") or []
-    selected: list[tuple[dict, str, str]] = []
+    records = project.get("records") or []
+    selected: list[tuple[dict, str, str, dict]] = []
 
-    def add_by_path(path: str, category: str, title: str) -> None:
+    def add_by_path(path: str, category: str, title: str, extra: dict | None = None) -> None:
         for item in files:
             if item["path"] == path:
-                selected.append((item, category, title))
+                selected.append((item, category, title, extra or {}))
                 return
 
+    # P4.5 A1：project.json 本体（<2KB）作项目元数据文档留档
+    add_by_path("project.json", "project-meta", "项目元数据（project.json）")
+
     add_by_path("brief/brief.md", "brief", "项目简报（brief.md）")
+
+    # 对齐文档 ↔ ledger.alignment 的 model_sha256（按 round r-#### 对应）
+    alignment_sha: dict[str, str] = {}
+    for record in records:
+        if record.get("kind") != "ledger.alignment":
+            continue
+        data = record.get("data") if isinstance(record.get("data"), dict) else {}
+        round_id = data.get("round")
+        sha = data.get("model_sha256")
+        if isinstance(round_id, str) and isinstance(sha, str) and sha:
+            alignment_sha[round_id] = sha
 
     for item in files:
         path = item["path"]
@@ -308,38 +327,137 @@ def _document_entries(project: dict) -> list[dict]:
         if path == "synthesis/README.md":
             continue
         if path.startswith("synthesis/alignments/"):
-            title = f"对齐正文 {PurePosixPath(path).stem}"
-            selected.append((item, "alignment", title))
+            round_id = PurePosixPath(path).stem
+            extra = {
+                "alignment_round": round_id,
+                "model_sha256": alignment_sha.get(round_id),
+            }
+            title = f"对齐正文 {round_id}"
+            selected.append((item, "alignment", title, extra))
         else:
-            selected.append((item, "synthesis", PurePosixPath(path).stem))
+            selected.append((item, "synthesis", PurePosixPath(path).stem, {}))
 
     for item in files:
         path = item["path"]
         if path.startswith("analysis/datasets/") and path.endswith(".csv"):
-            selected.append((item, "dataset", PurePosixPath(path).stem))
+            selected.append((item, "dataset", PurePosixPath(path).stem, {}))
         elif path == "analysis/coverage.md":
-            selected.append((item, "analysis", "分析覆盖说明"))
+            selected.append((item, "analysis", "分析覆盖说明", {}))
         elif path.startswith("analysis/findings/") and path.endswith(".md"):
-            selected.append((item, "analysis", f"断言层台账 {PurePosixPath(path).stem}"))
+            selected.append((item, "analysis", f"断言层台账 {PurePosixPath(path).stem}", {}))
+        elif path.startswith("analysis/structures/"):
+            # P4.5 B：结构图/PDB/3D HTML 并入材料库（v0-materials session 的 files）
+            selected.append((item, "structure", PurePosixPath(path).stem, {}))
 
     result: list[dict] = []
     seen: set[str] = set()
-    for item, category, title in selected:
+    for item, category, title, extra in selected:
         if item["path"] in seen:
             continue
         seen.add(item["path"])
-        result.append(
-            {
-                "project_id": project["id"],
-                "path": item["path"],
-                "category": category,
-                "title": title,
-                "sha256": item["sha256"],
-                "bytes": item["bytes"],
-            }
-        )
+        entry = {
+            "project_id": project["id"],
+            "path": item["path"],
+            "category": category,
+            "title": title,
+            "sha256": item["sha256"],
+            "bytes": item["bytes"],
+        }
+        for key, value in extra.items():
+            if value not in (None, ""):
+                entry[key] = value
+        result.append(entry)
     result.sort(key=lambda entry: entry["path"])
     return result
+
+
+#: P4.5 A1：v0 project.json 的元数据字段（用户裁定 12 字段；缺省不写空）
+PROJECT_METADATA_FIELDS = (
+    "question",
+    "out_of_scope",
+    "acceptance",
+    "owner",
+    "deliverables",
+    "requester",
+    "review_level",
+    "as_of",
+    "stale_days",
+    "schema",
+    "workspace_type",
+    "workflow",
+)
+
+
+def _project_metadata(project_record: dict | None) -> dict:
+    data = (project_record or {}).get("data") if project_record else None
+    if not isinstance(data, dict):
+        return {}
+    return {
+        field: data[field]
+        for field in PROJECT_METADATA_FIELDS
+        if data.get(field) not in (None, "", [], {})
+    }
+
+
+def _cold_storage_entries(project: dict) -> list[dict]:
+    """P4.5 B：archive/ 冷存储文件的指针清单（不搬字节；sha 由 fixtures.json 钉住）。"""
+
+    files = project.get("files") or []
+    return [
+        {"path": item["path"], "sha256": item["sha256"], "bytes": item["bytes"]}
+        for item in files
+        if item["path"].startswith("archive/")
+    ]
+
+
+#: P4.5 B：脚手架/过程件的精确路径口径（与 v1-gaps 192 清单一致；不扫 preserved 树）
+_SCAFFOLD_PATHS = {
+    ".gitattributes",
+    ".gitignore",
+    "analysis/datasets/.gitkeep",
+    "brief/inbox/README.md",
+    "outputs/README.md",
+    "references/README.md",
+    "references/index.json",
+    "synthesis/README.md",
+    "work-model/README.md",
+    "work-orders/README.md",
+    "research/README.md",
+    "search/index.json",
+}
+
+
+def _closure_classes(project: dict) -> dict[str, list[str]]:
+    """P4.5 B：142 缺口文件的闭合分类（供迁移报告 degradations 注记）。
+
+    structures 走 documents 补塞、不算降级；其余四类登记关闭。
+    """
+
+    files = project.get("files") or []
+    classes: dict[str, list[str]] = {
+        "research-ir": [],
+        "tools": [],
+        "archive": [],
+        "scaffold": [],
+    }
+    for item in files:
+        path = item["path"]
+        if path.startswith("analysis/research-ir/") and path.endswith(".json"):
+            classes["research-ir"].append(path)
+        elif path.startswith("tools/"):
+            classes["tools"].append(path)
+        elif path.startswith("archive/"):
+            classes["archive"].append(path)
+        elif path in _SCAFFOLD_PATHS or (
+            path.startswith("brief/") and path.endswith(".md") and path.count("/") == 1
+        ):
+            # brief 根级授权摘录/纠偏说明：语义已由 agreement/props 与 preserved 承接
+            classes["scaffold"].append(path)
+    for key in classes:
+        classes[key] = sorted(set(classes[key]))
+    return classes
+
+
 
 
 def _plan_project(project: dict) -> dict:
@@ -500,7 +618,10 @@ def _plan_project(project: dict) -> dict:
     v0_status = project_data.get("status") if isinstance(project_data, dict) else None
     # 门禁原件降级：只有 _dev/03 存在时才登记（D16）
     has_gate = any(item["path"].startswith("_dev/03") for item in files)
-    project_degradations = _collect_degradations(groups, project["id"], has_gate=has_gate)
+    closure = _closure_classes(project)
+    project_degradations = _collect_degradations(
+        groups, project["id"], has_gate=has_gate, closure=closure
+    )
     return {
         "project_id": project["id"],
         "project_json_id": project.get("project_json_id"),
@@ -512,6 +633,10 @@ def _plan_project(project: dict) -> dict:
         "v0_git": project.get("git"),
         # P2-3：v0 项目状态随方案走，apply 落 project record 的 lifecycle/legacy_status
         "v0_status": v0_status if isinstance(v0_status, str) and v0_status else None,
+        # P4.5 A1：project.json 元数据随方案走（apply 写项目页正文/record props）
+        "metadata": _project_metadata(project_record),
+        # P4.5 B：archive/ 冷存储指针（path+sha256，不搬字节）
+        "cold_storage": _cold_storage_entries(project),
         "groups": groups,
         "low_confidence": low,
         "preserved": preserved,
@@ -520,7 +645,13 @@ def _plan_project(project: dict) -> dict:
     }
 
 
-def _collect_degradations(groups: list[dict], project_id: str, *, has_gate: bool) -> list[dict]:
+def _collect_degradations(
+    groups: list[dict],
+    project_id: str,
+    *,
+    has_gate: bool,
+    closure: dict[str, list[str]] | None = None,
+) -> list[dict]:
     counts: dict[str, int] = {}
     for group in groups:
         for definition in group["degradations"]:
@@ -534,6 +665,22 @@ def _collect_degradations(groups: list[dict], project_id: str, *, has_gate: bool
     if has_gate:
         definition = dict(DEGRADATIONS["D16"])
         definition["affected_records"] = 1
+        definition["project_id"] = project_id
+        result.append(definition)
+    # P4.5 B：142 缺口文件的四类闭合登记（附关闭文件清单，供迁移报告审计）
+    closure = closure or {}
+    for degradation_id, key in (
+        ("D17", "research-ir"),
+        ("D18", "tools"),
+        ("D19", "archive"),
+        ("D20", "scaffold"),
+    ):
+        paths = list(closure.get(key) or [])
+        if not paths:
+            continue
+        definition = dict(DEGRADATIONS[degradation_id])
+        definition["affected_records"] = len(paths)
+        definition["closed_files"] = paths
         definition["project_id"] = project_id
         result.append(definition)
     return result
@@ -621,6 +768,8 @@ def plan(snapshot: Any, *, project_ids: Iterable[str] | str | None = None) -> "M
                 "title": project["title"],
                 "v0_git": project["v0_git"],
                 "v0_status": project.get("v0_status"),
+                "metadata": project.get("metadata") or {},
+                "cold_storage": project.get("cold_storage") or [],
                 "groups": len(project["groups"]),
                 "documents": len(project["documents"]),
                 "records": sum(group["source"]["record_count"] for group in project["groups"])

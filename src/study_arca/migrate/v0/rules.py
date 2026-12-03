@@ -187,6 +187,40 @@ DEGRADATIONS: dict[str, dict[str, str]] = {
         "lost": "硬门禁状态机退役（01 §2.10.10 裁定）",
         "severity": "medium",
     },
+    # P4.5 基线清扫（2026-12-03 用户裁定 B）：142 缺口文件的非语义类闭合登记。
+    # 这四类不伪造 v1 形态、不搬字节，只把「为什么关闭」写进迁移报告。
+    "D17": {
+        "id": "D17",
+        "category": "派生投影可再生",
+        "v0_semantics": "analysis/research-ir/{current,ledger-projection-v1,ledger-projection-v2}.json：v0 ResearchIR 的派生内部状态",
+        "new_expression": "内容=已迁移的 ledger/network 派生投影；v1 知识 IR=network+归档切片，可从 v1 语义数据再生成",
+        "lost": "不落字节（登记 closed(regenerable)）；需要时按 v1 数据重新投影",
+        "severity": "low",
+    },
+    "D18": {
+        "id": "D18",
+        "category": "脚本由 skill 取代",
+        "v0_semantics": "tools/ 下的 v0 构建自动化脚本（author_deck/render_charts 等）",
+        "new_expression": "v1 由 skill + 正式 CLI 取代；脚本不迁入、不执行",
+        "lost": "脚本字节退役（登记 closed(retired-by-skill)）；仅 preserved/ fixture 锚点可追溯",
+        "severity": "low",
+    },
+    "D19": {
+        "id": "D19",
+        "category": "冷存储指针",
+        "v0_semantics": "archive/ 下的 v0 仓库归档包与历史重写清单（含 190MB pre-v1.0-development.zip）",
+        "new_expression": "fixtures 冷存储锚点哈希已钉（fixtures.json）；项目页记 path+sha256 指针，不搬字节",
+        "lost": "字节留在冷存储（登记 closed(cold-storage-pointer)）；跨机恢复需按指针回取",
+        "severity": "low",
+    },
+    "D20": {
+        "id": "D20",
+        "category": "脚手架登记",
+        "v0_semantics": "README/.gitignore/.gitattributes/index.json/.gitkeep 及 brief 授权摘录等过程件",
+        "new_expression": "非语义脚手架不伪造 v1 形态；授权语义已由 cycle.agreement/props 与 preserved 字节承接",
+        "lost": "文件本体不迁移（登记 closed(scaffold)），索引/占位作用由 v1 目录约定取代",
+        "severity": "low",
+    },
 }
 
 TASK_TEMPLATE = "stp-task-survey-material"
@@ -502,7 +536,7 @@ BODY_FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
     "cycle.agreement": {
         "body": (
             "question", "purpose", "audience", "scope", "out_of_scope",
-            "as_of", "acceptance", "status", "approval", "at",
+            "as_of", "acceptance", "status", "approval", "change_reason", "at",
         )
     },
     "cycle.round": {"progress": ("trigger", "questions", "agreement", "at")},
@@ -566,7 +600,7 @@ BODY_FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
             "gaps", "next_steps",
         )
     },
-    "ledger.round": {"progress": ("goal", "at")},
+    "ledger.round": {"progress": ("goal", "topic", "topic_title", "at")},
     "ledger.question": {"body": ("text", "priority", "why", "round", "at")},
     "ledger.review": {
         "body": (
@@ -579,8 +613,8 @@ BODY_FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "ledger.alignment": {
         "body": (
-            "summary", "confirmed", "disputed", "unknown", "next_steps",
-            "materials", "round", "at",
+            "summary", "confirmed", "disputed", "unknown", "items",
+            "narrative", "next_steps", "materials", "round", "model_sha256", "at",
         )
     },
     "ledger.answer": {
@@ -661,6 +695,9 @@ FIELD_LABELS: dict[str, str] = {
     "verification": "核验", "label": "标签", "source_type": "来源类型",
     "publisher": "出版方", "evidence_grade": "证据等级", "retrieved_at": "获取时间",
     "proposed_by": "提案人", "created_by": "创建人",
+    "change_reason": "变更原因", "topic_title": "主题标题",
+    "alignment_doc": "对齐文档", "cold_storage": "冷存储",
+    "project_metadata": "项目元数据",
 }
 
 #: 网络节点 props 要写哪些记录字段（P1-2 第 4 点 / D8 意图落地）。

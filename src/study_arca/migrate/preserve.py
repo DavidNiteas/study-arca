@@ -89,6 +89,75 @@ def _zip_bytes(entries: Iterable[tuple[str, Path]]) -> bytes:
     return buffer.getvalue()
 
 
+def _reuse_existing(
+    project_ref: refs.ProjectRef,
+    *,
+    slug: str,
+    rel: str,
+    label: str,
+    records: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """P4.5 C（W14 sha 短路）：源树逐文件 sha 与既有 manifest 一致 → 复用既有 zip。
+
+    v1 的 preserved zip 是**确定性打包**（路径排序 + 固定时间戳），因此
+    「逐文件 path/sha256/bytes 全等」⇒ zip 字节全等。命中即跳过重压缩与
+    `put_file` 的全空间物化；只读 manifest + 校验既有 zip 的 sha。
+    """
+
+    page_files = project_ref.root / "files"
+    manifest_path = page_files / f"preserved-{slug}.manifest.json"
+    zip_path = page_files / f"preserved-{slug}.zip"
+    if not manifest_path.is_file() or not zip_path.is_file():
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:
+        return None
+    if manifest.get("label") != label or str(manifest.get("source_dir") or "").strip("/") != rel:
+        return None
+    if manifest.get("entries") != records:
+        return None
+    digest = _sha256_bytes(zip_path.read_bytes())
+    if digest != manifest.get("sha256"):
+        return None
+    manifest_bytes = manifest_path.read_bytes()
+    manifest_sha256 = _sha256_bytes(manifest_bytes)
+    manifest_file_id = None
+    page_manifest = page_files / "manifest.json"
+    if page_manifest.is_file():
+        try:
+            index = json.loads(page_manifest.read_text(encoding="utf-8"))
+            for entry in index.get("files") or []:
+                if (
+                    isinstance(entry, dict)
+                    and entry.get("sha256") == manifest_sha256
+                    and str(entry.get("path") or "").endswith(manifest_path.name)
+                ):
+                    manifest_file_id = entry.get("file_id")
+                    break
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            pass
+    return {
+        "label": label,
+        "source_dir": rel,
+        "file_id": manifest.get("file_id"),
+        "sha256": manifest.get("sha256"),
+        "file_count": manifest.get("file_count", len(records)),
+        "total_bytes": manifest.get("total_bytes", sum(item["bytes"] for item in records)),
+        "archive": manifest.get("archive") or zip_path.name,
+        "archive_path": str(zip_path),
+        "manifest_file_id": manifest_file_id,
+        "manifest_sha256": manifest_sha256,
+        "manifest": manifest_path.name,
+        "manifest_path": str(manifest_path),
+        "updated": False,
+        "reused": True,
+        "entries": records,
+    }
+
+
 def preserve_tree(
     project_ref: refs.ProjectRef,
     source_dir_rel: str,
@@ -131,6 +200,9 @@ def preserve_tree(
         raise PreserveError(f"源目录不存在或不是目录：{source}")
 
     entries = _iter_files(source, include)
+    slug = _safe_label(label)
+    zip_name = f"preserved-{slug}.zip"
+    manifest_name = f"preserved-{slug}.manifest.json"
     records: list[dict[str, Any]] = []
     total_bytes = 0
     for entry_rel, path in entries:
@@ -140,10 +212,14 @@ def preserve_tree(
             {"path": entry_rel, "sha256": _sha256_bytes(payload), "bytes": len(payload)}
         )
 
+    # P4.5 C（W14 sha 短路）：确定性 zip 的输入全等 → 复用既有 zip，跳过重压缩+物化
+    reused = _reuse_existing(
+        project_ref, slug=slug, rel=rel, label=label, records=records
+    )
+    if reused is not None:
+        return reused
+
     zip_payload = _zip_bytes(entries)
-    slug = _safe_label(label)
-    zip_name = f"preserved-{slug}.zip"
-    manifest_name = f"preserved-{slug}.manifest.json"
 
     record = refs.read_project_record(project_ref.root)
     page_id = record.get("root_page_id")
@@ -194,6 +270,7 @@ def preserve_tree(
         "manifest": manifest_name,
         "manifest_path": str(project_ref.root / "files" / manifest_name),
         "updated": zip_result["updated"],
+        "reused": False,
         "entries": records,
     }
 

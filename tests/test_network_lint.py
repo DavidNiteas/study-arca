@@ -35,6 +35,23 @@ class LintBasicsTests(NetworkWorkspaceTest):
         self.assertEqual(report["status"], "ok")
         self.assertTrue(any("empty_network" in item for item in report["infos"]))
 
+    def test_source_internal_coord_is_info_only(self):
+        """P4.5 D（W6）：source 节点用 v0 记录坐标时给 info 提示，不告警/不阻断。"""
+
+        self.init_network()
+        self.add(
+            "source",
+            "A",
+            props={"v0_source_id": "s-0001", "v0_path": "search/s-0001"},
+        )
+        report = lint.lint_network(self.session)
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(report["warnings"], [])
+        self.assertTrue(
+            any("source_internal_coord" in item for item in report["infos"]),
+            report["infos"],
+        )
+
     def test_missing_network_is_error_not_crash(self):
         report = lint.lint_network(self.session)
         self.assertEqual(report["status"], "invalid")
