@@ -1,0 +1,56 @@
+{
+  "schema": "arca.session-template/1",
+  "id": "ntl-report-book",
+  "name": "报告编排",
+  "description": "一份正式报告的编排骨架：报告摘要 + 章节容器 + 编排说明 + 来源与脚注 + 假设与未决问题。来源 = v0 `report/rpt-####/plan.json`（brief / sources / content_map / narrative{core_question, central_message, angles, sections} / assumptions / open_issues）与 `report/document.json`（layers / sections / sources / footnotes，v0-inventory §2.2-E）。用于：把已经成立的结论组织成对外报告；不做排版渲染（渲染属呈现域）。",
+  "version": "1",
+  "entity_kind": "book",
+  "sections": [
+    {
+      "part": "abstract",
+      "required": true,
+      "page_policy": "inline",
+      "title": "报告摘要",
+      "description": "核心问题、中心信息、受众与一句话结论；读者只看这里就能决定要不要读下去。"
+    },
+    {
+      "part": "body",
+      "required": true,
+      "page_policy": "sub-pages",
+      "sub_template": "ntl-report-chapter",
+      "title": "章节编排",
+      "description": "全文章节容器：按 `ntl-report-chapter` 建章实体；章节顺序与取舍以叙事结构（narrative.sections）为准。"
+    },
+    {
+      "part": "extra.brief",
+      "required": false,
+      "page_policy": "own-page",
+      "title": "编排说明",
+      "description": "对应 plan 的 brief 与 content_map：场景、受众、目的、发布范围、篇幅；以及每个来源条目的处置（采用/降级/不采用）与理由。"
+    },
+    {
+      "part": "extra.sources",
+      "required": false,
+      "page_policy": "own-page",
+      "title": "来源与脚注",
+      "description": "全报告来源清单（id / kind / ref / sha256）与脚注文本；来源与正文分离保存，便于复核。"
+    },
+    {
+      "part": "extra.assumptions",
+      "required": false,
+      "page_policy": "inline",
+      "title": "假设与未决问题",
+      "description": "对应 plan 的 assumptions[] 与 open_issues[]：报告成立所依赖的假设、仍待确认的问题。"
+    },
+    {
+      "part": "archive",
+      "required": false,
+      "page_policy": "own-page",
+      "title": "归档",
+      "versioned": true,
+      "description": "报告归档（可选）：发布后的可用版本切片；被证伪时以新版本取代，历史保留。"
+    }
+  ],
+  "allowed_child_templates": [],
+  "constraints": []
+}

@@ -39,6 +39,16 @@ EXPECTED_SKILLS = (
     "survey-log",
 )
 
+#: v0 随仓 agent skill（`.agents/skills/`）在 P5.1 一并收进 resources/skills/；
+#: 它们没有 skill-index（协议 skill 才要求），但同样可通过 forge 注入。
+EXPECTED_AGENT_SKILLS = (
+    "presentation-design",
+    "research-cycle",
+    "workspace-system",
+)
+
+ALL_SKILLS = tuple(sorted(EXPECTED_SKILLS + EXPECTED_AGENT_SKILLS))
+
 #: 每件 skill 必须覆盖的关键词（防止「文件名对、内容空」）
 REQUIRED_TERMS = {
     "interactive-writing": ("participants", "双方", "多方"),
@@ -92,10 +102,11 @@ def forge_skills():
 
 class SkillLayoutTests(unittest.TestCase):
     def test_expected_skills_exist(self):
-        self.assertEqual(tuple(skill_dirs()), EXPECTED_SKILLS)
+        self.assertEqual(tuple(skill_dirs()), ALL_SKILLS)
 
     def test_each_skill_has_entry_and_required_terms(self):
-        for name, root in skill_dirs().items():
+        for name in EXPECTED_SKILLS:
+            root = skill_dirs()[name]
             with self.subTest(skill=name):
                 entry = root / "SKILL.md"
                 self.assertTrue(entry.is_file(), f"{name} 缺 SKILL.md")
@@ -108,12 +119,13 @@ class SkillLayoutTests(unittest.TestCase):
         # 打包视角：importlib.resources 能取到（P5.1 wheel 内 resources 的前提）
         root = resource_files("study_arca").joinpath("resources").joinpath("skills")
         names = sorted(child.name for child in root.iterdir() if child.is_dir())
-        self.assertEqual(names, list(EXPECTED_SKILLS))
+        self.assertEqual(names, list(ALL_SKILLS))
 
 
 class SkillIndexTests(unittest.TestCase):
     def test_index_matches_directory_and_paths_exist(self):
-        for name, root in skill_dirs().items():
+        for name in EXPECTED_SKILLS:
+            root = skill_dirs()[name]
             with self.subTest(skill=name):
                 index_path = root / "skill-index.json"
                 self.assertTrue(index_path.is_file(), f"{name} 缺 skill-index.json")
@@ -141,7 +153,8 @@ class SkillIndexTests(unittest.TestCase):
         forge = forge_skills()
         if forge is None:  # pragma: no cover
             self.skipTest("arca_forge 不可导入（非联邦开发环境），索引结构已由本地校验覆盖")
-        for name, root in skill_dirs().items():
+        for name in EXPECTED_SKILLS:
+            root = skill_dirs()[name]
             with self.subTest(skill=name):
                 report = forge.validate_skill_index(collect_entries(root), expected_name=name)
                 self.assertTrue(report.present)

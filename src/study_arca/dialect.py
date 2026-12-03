@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from .project import ProjectError, load_json, save_json
+from .resources_io import resource_dir
 
 
 SCHEMA = "sa.dialect/1"
@@ -33,11 +34,15 @@ def validate_dialect(data: dict, *, expected_scope: str | None = None) -> list[s
 def init_user_dialect(root: Path | str) -> Path:
     root = Path(root).resolve()
     target = root / "dialect"
-    template = root / "templates/dialect"
+    # 用户方言模板随包（P5.1）；root 仍是用户级方言目标目录（仓库根或用户 home）。
+    try:
+        template = resource_dir("templates", "dialect")
+    except FileNotFoundError as exc:
+        raise ProjectError(str(exc)) from exc
     if target.exists():
         raise ProjectError(f"用户方言已存在：{target}")
     if not template.is_dir():
-        raise ProjectError(f"缺少方言模板：{template}")
+        raise ProjectError(f"缺少包内方言模板：{template}")
     shutil.copytree(template, target)
     return target
 

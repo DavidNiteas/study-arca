@@ -53,6 +53,7 @@ from ..entity import card as card_mod
 from ..entity import instantiate as entity_instantiate
 from ..entity import page as page_mod
 from ..network import ops as network_ops
+from ..resources_io import resource_path
 from ..templates import TemplateRegistry
 from ..templates import template as template_mod
 from .alias import AliasTable
@@ -259,14 +260,16 @@ def _sync_project_legacy_status(
 
 
 def _builtin_dir() -> Path:
+    """定位随包内置模板目录（P5.1：resources 为主路径，仓根仅作过渡 fallback）。"""
+
     candidates = [
+        resource_path("templates", "builtin"),
         Path(__file__).resolve().parents[3] / "templates" / "builtin",
-        Path(__file__).resolve().parents[2] / "resources" / "templates" / "builtin",
     ]
     for candidate in candidates:
         if candidate.is_dir():
             return candidate
-    raise ApplyError("找不到内置模板目录（templates/builtin）")
+    raise ApplyError("找不到内置模板目录（package resources/templates/builtin）")
 
 
 def _register_templates(project: refs.ProjectRef) -> list[dict]:

@@ -12,8 +12,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from .resources_io import resource_path
+
+#: 源码仓根（仅用于历史目录探测：legacy work-root / workspace）。
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PROJECT_TEMPLATE = REPO_ROOT / "templates" / "project"
+#: 新建项目骨架模板：P5.1 起随包（resources/templates/project）。
+PROJECT_TEMPLATE = resource_path("templates", "project")
 
 TEXT_SUFFIXES = {".md", ".json", ".jsonl", ".txt", ".yaml", ".yml"}
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -158,7 +162,7 @@ def new_project(
     if dest.exists():
         raise ProjectError(f"目录已存在：{dest}")
     if not PROJECT_TEMPLATE.is_dir():
-        raise ProjectError(f"找不到模板：{PROJECT_TEMPLATE}")
+        raise ProjectError(f"缺少包内项目模板：{PROJECT_TEMPLATE}")
 
     root_path.mkdir(parents=True, exist_ok=True)
     modern = workflow == "cycle" or workspace_type == "synthesis"

@@ -1,0 +1,49 @@
+{
+  "schema": "arca.session-template/1",
+  "id": "ntl-report-chapter",
+  "name": "报告章",
+  "description": "报告的一章：章摘要 + 章正文 + 小节容器 + 本章来源。来源 = v0 `report/rpt-####/plan.json` 的 `narrative.sections[i]`（id/title/level/purpose/blocks/visual）与「章下挂节」的编排形态（v0-inventory §2.2-E）。用于：报告编排中承上（被 book 持有）启下（持有多个小节）的一级叙事实体。",
+  "version": "1",
+  "entity_kind": "chapter",
+  "sections": [
+    {
+      "part": "abstract",
+      "required": true,
+      "page_policy": "inline",
+      "title": "摘要",
+      "description": "章摘要：本章要回答什么问题、结论一句话、与全书中心信息的关系。"
+    },
+    {
+      "part": "body",
+      "required": true,
+      "page_policy": "own-page",
+      "title": "章正文",
+      "description": "章的引言与主线论证（对应 plan 的 sections[].purpose 与 blocks[]）；细分论证下沉到小节实体。"
+    },
+    {
+      "part": "extra.sections",
+      "required": false,
+      "page_policy": "sub-pages",
+      "sub_template": "ntl-report-section",
+      "title": "小节",
+      "description": "本章小节容器：按 `ntl-report-section` 建小节实体，一节一个论证单元。"
+    },
+    {
+      "part": "extra.sources",
+      "required": false,
+      "page_policy": "inline",
+      "title": "本章来源与脚注",
+      "description": "本章引用的来源 id 与脚注文本；细粒度引用写在小节页，本节只放章级汇总。"
+    },
+    {
+      "part": "archive",
+      "required": false,
+      "page_policy": "own-page",
+      "title": "归档",
+      "versioned": true,
+      "description": "章级归档（可选）：本章内容可作为独立切片被其他叙事引用。"
+    }
+  ],
+  "allowed_child_templates": [],
+  "constraints": []
+}

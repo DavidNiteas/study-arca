@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urljoin
 
 from .project import ProjectError, load_json, save_json
+from .resources_io import resource_dir
 
 
 SCHEMA = "sa.program/1"
@@ -90,8 +91,12 @@ def init_program(
             "index.json\n*.tmp\n*.log\n.DS_Store\nThumbs.db\n",
             encoding="utf-8",
         )
-    template_bin = Path(__file__).resolve().parents[2] / "templates" / "program" / "bin"
-    if template_bin.is_dir():
+    # P5.1 包数据化：模板随包（resources/templates/program/bin），不再按源码仓相对路径拼。
+    try:
+        template_bin = resource_dir("templates", "program", "bin")
+    except FileNotFoundError:
+        template_bin = None
+    if template_bin is not None:
         shutil.copytree(template_bin, path / "bin")
     if git and shutil.which("git"):
         result = subprocess.run(

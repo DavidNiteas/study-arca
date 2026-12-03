@@ -1094,3 +1094,65 @@ B 项把 `brief/*.md`（8 篇授权/纠偏摘录，约 6KB）归入“脚手架/
 父链 / alias 逐条一致）。
 
 
+
+
+## P5.1 包数据化（2026-12-04，02 P5.1）
+
+### D-37 数据双份过渡：源码只读 `resources/`，仓根副本暂留
+
+`templates/`（77 文件）、`docs/`（47 文件）、`.agents/skills/`（3 个）已复制到
+`src/study_arca/resources/`，产品代码的模板定位全部改为 `importlib.resources.files("study_arca")`
+（`resources_io.py` 唯一入口）。仓根原目录**保留未删**：根仓 `build.py` 的
+`REQUIRED_TOP_LEVEL`/`REQUIRED_COMPONENT_ASSETS` 仍按仓根 `docs/`、`templates/`、`.agents/`
+校验，且 `RELEASE.json` 哈希尚未刷新。双份期由 `tests/test_resources.py::RepoRootCopyTests`
+逐字节比对防漂移；删除仓根目录须由经理同步改根仓常量并重建 RELEASE.json。
+
+### D-38 `.agents/skills` 三个 v0 agent skill 并入 `resources/skills/`
+
+按派工要求，`presentation-design` / `research-cycle` / `workspace-system` 与协议 skill
+（`interactive-writing` / `material-mount` / `minutes-thread` / `survey-log`）同置
+`resources/skills/`，共 7 个。三个 v0 skill 只有 `SKILL.md`（无 `skill-index.json`），
+forge 视其为合法 skill（`validate_skill_index` 返回 `present=False`、`ok=True`）。
+`tests/test_skill_assets.py` 因此分两层：协议 skill 做索引/关键词强校验，agent skill 只做
+存在与可注入校验。
+
+### D-39 `scripts/sa.py` 不删除，保留转发壳并打印弃用提示
+
+「单写入口」落地为：console script `sa` / `study-arca` 双入口（pyproject），
+`scripts/sa.py` 仍在 `sys.path` 注入后转发 `study_arca.cli:main`，但启动时向 stderr 打印
+一条弃用提示。原因：根仓 `federation.json` 的 arca `test.pre` 步骤仍引用
+`python scripts/sa.py selftest`，直接删除会使联邦测试命令失效。新增 `src/study_arca/__main__.py`
+使 `python -m study_arca` 与 console script 同源；经理可把 pre 步骤改为
+`python -m study_arca selftest`（env 的 `PYTHONPATH=src` 已覆盖），再决定本壳去留。
+
+### D-40 pyproject 落地细节与 `RELEASE.json` 重建要求
+
+新建 `study-arca/pyproject.toml`：hatchling；`version = "0.1.0"`（沿用 `VERSION`，不随
+本批升级）；依赖 `study-arca-forge>=0.1,<0.2`、`study-arca-wiki>=0.1,<0.2`；
+`[project.scripts]` 双名 `sa` / `study-arca`；wheel 打包 `src/study_arca`。实测 wheel
+（578,279 B）含 `resources/templates` 77 + `docs` 47 + `skills` 19 个数据文件，双入口写进
+`entry_points.txt`。
+
+`RELEASE.json` 仍是 P5.0 的旧哈希：新增 `resources/` 与 `pyproject.toml` 后，根仓
+`python build.py manifest --version 0.1.0` 需重建（本批不跑，避免越过经理固化边界）。
+`build.py verify` 的 `tracked worktree changes` 检查也会因本批工作树改动而失败——那属交付
+协议预期，不是测试失败。
+
+### D-41 W5 / W10 / W2 已由 P3.3 完成，本批只做回归与验收
+
+派工单列的五个「新落点」实际上已在 P3.3 `9673fda` 落地：
+
+- W5：`templates/builtin/stp-task-survey-material.1.json`、`stp-topic-interactive.1.json`、
+  `stp-topic-survey.1.json` 三个组合入口已存在（features 组合 + 角色互锁）；
+- W10：模板 schema 的 `skills[]` 结构化引用已实现，三件 `ftl-*` 已迁移；
+- W2：`af skill inject --from <package>` 与 `content_sha256` 注入/校验已实现；
+  本批新增的是把 3 个 v0 agent skill 也纳入 `--from study_arca` 的可见集合。
+
+`sa template scaffold --from topic --features task,survey` **未新增**：W5 原建议是「内置三个
+常用组合入口」与「scaffold 动态生成」二选一，既有实现选前者。若后续需要动态组合，另立工单。
+
+### D-42 agent skill 文案仍是 v0 相对路径口径
+
+三个 v0 agent skill 的正文仍引用 `scripts/sa.py`、`../../../docs/...`、
+`../../../templates/...`。随包后这些相对路径只在「注入到项目/代理环境」时可能不成立，
+本批只做落位与注入等价，不改写正文（改写属文档/agent 契约批）。登记为遗留。
