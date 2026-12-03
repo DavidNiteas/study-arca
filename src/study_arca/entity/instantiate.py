@@ -160,10 +160,18 @@ def _parent_context(
     parent: SessionRef,
     template_id: str,
     registry: Any,
+    workspace: Any = None,
 ) -> tuple[dict[str, Any], template_mod.Template, str]:
-    """校验直接持有关联，返回（父卡, 父模板, 子 session 的挂载 PageId）。"""
+    """校验直接持有关联，返回（父卡, 父模板, 子 session 的挂载 PageId）。
 
-    parent_card = card_mod.load_card(parent)
+    `workspace`（P5.0 批化）：父实体可能只在内存批写器里（同批新建），卡读取走批写器。
+    """
+
+    parent_card = (
+        workspace.load_card(parent.session_id)
+        if workspace is not None
+        else card_mod.load_card(parent)
+    )
     if parent.project_ref is not None and parent.project_ref.project_id != project.project_id:
         raise NarrativeError(
             f"父 session 属于另一个项目（{parent.project_ref.project_id}）：{parent.session_id}"
@@ -320,6 +328,7 @@ def instantiate(
     kind: EntityKind = SESSION,
     cites: Sequence[Mapping[str, Any]] | None = None,
     allow_component: bool = False,
+    workspace: Any = None,
 ) -> dict[str, Any]:
     """按已注册模板实例化一个实体（模板 → Page 子树 + 卡）。
 
@@ -328,6 +337,12 @@ def instantiate(
 
     `template_id=None`（P3.3 W3）：叙事级裸骨架实例——不查模板注册表，直接按元类骨架
     （摘要 + 正文）铺页；session 仍必须给模板。
+
+    `workspace`（P5.0 批化）：可选的内存批写器（迁移 apply 用）。给了它就**不**自己
+    载入/物化 Space——模型从批写器取、卡从批写器读（同批新建的父实体只在内存）、
+    结果交给批写器累积，由调用方统一落盘。批写器需实现 ``load_model()`` /
+    ``load_card(entity_id)`` / ``commit(model, page_paths, blobs)`` /
+    ``entity_exists(entity_id, kind_name)`` 四个端口。
     """
 
     if not isinstance(project, ProjectRef):
@@ -391,7 +406,7 @@ def instantiate(
 
         if parent is not None:
             _parent_card, _parent_template, container_page = _parent_context(
-                project, parent, template.template_id, registry
+                project, parent, template.template_id, registry, workspace
             )
         else:
             container_page = ""
@@ -409,14 +424,24 @@ def instantiate(
         )
 
     project_root = project.root
-    for existing in refs.iter_entity_dirs(project_root, kind.name):
-        if existing.name == entity_id:
+    if workspace is not None:
+        # 批写器维护「本批已建 id + 磁盘既有 id（一次扫描缓存）」，避免每实体全树 walk。
+        if workspace.entity_exists(entity_id, kind.name):
             raise NarrativeError(
-                f"{kind.id_field} 在项目内已存在：{entity_id}（{existing}）；换 --slug 或改标题"
+                f"{kind.id_field} 在项目内已存在：{entity_id}；换 --slug 或改标题"
             )
+    else:
+        for existing in refs.iter_entity_dirs(project_root, kind.name):
+            if existing.name == entity_id:
+                raise NarrativeError(
+                    f"{kind.id_field} 在项目内已存在：{entity_id}（{existing}）；换 --slug 或改标题"
+                )
 
     space = project.space_ref
-    model, page_paths = _substrate.load_model(space)
+    if workspace is not None:
+        model, page_paths = workspace.load_model()
+    else:
+        model, page_paths = _substrate.load_model(space)
 
     record = refs.read_project_record(project_root)
     project_root_page = record.get("root_page_id")
@@ -548,7 +573,10 @@ def instantiate(
     except CommandRejected as exc:
         raise NarrativeError(f"{kind.label} 卡写入被拒绝：{exc}") from exc
 
-    _substrate.save_model(space, model, page_paths=page_paths, blobs={file_id: payload_bytes})
+    if workspace is not None:
+        workspace.commit(model, page_paths, {file_id: payload_bytes})
+    else:
+        _substrate.save_model(space, model, page_paths=page_paths, blobs={file_id: payload_bytes})
 
     payload_parts = {
         part: {**descriptor, "path": page_paths.get(descriptor["page_id"])}
@@ -615,6 +643,7 @@ def add_component(
     slug: str | None = None,
     template_version: str | None = None,
     date: datetime | None = None,
+    workspace: Any = None,
 ) -> dict[str, Any]:
     """在宿主下挂一个组件 session（P3.1R §2.10.4：显式创建、不自动铺）。"""
 
@@ -632,6 +661,7 @@ def add_component(
         date=date,
         kind=SESSION,
         allow_component=True,
+        workspace=workspace,
     )
 
 

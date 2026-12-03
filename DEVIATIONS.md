@@ -1051,4 +1051,46 @@ B 项把 `brief/*.md`（8 篇授权/纠偏摘录，约 6KB）归入“脚手架/
 明确要求“脚手架 22 文件登记关闭、不落文件”。若后续要求逐篇补塞，只需把这 8
 条移入 `_document_entries` 的 brief 类。
 
+## P5.0 instantiate 批化（2026-12-04，01 §2.10.12 裁定 2）
+
+### D-36 instantiate 批化走可选 `workspace` 端口，不复制骨架逻辑也不改 `_substrate` 全局
+
+**问题**：phase A 每个实体一次 `instantiate()`，内部 `load_model + save_model` 各一次
+**全空间物化**；全量首遍 194 实体 = 194 轮（第二项目 132 轮落在 1.5 GB Space 上），
+是首遍 602–627s 的主成本。
+
+**实现**（三处）：
+1. `entity.instantiate.instantiate(..., workspace=None)`：给了 workspace 时模型从
+   `workspace.load_model()` 取、父卡从 `workspace.load_card(entity_id)` 读（同批新建的
+   父实体只在内存）、id 冲突问 `workspace.entity_exists(entity_id, kind)`、结果交
+   `workspace.commit(model, page_paths, blobs)` 累积；`workspace=None` 时逐字走旧路径。
+   `add_component` 同步透传 `workspace`。
+2. `migrate.apply._BatchWriter` 从**阶段 A 起**创建（不再阶段 B 才建），实现上述四个端口；
+   卡读取优先内存字节（本批新建 / 已改写的卡磁盘上还没有），否则读盘；`register_created`
+   记本批实体，阶段 B 的 alias 解析先问 `writer.has(id)`（骨架尚未落盘）。
+3. 阶段 B 与阶段 A 共用同一 `_BatchWriter`（一次 load、一次性 flush），`card_mod.load_card`
+   的直读点全部改走 `writer.load_card`。
+
+**选型理由**（对比两案）：
+- 在 migrate 内复制一份「模板→Page 子树」展开逻辑：双份真相，模板语义漂移风险最高；
+- 改 `_substrate.load_model/save_model` 做全局写缓冲：影响 check/archive/CLI 全部调用方，
+  隐式行为变化面过大，且需要生命周期钩子来 flush；
+- 加可选端口（采用）：`instantiate` 内只有 4 处 `if workspace is not None` 分支，
+  公开 API 默认行为不变（841 项既有测试一行不改即过），批量语义集中在 `_BatchWriter`。
+
+**行为差异（如实登记）**：
+1. **失败原子性粒度变粗**：旧实现每实体落盘，phase A 中断保留已建实体；批化后本项目
+   全部骨架在 flush 前驻内存，任何中断（异常 / 进程崩溃 / 断电）丢失**本项目本批全部
+   骨架**（旧实现最多丢 1 个）。豁免依据：幂等四层（alias 查空、确定性 id、legacy
+   marker、preserved sha 短路）保证重跑结果一致；`test_resume_after_injected_failure`
+   在「第二次整批重建」语义下仍绿。代价：崩溃后重建 = 首遍成本（现 230s 级）。
+2. **峰值内存上升**：单项目全量 SpaceModel + 卡字节常驻（本项目规模 194 实体 / 1405 文件，
+   数十 MB 级）。
+3. **id 冲突检查口径**：批化模式 = 「本批集合 ∪ 磁盘既有（按 kind 一次 walk 缓存）」；
+   flush 前磁盘树不变，与旧「每实体全树 walk」语义等价，且从 O(n²) 次 walk 降为 1 次。
+
+**锚点**：`tests/test_migrate_apply.py::ApplyBatchEquivalenceTests::test_batched_equals_per_entity_path`
+（把 `_BatchWriter.commit` 换成「提交即全量落盘」复现逐次物化路径，对账 totals / 实体集合 /
+父链 / alias 逐条一致）。
+
 

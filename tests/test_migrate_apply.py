@@ -8,10 +8,12 @@ import os
 import tempfile
 import unittest
 import zipfile
+from importlib import import_module
 from pathlib import Path
 from unittest.mock import patch
 
 from study_arca import arca as arca_ops, refs
+from study_arca.entity import _substrate as entity_substrate
 from study_arca.entity import card as card_mod
 from study_arca.entity import page as page_mod
 from study_arca.migrate.alias import AliasTable, resolve_legacy
@@ -21,6 +23,8 @@ from study_arca.migrate.report import REPORT_SCHEMA, validate_report
 from study_arca.migrate.v0 import scan
 
 V0_ID = "p-20261201-demo"
+#: `study_arca.migrate.apply` 模块本体（包级属性 `apply` 是函数，不能直接 import 模块名）
+APPLY_MODULE = import_module("study_arca.migrate.apply")
 
 
 def _write(path: Path, data) -> None:
@@ -426,3 +430,61 @@ class ApplyParentNoteCleanupTests(_ApplyBase):
             card_mod.load_card(question)["parent"]["session_id"],
             resolve_legacy(project, "cycle", "r-001", kind="session"),
         )
+
+
+class ApplyBatchEquivalenceTests(_ApplyBase):
+    """P5.0 护栏：instantiate 批化路径与逐次物化路径**等价**。
+
+    批化 = 阶段 A 骨架在 ``_BatchWriter`` 内存累积、项目收尾一次物化（现行实现）；
+    逐次 = 每次 instantiate 后立刻全量 ``save_model``（把 ``_BatchWriter.commit``
+    换成「提交即落盘」复现）。两条路径对账三项必须逐条一致：
+
+    - 实体集合与父链（每个 session 卡上的 ``parent.session_id``）；
+    - alias 表（domain/legacy_id/kind + 实体类目标 id；FileId 是随机 mint，只比类）；
+    - 报告 totals（实体/追加/材料/文档/保留树/alias 计数）。
+    """
+
+    @staticmethod
+    def _parents(space) -> dict[str, str | None]:
+        project = refs.resolve_project(space.root / V0_ID)
+        parents: dict[str, str | None] = {}
+        for root in refs.iter_session_dirs(project.root):
+            card = card_mod.load_card(refs.resolve_entity(str(root)))
+            parents[root.name] = (card.get("parent") or {}).get("session_id")
+        return parents
+
+    @staticmethod
+    def _alias_rows(space) -> list[tuple]:
+        project = refs.resolve_project(space.root / V0_ID)
+        rows: list[tuple] = []
+        for entry in AliasTable.load(project).entries:
+            ref = entry["new_ref"]
+            if not ref.startswith(("ses-", "task-")):
+                ref = f"<{entry['kind']}>"  # FileId 随机 mint，跨 space 不可比
+            rows.append((entry["domain"], entry["legacy_id"], entry["kind"], ref))
+        return rows
+
+    def test_batched_equals_per_entity_path(self):
+        def _commit_now(writer, model, page_paths, blobs):
+            writer.model = model
+            writer.page_paths = page_paths
+            writer.blobs.update(blobs)
+            entity_substrate.save_model(
+                writer.space,
+                writer.model,
+                page_paths=writer.page_paths,
+                blobs=dict(writer.blobs),
+            )
+
+        batched_space = self._new_space("eq-batched")
+        per_space = self._new_space("eq-per-entity")
+        batched = apply(self.plan, self.fixtures, batched_space).to_dict()
+        with patch.object(APPLY_MODULE._BatchWriter, "commit", _commit_now):
+            per = apply(self.plan, self.fixtures, per_space).to_dict()
+
+        self.assertEqual(batched["totals"], per["totals"])
+        self.assertGreater(batched["totals"]["entities_created"], 0)
+        batched_parents = self._parents(batched_space)
+        self.assertEqual(batched_parents, self._parents(per_space))
+        self.assertTrue(any(batched_parents.values()))  # 父链非空，防空集误判
+        self.assertEqual(self._alias_rows(batched_space), self._alias_rows(per_space))

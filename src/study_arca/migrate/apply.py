@@ -319,22 +319,26 @@ def _resolve_entity(project: refs.ProjectRef, entity_id: str):
         return None
 
 
-def _resolve_alias_ref(project: refs.ProjectRef, new_ref: str | None):
+def _resolve_alias_ref(project: refs.ProjectRef, new_ref: str | None, writer: Any = None):
+    """alias 目标解析：本批新建的实体只在内存批写器里（磁盘上还没有），先问批写器。"""
+
     if not new_ref:
         return None
+    if writer is not None and writer.has(new_ref):
+        return writer.ref(new_ref)
     if new_ref.startswith(("ses-", "task-", "sec-", "ch-", "bk-")):
         return refs.resolve_entity(new_ref, project=project)
     return None
 
 
-def _parent_ref(project: refs.ProjectRef, table: AliasTable, item: dict):
+def _parent_ref(project: refs.ProjectRef, table: AliasTable, item: dict, writer: Any = None):
     parent = item.get("parent")
     if not parent:
         return None
     entry = table.get(parent["domain"], parent["legacy_id"], kind="session")
     if entry is None:
         return None
-    return _resolve_alias_ref(project, entry["new_ref"])
+    return _resolve_alias_ref(project, entry["new_ref"], writer)
 
 
 def _marker(domain: str, legacy_id: str) -> str:
@@ -556,10 +560,14 @@ def _render_project_page(metadata: dict | None, cold_storage: list[dict] | None)
 
 
 class _BatchWriter:
-    """阶段 B 的内存批量写：一次 load、多次命令、最后一次 save_space。
+    """阶段 A/B 的内存批量写：一次 load、多次命令、最后一次 save_space。
 
     为什么需要：逐实体 `PutFile + save_space` 在 21 session 规模就 20s+；批量把
     全部卡/正文/网络/材料变更累积到同一 SpaceModel，最后一次物化。
+
+    P5.0（instantiate 批化）：阶段 A 的骨架创建也走本批写器（:mod:`entity.instantiate`
+    的 `workspace` 端口）——每实体不再 load+save 全空间，骨架在内存累积到项目收尾
+    统一物化。卡读取对「本批新建 / 已改写」的实体走内存字节（磁盘上还没有），其余读盘。
     """
 
     def __init__(self, project: refs.ProjectRef):
@@ -571,6 +579,47 @@ class _BatchWriter:
         self.disk_roots: dict[str, Path] = {}
         self.old_roots: list[Path] = []
         self.networks: dict[str, tuple[dict, str]] = {}
+        self.created: set[str] = set()
+        self._disk_ids: dict[str, set[str]] = {}
+
+    # --- 阶段 A 批化端口（entity.instantiate 的 workspace 协议）---------------
+
+    def load_model(self) -> tuple[Any, dict[str, str]]:
+        return self.model, self.page_paths
+
+    def commit(
+        self, model: Any, page_paths: dict[str, str], blobs: dict[str, bytes]
+    ) -> None:
+        """接收 instantiate 的单实体结果（模型 + 落点映射 + 卡字节），只换内存不落盘。"""
+
+        self.model = model
+        self.page_paths = page_paths
+        self.blobs.update(blobs)
+
+    def entity_exists(self, entity_id: str, kind_name: str) -> bool:
+        """id 冲突检查：本批已建 ∪ 磁盘既有（磁盘集按 kind 只 walk 一次并缓存）。"""
+
+        if entity_id in self.created:
+            return True
+        known = self._disk_ids.get(kind_name)
+        if known is None:
+            known = {
+                path.name for path in refs.iter_entity_dirs(self.project.root, kind_name)
+            }
+            self._disk_ids[kind_name] = known
+        return entity_id in known
+
+    def register_created(self, entity_id: str, root: Path) -> None:
+        """登记本批新建的实体（阶段 B 的落点/卡读取都以这里为准）。"""
+
+        self.created.add(entity_id)
+        self.roots[entity_id] = Path(root)
+        self.disk_roots[entity_id] = Path(root)
+
+    def has(self, entity_id: str) -> bool:
+        """该实体是否由本批新建（磁盘上还没有）。"""
+
+        return entity_id in self.created
 
     def register(self, entity: Any) -> None:
         self.roots[entity.entity_id] = Path(entity.root)
@@ -599,6 +648,31 @@ class _BatchWriter:
             raise ApplyError(f"实体根页不在 Page 树：{root}")
         return page_id
 
+    def _file_record(self, page_id: str, filename: str):
+        return next(
+            (
+                record
+                for record in self.model.files.values()
+                if record.owner_page_id == page_id and record.filename == filename
+            ),
+            None,
+        )
+
+    def load_card(self, entity_id: str) -> dict:
+        """读卡：本批新建/已改写的卡走内存字节（磁盘上还没有最新版），其余读盘。"""
+
+        entity = self.ref(entity_id)
+        kind = card_mod.kind_spec_for(entity)
+        page_id = self._page_id(self.roots[entity_id])
+        record = self._file_record(page_id, kind.card_filename)
+        if record is not None:
+            payload = self.blobs.get(record.file_id)
+            if payload is not None:
+                data = json.loads(payload.decode("utf-8"))
+                card_mod.validate_card(data, kind)
+                return dict(data)
+        return card_mod.load_card(self.card_ref(entity_id))
+
     def _put_file(
         self,
         page_id: str,
@@ -608,14 +682,7 @@ class _BatchWriter:
         *,
         file_id: str | None = None,
     ) -> str:
-        existing = next(
-            (
-                record
-                for record in self.model.files.values()
-                if record.owner_page_id == page_id and record.filename == filename
-            ),
-            None,
-        )
+        existing = self._file_record(page_id, filename)
         target = file_id or (existing.file_id if existing is not None else mint_id("file"))
 
         try:
@@ -638,7 +705,7 @@ class _BatchWriter:
     def attach_parent(self, entity_id: str, parent_id: str) -> None:
         self.ref(entity_id)
         self.ref(parent_id)
-        card = card_mod.load_card(self.card_ref(entity_id))
+        card = self.load_card(entity_id)
         current = card.get("parent") or {}
         if current.get("session_id") == parent_id:
             return
@@ -684,7 +751,7 @@ class _BatchWriter:
 
     def write_part(self, entity_id: str, part: str, block: str) -> bool:
         entity = self.card_ref(entity_id)
-        card = card_mod.load_card(entity)
+        card = self.load_card(entity_id)
         descriptor = card["parts"].get(part)
         if descriptor is None:
             return False
@@ -726,7 +793,7 @@ class _BatchWriter:
     def clear_parent_note(self, entity_id: str, domain: str, legacy_id: str) -> None:
         marker = f"<!-- parent-unresolved:{domain}:{legacy_id} -->"
         entity = self.card_ref(entity_id)
-        card = card_mod.load_card(entity)
+        card = self.load_card(entity_id)
         for part, descriptor in card["parts"].items():
             page_id = descriptor["page_id"]
             record = self.model.pages.get(page_id)
@@ -1057,7 +1124,7 @@ def _apply_documents(
     if not documents:
         return
     entry = table.get("group", "materials", kind="materials-component")
-    component = _resolve_alias_ref(project, entry["new_ref"]) if entry else None
+    component = _resolve_alias_ref(project, entry["new_ref"], writer) if entry else None
     if component is None:
         for doc in documents:
             project_report["documents"].append(
@@ -1245,12 +1312,13 @@ def _get_or_create_session(
     slug: str,
     parent: Any = None,
     anchor: tuple[str, str, str] | None = None,
+    writer: Any = None,
 ) -> tuple[Any, bool]:
     """按 alias → 确定性 id → instantiate 的顺序拿一个 session（幂等）。"""
 
     if anchor is not None:
         entry = table.get(anchor[0], anchor[1], kind=anchor[2])
-        existing = _resolve_alias_ref(project, entry["new_ref"]) if entry else None
+        existing = _resolve_alias_ref(project, entry["new_ref"], writer) if entry else None
         if existing is not None:
             return existing, True
     expected = None
@@ -1259,7 +1327,11 @@ def _get_or_create_session(
     except Exception:  # noqa: BLE001 - 模板未注册等由 instantiate 报更清楚
         pass
     if expected:
-        existing = _resolve_entity(project, expected)
+        existing = (
+            writer.ref(expected)
+            if writer is not None and writer.has(expected)
+            else _resolve_entity(project, expected)
+        )
         if existing is not None:
             if anchor is not None:
                 table.add(anchor[0], anchor[1], expected, kind=anchor[2])
@@ -1271,15 +1343,18 @@ def _get_or_create_session(
         slug=slug,
         parent=parent,
         date=datetime.fromisoformat(item["date"]),
+        workspace=writer,
     )
     ref = refs.SessionRef(payload["session_id"], project, Path(payload["session_ref"]))
+    if writer is not None:
+        writer.register_created(payload["session_id"], ref.root)
     if anchor is not None:
         table.add(anchor[0], anchor[1], payload["session_id"], kind=anchor[2])
     return ref, False
 
 
 def _ensure_materials(
-    project: refs.ProjectRef, table: AliasTable, item: dict
+    project: refs.ProjectRef, table: AliasTable, item: dict, writer: Any = None
 ) -> tuple[Any, Any, bool, bool]:
     """材料库容器（宿主任务 session + cmp-materials 组件），幂等。"""
 
@@ -1291,10 +1366,11 @@ def _ensure_materials(
         title="v0 迁移材料与工件",
         slug="v0-materials-host",
         anchor=("group", "materials-host", "aggregate-anchor"),
+        writer=writer,
     )
     entry = table.get("group", "materials", kind="materials-component")
     if entry is not None:
-        existing = _resolve_alias_ref(project, entry["new_ref"])
+        existing = _resolve_alias_ref(project, entry["new_ref"], writer)
         if existing is not None:
             return existing, host, False, False
     expected = None
@@ -1303,7 +1379,11 @@ def _ensure_materials(
     except Exception:  # noqa: BLE001
         pass
     if expected:
-        existing = _resolve_entity(project, expected)
+        existing = (
+            writer.ref(expected)
+            if writer is not None and writer.has(expected)
+            else _resolve_entity(project, expected)
+        )
         if existing is not None:
             table.add("group", "materials", expected, kind="materials-component")
             return existing, host, False, False
@@ -1313,10 +1393,13 @@ def _ensure_materials(
         title="材料库（v0 迁移）",
         slug="v0-materials",
         date=datetime.fromisoformat(item["date"]),
+        workspace=writer,
     )
     component = refs.SessionRef(
         payload["session_id"], project, Path(payload["session_ref"])
     )
+    if writer is not None:
+        writer.register_created(payload["session_id"], component.root)
     table.add("group", "materials", payload["session_id"], kind="materials-component")
     return component, host, not host_reused, True
 
@@ -1423,6 +1506,8 @@ def apply(
         table = AliasTable.load(project)
         table.add("project", v0_project_id, project.project_id, kind="project")
         # P2-1：项目 alias 也只在项目收尾统一落盘（避免首尾两次全量物化）。
+        # P5.0：批写器从阶段 A 起生效——instantiate 骨架在内存累积，项目收尾统一物化。
+        writer = _BatchWriter(project)
 
         groups = groups_by_project.get(v0_project_id, [])
         plan_low = list(low_by_project.get(v0_project_id, []))
@@ -1478,7 +1563,7 @@ def apply(
                 for item in group["per_record"]:
                     entry = table.get(item["domain"], item["legacy_id"], kind="session")
                     if entry is not None:
-                        existing = _resolve_alias_ref(project, entry["new_ref"])
+                        existing = _resolve_alias_ref(project, entry["new_ref"], writer)
                         if existing is not None:
                             project_report["entities"].append(
                                 _entity_row(group, item, existing, created=False, lineage=target["lineage"])
@@ -1492,6 +1577,7 @@ def apply(
                         title=item["title"],
                         slug=item["slug"],
                         parent=None,
+                        writer=writer,
                     )
                     table.add(
                         item["domain"],
@@ -1517,6 +1603,7 @@ def apply(
                     title=title,
                     slug=slug,
                     anchor=("group", shared, "aggregate-anchor"),
+                    writer=writer,
                 )
                 if not reused:
                     _tick(created_counter, fail_after, first)
@@ -1525,7 +1612,7 @@ def apply(
                     )
             elif mode == "material":
                 component, host, host_created, component_created = _ensure_materials(
-                    project, table, group["per_record"][0]
+                    project, table, group["per_record"][0], writer
                 )
                 materials_component = component
                 if not material_reported and (host_created or component_created):
@@ -1563,8 +1650,8 @@ def apply(
         # ------------------------------------------------------------------
         # 阶段 B：统一挂 parent / 写记录载荷 / 追加 / 网络节点
         # 全部变更先落在同一 SpaceModel，最后一次 save_space（P2-1 批量落盘）
+        # P5.0：writer 从阶段 A 沿用（骨架已在同一模型里），不再二次 load。
         # ------------------------------------------------------------------
-        writer = _BatchWriter(project)
         documents_by_path = {doc["path"]: doc for doc in project_documents}
         alignment_refs: list[dict] = []
         for group in groups:
@@ -1584,13 +1671,19 @@ def apply(
             if mode == "session":
                 for item in group["per_record"]:
                     entry = table.get(item["domain"], item["legacy_id"], kind="session")
-                    entity = _resolve_alias_ref(project, entry["new_ref"]) if entry else None
+                    entity = (
+                        _resolve_alias_ref(project, entry["new_ref"], writer) if entry else None
+                    )
                     if entity is None:
                         raise ApplyError(
                             f"骨架缺失：{item['domain']}:{item['legacy_id']}（阶段 A 未建）"
                         )
                     entity_id = entity.entity_id
-                    parent = _parent_ref(project, table, item) if item.get("parent") else None
+                    parent = (
+                        _parent_ref(project, table, item, writer)
+                        if item.get("parent")
+                        else None
+                    )
                     if item.get("parent") and parent is None:
                         project_report["low_confidence"].append(
                             _low_entry(
@@ -1606,7 +1699,7 @@ def apply(
                         )
                         writer.write_part(
                             entity_id,
-                            "body" if "body" in card_mod.load_card(entity)["parts"] else "progress",
+                            "body" if "body" in writer.load_card(entity_id)["parts"] else "progress",
                             f"<!-- parent-unresolved:{item['domain']}:{item['legacy_id']} -->\n{note}",
                         )
                     elif parent is not None:
@@ -1649,7 +1742,11 @@ def apply(
                     target_entry = table.get(
                         ref_info.get("domain"), ref_info.get("legacy_id"), kind="session"
                     )
-                    entity = _resolve_alias_ref(project, target_entry["new_ref"]) if target_entry else None
+                    entity = (
+                        _resolve_alias_ref(project, target_entry["new_ref"], writer)
+                        if target_entry
+                        else None
+                    )
                     if entity is None:
                         project_report["low_confidence"].append(
                             _low_entry(
@@ -1678,7 +1775,11 @@ def apply(
             elif mode == "aggregate":
                 shared = target.get("shared") or target.get("label") or group["category"]
                 anchor_entry = table.get("group", shared, kind="aggregate-anchor")
-                entity = _resolve_alias_ref(project, anchor_entry["new_ref"]) if anchor_entry else None
+                entity = (
+                    _resolve_alias_ref(project, anchor_entry["new_ref"], writer)
+                    if anchor_entry
+                    else None
+                )
                 if entity is None:
                     raise ApplyError(f"聚合 session 缺失：{shared}（阶段 A 未建）")
                 for item in group["per_record"]:
@@ -1725,7 +1826,9 @@ def apply(
                     )
             elif mode == "material":
                 entry = table.get("group", "materials", kind="materials-component")
-                component = _resolve_alias_ref(project, entry["new_ref"]) if entry else None
+                component = (
+                    _resolve_alias_ref(project, entry["new_ref"], writer) if entry else None
+                )
                 if component is None:
                     raise ApplyError("材料库组件缺失（阶段 A 未建）")
                 materials_component = component
