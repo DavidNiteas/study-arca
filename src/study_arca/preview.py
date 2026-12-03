@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from .install import pip_hint
 from .project import ProjectError
 
 
@@ -21,7 +22,9 @@ def inspect_native(pptx_path: Path | str) -> dict:
     try:
         from pptx import Presentation
     except ImportError as exc:
-        raise ProjectError("缺少 python-pptx。安装：python -m pip install python-pptx") from exc
+        raise ProjectError(
+            f"缺少 python-pptx（PPTX 检查不可用）。安装：{pip_hint('pptx')}"
+        ) from exc
     path = Path(pptx_path).resolve()
     presentation = Presentation(path)
     slides = []
@@ -42,7 +45,9 @@ def _contact_sheet(images: list[Path], output: Path, *, columns: int, thumb_size
     try:
         from PIL import Image, ImageDraw
     except ImportError as exc:
-        raise ProjectError("缺少 Pillow。安装：python -m pip install pillow") from exc
+        raise ProjectError(
+            f"联系表（contact sheet）需要 pillow。安装：{pip_hint('preview')}"
+        ) from exc
     if not images:
         raise ProjectError("没有可用于联系表的预览图片")
     columns = max(1, columns)
@@ -94,7 +99,9 @@ def render_powerpoint(
     try:
         import win32com.client
     except ImportError as exc:
-        raise ProjectError("缺少 pywin32；PowerPoint 预览需要 python -m pip install pywin32") from exc
+        raise ProjectError(
+            f"PowerPoint 预览需要 pywin32（仅 Windows）。安装：{pip_hint('preview')}"
+        ) from exc
     path = Path(pptx_path).resolve()
     if not path.is_file():
         raise ProjectError(f"PPTX 不存在：{path}")

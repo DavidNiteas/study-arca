@@ -6,6 +6,7 @@ import copy
 import json
 from pathlib import Path
 
+from .install import pip_hint
 from .project import ProjectError
 
 PLAN_SCHEMA = "sa.deck-plan/1"
@@ -319,7 +320,12 @@ def _add_nodes(shapes, nodes: list[dict], texts: dict, project: Path, font: str,
                     run._r.get_or_add_rPr().append(_xml("a:ea", typeface=font))
             _paint(shape, {"fill": "none"})
         elif kind == "image":
-            from PIL import Image
+            try:
+                from PIL import Image
+            except ImportError as exc:
+                raise ProjectError(
+                    f"PPTX 图片元素需要 pillow。安装：{pip_hint('pptx')}"
+                ) from exc
             image_path = (project / element["asset"]).resolve()
             if not image_path.is_relative_to(project):
                 raise ProjectError(f"图片越出项目目录：{element['asset']}")
@@ -381,7 +387,9 @@ def build_pptx(
         from pptx.dml.color import RGBColor
         from pptx.util import Inches
     except ImportError as exc:
-        raise ProjectError("缺少 python-pptx。安装：python -m pip install python-pptx") from exc
+        raise ProjectError(
+            f"缺少 python-pptx（PPTX 编译不可用）。安装：{pip_hint('pptx')}"
+        ) from exc
     project = Path(project).resolve()
     output = Path(output)
     if not output.is_absolute():

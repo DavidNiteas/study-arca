@@ -13,6 +13,18 @@ from . import __version__
 from .refs import RefError
 from .evidence import lint_project
 from .docx_render import DOCX_AVAILABLE, RenderDependencyError, render_docx
+from .install import (
+    PASS,
+    SKILL_PACKAGE,
+    DocsExportConflict,
+    InstallDependencyError,
+    agent_init,
+    doctor,
+    doctor_payload,
+    export_docs,
+    inject_skills,
+    program_workspaces,
+)
 from .dialect import dialect_status, import_dialect, init_user_dialect, promote_dialect
 from .pack import pack_release
 from .program import (
@@ -1700,6 +1712,117 @@ def cmd_selftest(args) -> int:
     return 1 if failed else 0
 
 
+def _skill_human_lines(payload: dict) -> None:
+    """skill 注入回执的人类可读投影（默认输出；``--json`` 走 ``_emit``）。"""
+
+    label = {"injected": "INJECT", "skipped": "SKIP  ", "drift": "DRIFT ", "rejected": "REJECT"}
+    for record in payload["skills"]:
+        digest = record.get("content_sha256") or ""
+        print(
+            f"[{label.get(record['status'], record['status'])}] {record['skill']} → "
+            f"{record['target']}（sha256 {digest[:12]}）"
+        )
+        if record.get("detail") and record["status"] in {"drift", "rejected"}:
+            print(f"         {record['detail']}")
+    print(
+        f"{payload.get('command', 'skill inject')}：注入 {payload['injected']} / 跳过 "
+        f"{payload['skipped']} / 漂移 {len(payload['drift'])} / 拒绝 {len(payload['rejected'])}"
+        f"（目标 {len(payload['targets'])} 个，包 {payload['package']}）"
+    )
+
+
+def cmd_agent(args) -> int:
+    """``sa agent init``：把随包 agent skill 注入工作区 ``.agents/skills/``。"""
+
+    target = Path(args.target).expanduser() if args.target else Path.cwd()
+    payload = agent_init(target, force=args.force)
+    if args.json:
+        _emit(payload)
+    else:
+        _skill_human_lines(payload)
+    return 0 if payload["ok"] else 2
+
+
+def cmd_doctor(args) -> int:
+    """``sa doctor``：环境体检；exit 0 = 全 PASS/WARN，1 = 有 FAIL。"""
+
+    target = Path(args.target).expanduser() if args.target else None
+    checks = doctor(target)
+    payload = doctor_payload(checks)
+    if args.json:
+        _emit(payload)
+    else:
+        for check in checks:
+            suffix = f"  :: {check.detail}" if check.detail else ""
+            print(f"[{check.status:4}] {check.name}{suffix}")
+            if check.status != PASS and check.hint:
+                print(f"         → {check.hint}")
+        summary = payload["summary"]
+        print(
+            f"doctor：{summary['pass']} PASS / {summary['warn']} WARN / {summary['fail']} FAIL"
+        )
+    return 0 if payload["ok"] else 1
+
+
+def cmd_docs(args) -> int:
+    """``sa docs export <dir>``：把包内文档导出到用户目录。"""
+
+    try:
+        payload = export_docs(args.destination, lang=args.lang, force=args.force)
+    except DocsExportConflict as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        _emit(payload)
+    else:
+        print(
+            f"已导出产品文档（{payload['lang']}）：{payload['destination']}"
+            f"（{payload['files']} 个文件，{payload['bytes']} 字节）"
+        )
+    return 0
+
+
+def _skill_targets(args) -> list[Path]:
+    """``sa skill inject`` 的目标工作区：``--target``（可多次）+ ``--all-workspaces``。"""
+
+    targets = [Path(item).expanduser() for item in (args.target or [])]
+    if args.all_workspaces:
+        try:
+            targets.extend(program_workspaces(args.program))
+        except ProjectError:
+            raise
+        except (ValueError, OSError) as exc:  # JSON 坏 / 目录不可读等 → 干净报错
+            raise ProjectError(f"--all-workspaces 无法解析 Program 工作区：{exc}") from exc
+    if not targets:
+        targets = [Path.cwd()]
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for target in targets:
+        resolved = target.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            unique.append(target)
+    return unique
+
+
+def cmd_skill(args) -> int:
+    """``sa skill inject <name>``：经 forge 原语注入到单个/多个工作区。"""
+
+    if args.action != "inject":  # argparse choices 已拦住，防御性兜底
+        raise ProjectError(f"未知 skill 操作：{args.action}")
+    payload = inject_skills(
+        [args.name],
+        _skill_targets(args),
+        package=args.source_package or SKILL_PACKAGE,
+        force=args.force,
+    )
+    if args.json:
+        _emit(payload)
+    else:
+        _skill_human_lines(payload)
+    return 0 if payload["ok"] else 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sa",
@@ -2256,6 +2379,51 @@ def build_parser() -> argparse.ArgumentParser:
     selftest = sub.add_parser("selftest", help="工具自身回归测试")
     selftest.set_defaults(func=cmd_selftest)
 
+    agent = sub.add_parser(
+        "agent",
+        help="代理工作区初始化：随包 agent skill 注入 <工作区>/.agents/skills",
+    )
+    agent.add_argument("action", choices=["init"])
+    agent.add_argument("--target", help="工作区根（缺省 = 当前目录）")
+    agent.add_argument("--force", action="store_true", help="覆盖既存/漂移的 skill 目录")
+    agent.add_argument("--json", action="store_true")
+    agent.set_defaults(func=cmd_agent)
+
+    doctor = sub.add_parser(
+        "doctor",
+        help="环境体检：Python / 硬依赖 / console 入口 / 资源完整性 / 可选依赖 / skill 漂移",
+    )
+    doctor.add_argument("--target", help="skill 漂移抽检的工作区根（缺省 = 当前目录）")
+    doctor.add_argument("--json", action="store_true")
+    doctor.set_defaults(func=cmd_doctor)
+
+    docs = sub.add_parser("docs", help="产品文档导出到用户目录")
+    docs.add_argument("action", choices=["export"])
+    docs.add_argument("destination", help="导出目标目录")
+    docs.add_argument("--lang", choices=["all", "en"], help="all=全部（缺省）；en=仅导出发文文档集")
+    docs.add_argument("--force", action="store_true", help="覆盖目标已有同名文件")
+    docs.add_argument("--json", action="store_true")
+    docs.set_defaults(func=cmd_docs)
+
+    skill = sub.add_parser("skill", help="skill 注入：<工作区>/.agents/skills（单/多目标）")
+    skill.add_argument("action", choices=["inject"])
+    skill.add_argument("name", help="skill 名（包内 resources/skills/<name>）")
+    skill.add_argument("--from", dest="source_package", help="源包名（缺省 study_arca）")
+    skill.add_argument(
+        "--target",
+        action="append",
+        help="目标工作区根（可多次；自动落到 <target>/.agents/skills）",
+    )
+    skill.add_argument(
+        "--all-workspaces",
+        action="store_true",
+        help="注入 Program 下全部工作区（program.json → nodes/*）",
+    )
+    skill.add_argument("--program", help="配合 --all-workspaces 的 Program 根")
+    skill.add_argument("--force", action="store_true", help="覆盖既存/漂移的 skill 目录")
+    skill.add_argument("--json", action="store_true")
+    skill.set_defaults(func=cmd_skill)
+
     return parser
 
 
@@ -2269,6 +2437,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except ProjectError as exc:
+    except (ProjectError, RenderDependencyError, InstallDependencyError) as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 2

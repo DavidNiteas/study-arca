@@ -1156,3 +1156,83 @@ forge 视其为合法 skill（`validate_skill_index` 返回 `present=False`、`o
 三个 v0 agent skill 的正文仍引用 `scripts/sa.py`、`../../../docs/...`、
 `../../../templates/...`。随包后这些相对路径只在「注入到项目/代理环境」时可能不成立，
 本批只做落位与注入等价，不改写正文（改写属文档/agent 契约批）。登记为遗留。
+
+## P5.2 安装体验（2026-12-04，02 P5.2）
+
+### D-43 `sa skill inject` 走 forge CLI 子进程，不 import `arca_forge`
+
+**问题**：skill 注入/哈希/漂移校验的唯一实现归 `arca_forge.skills`（P3.3 W2），最直接
+的桥接是库调用；但 `tests/test_architecture.py::test_study_arca_never_imports_arca_forge`
+守卫「业务层禁 import 形态层」（P2.1 分层铁律 §2）。
+
+**落地**：`install.py` 以子进程调用 `af skill list|inject|verify --from <package>`
+（PATH 上有 `af` 用之，否则 `sys.executable -m arca_forge.cli`），只解析 forge 承诺的
+单行 JSON 回执（`forge.cli-receipt/1`），不复制落盘与 content_sha256 算法。
+**代价**：每次调用一次 Python 进程冷启动（本机 ~0.2–0.4s）；doctor 的漂移抽检与
+`agent init`（3 skill）各多 3 次调用，仍属安装期一次性成本。
+**顺带修正**：子进程环境把本包所在目录绝对化前置到 `PYTHONPATH`（`_af_env`），
+否则开发态 `PYTHONPATH=src` 在 cwd 被切走后失效，`af --from study_arca` 会读不到源包。
+
+### D-44 可选依赖分组把「隐式要求」正式声明为 extras（不是从 dependencies 移出）
+
+`pyproject.toml` 的 `dependencies` 在 P5.1 只有 forge + wiki；`python-docx` /
+`python-pptx` / `pillow` / `pywin32` 一直由代码 `try: import` 隐式要求但从未声明，
+本机 venv 里是手工装的。本批按上位定义新增
+`[project.optional-dependencies] docx / pptx / preview`，**没有把任何库从硬依赖迁出**
+（无迁移依据：它们从来不在 `dependencies` 里）。
+
+分组按实际 import 点定（`install.py::EXTRAS` 与 pyproject 同源，测试对账）：
+
+| 分组 | 库 | 依据 |
+|---|---|---|
+| `docx` | python-docx、pillow | `docx_render.py` import docx；`_add_figure` import PIL 取宽高比 |
+| `pptx` | python-pptx、pillow | `deck.build_pptx` import pptx；image 元素 import PIL |
+| `preview` | python-pptx、pillow、pywin32 | `preview.render_powerpoint` import win32com（仅 Windows，pyproject 带 `sys_platform == 'win32'` marker） |
+
+pillow 同时出现在 docx/pptx 分组（两个渲染器各自用它，互不依赖）；`preview` 是
+`pptx` 的超集，因为联系表/预览都建立在 PPTX 之上。
+
+### D-45 `sa agent init` 的目标语义与幂等口径
+
+- 目标 = **工作区根**，产物落 `<target>/.agents/skills/<name>/`（与 `docs/10-代理工作协议.md`
+  第 5 行的仓库 skill 入口 `.agents/skills/research-cycle/SKILL.md` 同形），默认 `--target`
+  = 当前目录；与 `docs/10` 第 12 条「先检查实际工具能力」呼应：init 先给代理可导航入口。
+- 幂等判定**以 forge 为准**：目标目录存在 → `af skill verify` 回 `ok` 才判「跳过」；
+  verify 失败（内容漂移、缺 `.forge-skill.json`、索引不合规）→ `drift`，退出码 2，
+  不覆盖；`--force` 才经 `af skill inject --force` 覆盖。因此**无元数据的旧副本**
+  （例如产品仓自带的 `.agents/skills/`）不算「已注入」，不会被静默改写。
+- doctor 的漂移抽检只统计含 `.forge-skill.json` 的目标（真正的注入产物），
+  产品仓这类纯副本目录视为「无已注入 skill」，不制造噪声。
+
+### D-46 `sa docs export` 的重名与语言口径
+
+- 默认导出 `resources/docs/` 全量（47 文件，含 `en/`、`legacy/`、`presentation/`）。
+- `--lang en` 只导出 `docs/en/` 子树并**剥掉 `en/` 前缀**（22 文件），即「一个英文文档集」，
+  否则用户拿到 `docs/en/en/README.md` 毫无意义。
+- 覆盖策略：任一目标文件已存在 → **整体拒绝**（列出前 5 个冲突 + 总数），退出码 2，
+  不写任何文件（不做部分覆盖）；`--force` 才覆盖。理由：安装期命令应可安全重跑。
+
+### D-47 `sa doctor` 的 forge 检查不 import（可定位性 + 发行版版本）
+
+受 D-43 同一分层约束，forge 检查改为 `importlib.util.find_spec("arca_forge")` +
+`importlib.metadata.version("study-arca-forge")` + CLI 入口探测（`af` 或
+`python -m arca_forge.cli`），文案写作「arca_forge 可导入（发行版 x.y.z，路径）；CLI …」。
+`arca_wiki` 仍走真实 import（业务层允许依赖承载层，版本取模块 `__version__`）。
+
+console 入口检查口径：发行版已安装 → 校验 `entry_points` 是否含 `sa`/`study-arca`，
+缺失判 **FAIL**；未安装为发行版（源码态）→ **WARN**（可用 `python -m study_arca`），
+不阻断开发态体检。退出码：0 = 无 FAIL（PASS/WARN 均可），1 = 有 FAIL。
+
+### D-48 缺依赖路径：`docx_render` 模块级常量改为条件定义
+
+排查中发现 `docx_render.py` 的 `INK = RGBColor(...)` 等 5 个模块级常量在
+`try: from docx ...` 之外，缺 python-docx 时 **import 模块即 `NameError` traceback**
+（`sa` 任何子命令都会崩）。现改为 `if DOCX_AVAILABLE:` 分支定义、否则置 `None`，
+缺依赖时导入照常、错误延后到 `render_docx` 的 `_require()`，由 CLI 统一转成
+「一行安装提示 + 退出码 2」。
+
+其余缺依赖点（`deck.build_pptx`、`deck` 图片元素、`preview.inspect_native`、
+`preview._contact_sheet`、`preview.render_powerpoint`、`docx_render._add_figure`）
+的提示文案统一改为 `python -m pip install "study-arca[<extra>]"`（`install.pip_hint`
+单一出口），`main()` 同时捕获 `RenderDependencyError` / `InstallDependencyError`
+转退出码 2，覆盖 `sa render docx` 之外的 `sa report build --format docx` 等路径。

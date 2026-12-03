@@ -6,6 +6,8 @@ import json
 import re
 from pathlib import Path
 
+from .install import pip_hint
+
 try:
     from docx import Document
     from docx.enum.section import WD_SECTION
@@ -29,11 +31,14 @@ HEAD_FONT = "微软雅黑"
 MONO_FONT = "Consolas"
 FIGURE_MAX_WIDTH_CM = 16
 FIGURE_MAX_HEIGHT_CM = 9.5
-INK = RGBColor(0x1F, 0x29, 0x37)
-MUTED = RGBColor(0x6B, 0x72, 0x80)
-FACT = RGBColor(0x2F, 0x5D, 0x8A)
-INFERENCE = RGBColor(0xC0, 0x7A, 0x34)
-OPTION = RGBColor(0x6F, 0x65, 0x9E)
+if DOCX_AVAILABLE:
+    INK = RGBColor(0x1F, 0x29, 0x37)
+    MUTED = RGBColor(0x6B, 0x72, 0x80)
+    FACT = RGBColor(0x2F, 0x5D, 0x8A)
+    INFERENCE = RGBColor(0xC0, 0x7A, 0x34)
+    OPTION = RGBColor(0x6F, 0x65, 0x9E)
+else:  # 缺 python-docx：模块仍可导入（缺依赖报错延后到调用点，不 traceback）
+    INK = MUTED = FACT = INFERENCE = OPTION = None
 
 TOKEN_RE = re.compile(r"(\*\*.+?\*\*|`[^`]+`|\[\^[a-z]-\d{4}\])")
 
@@ -41,7 +46,7 @@ TOKEN_RE = re.compile(r"(\*\*.+?\*\*|`[^`]+`|\[\^[a-z]-\d{4}\])")
 def _require():
     if not DOCX_AVAILABLE:
         raise RenderDependencyError(
-            "缺少 python-docx。安装：python -m pip install python-docx"
+            f"缺少 python-docx（DOCX 渲染不可用）。安装：{pip_hint('docx')}"
         )
 
 
@@ -222,7 +227,12 @@ def _add_figure(doc, block, project, fallback_caption="示意"):
     paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
     paragraph.paragraph_format.keep_with_next = True
     run = paragraph.add_run()
-    from PIL import Image
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise RenderDependencyError(
+            f"DOCX 插图需要 pillow。安装：{pip_hint('docx')}"
+        ) from exc
 
     with Image.open(path) as image:
         aspect = image.height / image.width

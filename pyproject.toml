@@ -14,6 +14,15 @@ dependencies = [
     "study-arca-wiki>=0.1,<0.2",
 ]
 
+[project.optional-dependencies]
+# 安装期可选分组（P5.2）：`pip install "study-arca[docx]"`。
+# 触发点见 src/study_arca/install.py 的 EXTRAS（分组名必须与此处一一对应）。
+# 证据：docx_render.py import docx + PIL；deck.py / preview.py import pptx + PIL；
+# render_powerpoint 另需 win32com（pywin32，仅 Windows）。
+docx = ["python-docx>=1.1", "pillow>=10"]
+pptx = ["python-pptx>=0.6.23", "pillow>=10"]
+preview = ["python-pptx>=0.6.23", "pillow>=10", "pywin32>=306; sys_platform == 'win32'"]
+
 [project.scripts]
 sa = "study_arca.cli:main"
 study-arca = "study_arca.cli:main"
