@@ -260,15 +260,11 @@ def _sync_project_legacy_status(
 
 
 def _builtin_dir() -> Path:
-    """定位随包内置模板目录（P5.1：resources 为主路径，仓根仅作过渡 fallback）。"""
+    """定位随包内置模板目录（P5.3：仓根副本已删除，唯一真源 = package resources）。"""
 
-    candidates = [
-        resource_path("templates", "builtin"),
-        Path(__file__).resolve().parents[3] / "templates" / "builtin",
-    ]
-    for candidate in candidates:
-        if candidate.is_dir():
-            return candidate
+    candidate = resource_path("templates", "builtin")
+    if candidate.is_dir():
+        return candidate
     raise ApplyError("找不到内置模板目录（package resources/templates/builtin）")
 
 

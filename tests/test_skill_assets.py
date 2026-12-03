@@ -30,7 +30,7 @@ from pathlib import Path
 
 PRODUCT = Path(__file__).resolve().parents[1]
 SKILLS_DIR = PRODUCT / "src" / "study_arca" / "resources" / "skills"
-BUILTIN_DIR = PRODUCT / "templates" / "builtin"
+BUILTIN_DIR = PRODUCT / "src" / "study_arca" / "resources" / "templates" / "builtin"
 
 EXPECTED_SKILLS = (
     "interactive-writing",

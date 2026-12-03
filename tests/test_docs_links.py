@@ -6,6 +6,10 @@ from urllib.parse import unquote
 
 
 PRODUCT = Path(__file__).resolve().parents[1]
+#: P5.3 起仓根 docs/.agents 副本已删除；人类文档与代理技能只存在于包内 resources。
+RESOURCES = PRODUCT / "src" / "study_arca" / "resources"
+DOCS = RESOURCES / "docs"
+SKILLS = RESOURCES / "skills"
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 
 DOCUMENT_PAIRS = {
@@ -45,8 +49,8 @@ class DocumentationTests(unittest.TestCase):
             PRODUCT / "README.en.md",
             PRODUCT / "AGENTS.md",
         ]
-        return roots + sorted((PRODUCT / "docs").rglob("*.md")) + sorted(
-            (PRODUCT / ".agents").rglob("*.md")
+        return roots + sorted(DOCS.rglob("*.md")) + sorted(
+            SKILLS.rglob("*.md")
         )
 
     def test_relative_markdown_links_resolve(self):
@@ -66,20 +70,20 @@ class DocumentationTests(unittest.TestCase):
         self.assertEqual(missing, [])
 
     def test_human_entry_is_linked(self):
-        guide = PRODUCT / "docs" / "00-使用指南.md"
+        guide = DOCS / "00-使用指南.md"
         self.assertTrue(guide.is_file())
         linked_by = [
             PRODUCT / "README.md",
             PRODUCT / "AGENTS.md",
-            PRODUCT / "docs" / "README.md",
+            DOCS / "README.md",
         ]
         for path in linked_by:
             text = path.read_text(encoding="utf-8")
             self.assertIn("00-使用指南.md", text, path.relative_to(PRODUCT).as_posix())
 
     def test_all_numbered_product_docs_are_indexed(self):
-        index = (PRODUCT / "docs" / "README.md").read_text(encoding="utf-8")
-        numbered = sorted((PRODUCT / "docs").glob("[0-9][0-9]-*.md"))
+        index = (DOCS / "README.md").read_text(encoding="utf-8")
+        numbered = sorted(DOCS.glob("[0-9][0-9]-*.md"))
         self.assertTrue(numbered)
         self.assertEqual(
             {path.name for path in numbered},
@@ -94,16 +98,16 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn("[English](README.en.md)", readme.read_text(encoding="utf-8"))
         self.assertIn("[中文](README.md)", readme_en.read_text(encoding="utf-8"))
 
-        index = PRODUCT / "docs" / "README.md"
-        index_en = PRODUCT / "docs" / "en" / "README.md"
+        index = DOCS / "README.md"
+        index_en = DOCS / "en" / "README.md"
         self.assertIn("[English](en/README.md)", index.read_text(encoding="utf-8"))
         self.assertIn("[中文](../README.md)", index_en.read_text(encoding="utf-8"))
 
         missing_pairs = []
         missing_switches = []
         for chinese_name, english_name in DOCUMENT_PAIRS.items():
-            chinese = PRODUCT / "docs" / chinese_name
-            english = PRODUCT / "docs" / "en" / english_name
+            chinese = DOCS / chinese_name
+            english = DOCS / "en" / english_name
             if not english.is_file():
                 missing_pairs.append(english.relative_to(PRODUCT).as_posix())
                 continue
@@ -113,8 +117,8 @@ class DocumentationTests(unittest.TestCase):
                 missing_switches.append(f"{english_name} -> {chinese_name}")
 
         for chinese_name, english_name in PRESENTATION_PAIRS.items():
-            chinese = PRODUCT / "docs" / "presentation" / chinese_name
-            english = PRODUCT / "docs" / "en" / "presentation" / english_name
+            chinese = DOCS / "presentation" / chinese_name
+            english = DOCS / "en" / "presentation" / english_name
             if not english.is_file():
                 missing_pairs.append(english.relative_to(PRODUCT).as_posix())
                 continue
@@ -131,7 +135,7 @@ class DocumentationTests(unittest.TestCase):
         self.assertEqual(missing_switches, [])
 
     def test_every_english_document_links_back_to_chinese(self):
-        english_root = PRODUCT / "docs" / "en"
+        english_root = DOCS / "en"
         missing = []
         for path in sorted(english_root.rglob("*.md")):
             text = path.read_text(encoding="utf-8")
@@ -142,8 +146,8 @@ class DocumentationTests(unittest.TestCase):
     def test_agent_facing_documents_are_chinese_only(self):
         agent_facing = [
             PRODUCT / "AGENTS.md",
-            PRODUCT / "docs" / "10-代理工作协议.md",
-            *sorted((PRODUCT / ".agents").rglob("*.md")),
+            DOCS / "10-代理工作协议.md",
+            *sorted(SKILLS.rglob("*.md")),
         ]
         bilingual_links = []
         for path in agent_facing:
@@ -151,7 +155,7 @@ class DocumentationTests(unittest.TestCase):
             if "[English](" in text:
                 bilingual_links.append(path.relative_to(PRODUCT).as_posix())
         self.assertEqual(bilingual_links, [])
-        self.assertFalse((PRODUCT / "docs" / "en" / "10-agent-protocol.md").exists())
+        self.assertFalse((DOCS / "en" / "10-agent-protocol.md").exists())
 
 
 if __name__ == "__main__":

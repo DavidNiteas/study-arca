@@ -21,6 +21,6 @@
 - `templates/project/` 由 `sa new` 复制并替换占位符。
 - `templates/project/_dev/` 是研究项目内部兼容模板，不是开发仓治理目录。
 - 修改项目骨架时必须同步检查 `src/sa/project.py`、`tests/` 和 [docs/02-项目布局.md](../docs/02-项目布局.md)。
-- PPT 模板由 [presentation-design 技能](../.agents/skills/presentation-design/SKILL.md) 使用；规范和案例入口见 [docs/11-PPT设计方法与模式.md](../docs/11-PPT设计方法与模式.md)。
+- PPT 模板由 [presentation-design 技能](../skills/presentation-design/SKILL.md) 使用；规范和案例入口见 [docs/11-PPT设计方法与模式.md](../docs/11-PPT设计方法与模式.md)。
 - 正式报告先用 `sa report init` 建立工作区，再按 [docs/18-报告编排与输出.md](../docs/18-报告编排与输出.md) 填写 ReportPlan。
 

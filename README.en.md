@@ -231,8 +231,8 @@ python scripts/sa.py report archive <workspace> --id rpt-0001 --before v1.0 --ve
 
 ## Documentation
 
-- [Human getting-started guide](docs/en/00-getting-started.md)
-- [Documentation center](docs/en/README.md)
+- [Human getting-started guide](src/study_arca/resources/docs/en/00-getting-started.md)
+- [Documentation center](src/study_arca/resources/docs/en/README.md)
 
 ## License
 

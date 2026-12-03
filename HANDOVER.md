@@ -5,7 +5,7 @@
 ## 接手顺序
 
 1. 阅读 `README.md` 和 `AGENTS.md`。
-2. 从 `docs/README.md` 进入研究规范。
+2. 从 `src/study_arca/resources/docs/README.md` 进入研究规范。
 3. 核对 `RELEASE.json` 的版本、来源提交、生成时间和文件哈希。
 4. 在 `workspace/` 中创建或接手具体研究项目。
 

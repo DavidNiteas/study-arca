@@ -202,7 +202,14 @@ def register_builtins(registry: Any) -> list[str]:
 
     from study_arca.templates import template as template_mod
 
-    builtin_dir = Path(__file__).resolve().parents[1] / "templates" / "builtin"
+    builtin_dir = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "study_arca"
+        / "resources"
+        / "templates"
+        / "builtin"
+    )
     registered: list[str] = []
     for path in sorted(builtin_dir.glob("*.json")):
         template_id, version = template_mod.parse_filename(path.name) or ("", "")

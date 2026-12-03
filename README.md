@@ -238,28 +238,27 @@ python scripts/sa.py report archive <workspace> --id rpt-0001 --before v1.0 --ve
 
 ## 文档入口
 
-- [面向人的使用指南](docs/00-使用指南.md)
-- [文档中心与权威索引](docs/README.md)
-- [项目布局](docs/02-项目布局.md)
-- [证据与溯源](docs/03-证据与溯源.md)
-- [Research 循环](docs/09-专业调研循环.md)
-- [复盘、设计、对齐与适配输出](docs/16-复盘对齐与适配输出.md)
-- [研究协作角色](docs/17-研究协作角色.md)
-- [报告编排与输出](docs/18-报告编排与输出.md)
-- [PPT 设计方法与模式](docs/11-PPT设计方法与模式.md)
-- [交付、发布与历史维护](docs/07-交付与PPT.md)
-- [代理技能索引](.agents/README.md)
-- [模板索引](templates/README.md)
+- [面向人的使用指南](src/study_arca/resources/docs/00-使用指南.md)
+- [文档中心与权威索引](src/study_arca/resources/docs/README.md)
+- [项目布局](src/study_arca/resources/docs/02-项目布局.md)
+- [证据与溯源](src/study_arca/resources/docs/03-证据与溯源.md)
+- [Research 循环](src/study_arca/resources/docs/09-专业调研循环.md)
+- [复盘、设计、对齐与适配输出](src/study_arca/resources/docs/16-复盘对齐与适配输出.md)
+- [研究协作角色](src/study_arca/resources/docs/17-研究协作角色.md)
+- [报告编排与输出](src/study_arca/resources/docs/18-报告编排与输出.md)
+- [PPT 设计方法与模式](src/study_arca/resources/docs/11-PPT设计方法与模式.md)
+- [交付、发布与历史维护](src/study_arca/resources/docs/07-交付与PPT.md)
+- [产品组件与资产](src/study_arca/resources/docs/14-产品组件与资产.md)
+- [模板索引](src/study_arca/resources/templates/README.md)
 
 ## 仓库结构
 
 ```text
 study-arca/
 ├── src/                 # 信息模型、校验、编排与渲染实现
-├── scripts/             # 公共 CLI 入口
-├── docs/                # 人类文档与权威规范
-├── templates/           # 项目、报告、PPT 与研究模板
-├── .agents/skills/      # 代理任务入口
+│   └── study_arca/resources/  # 人类文档、模板与代理技能（随 wheel 分发，`sa docs export` 可导出）
+├── scripts/             # 公共 CLI 入口（兼容壳）
+├── pyproject.toml       # 打包元数据与可选依赖 [docx]/[pptx]/[preview]
 ├── ...                  # 产品仓不包含默认 Program
 ├── LICENSE
 ├── README.md

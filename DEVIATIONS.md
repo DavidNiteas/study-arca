@@ -1236,3 +1236,45 @@ console 入口检查口径：发行版已安装 → 校验 `entry_points` 是否
 的提示文案统一改为 `python -m pip install "study-arca[<extra>]"`（`install.pip_hint`
 单一出口），`main()` 同时捕获 `RenderDependencyError` / `InstallDependencyError`
 转退出码 2，覆盖 `sa render docx` 之外的 `sa report build --format docx` 等路径。
+
+### D-49 仓根 `docs/`、`templates/`、`.agents/` 副本删除（P5.3）
+
+- P5.1 起产品代码只读 `src/study_arca/resources/`；wheel 只打 `src/study_arca`，仓根副本
+  从未进入发行包。P5.3 按「单一真相源」裁定删除三个仓根副本（47 + 77 + 4 文件），
+  `tests/test_resources.py::RepoRootCopyTests` 在副本缺失时自动 skip（P5.1 预留的过渡）。
+- `.agents/README.md` 无 resources 对应物，随目录删除：其索引职责由
+  `resources/docs/14-产品组件与资产.md` §2 与 `AGENTS.md`「可用技能」承担；该文件历史
+  上也从未进入 wheel，删除不改发行包内容。
+- 删除后 resources 内相对链接机械修正 22 处（仅路径，不改内容）：
+  `docs/14` 的 `../.agents/skills/` → `../skills/`（3）；
+  `presentation-design`/`research-cycle`/`workspace-system` 三个 `SKILL.md` 的
+  `../../../docs/`、`../../../templates/` → `../../docs/`、`../../templates/`（15+3）；
+  `templates/README.md` 的 `../.agents/skills/` → `../skills/`（1）。
+  修正后 resources 全部 Markdown 本地链接 0 missing；文档实质翻新仍归 P6.1。
+
+### D-50 `build.py` 白名单与忽略项随副本删除调整
+
+- `ALLOWED_TOP_LEVEL`：删 `docs`、`templates`、`.agents`；补 `.venv`、`DEVIATIONS.md`、
+  `pyproject.toml`、`.pytest_cache`、`__pycache__`（后两者与 `IGNORE_PARTS` 同口径，
+  生成目录不触发 unexpected）。`REQUIRED_TOP_LEVEL`：删 `docs`、`templates`、`.agents`；补
+  `pyproject.toml`。`REQUIRED_COMPONENT_ASSETS`：删 `.agents/README.md`
+  （其余条目 P5.1 已指向 resources）。
+- `IGNORE_PARTS` 增 `.venv`/`venv`：此前 `manifest` 会把产品根 `.venv` 的 3904 个文件
+  计入 `RELEASE.json` 哈希。P5.3 前 `validate_tree` 已因 `.venv`/`DEVIATIONS.md`/
+  `pyproject.toml` 报 unexpected，本批一并修正。
+
+### D-51 删除副本后的代码/测试指向修正（非行为变更）
+
+- `scripts/demo_p33.py::register_builtins` 的内置模板源、`migrate/apply.py::_builtin_dir`
+  的仓根 fallback（已死路径，删除）、`tests/test_docs_links.py` /
+  `tests/test_builtin_templates.py` / `tests/test_skill_assets.py` 的仓根路径 →
+  统一改指 `src/study_arca/resources/`。仅路径口径变化，断言语义不变。
+
+### D-52 `release` 幂等口径与 `RELEASE.json` 未记 dirty
+
+- 幂等 = **wheel 字节 sha256** + `RELEASE.json` 的 `tree_sha256`/`files`；
+  `generated_at`、`development`/`product_state` 仓库元数据随时间变化，不参与比较；
+  命令内做两次独立构建并在 receipt 记 `idempotent`。
+- `RELEASE.json` 仍未显式记录「开发树是否 dirty」（`_dev/dual-repo-release/01` §7 的一项）：
+  现以全量 `files`/`tree_sha256` 取代（dirty 必然体现在哈希差异）。若 P6.3 的发布登记
+  需要该字段，届时补入 `sa.release/2` 的向后兼容扩展。

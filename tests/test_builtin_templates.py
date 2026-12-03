@@ -28,10 +28,10 @@ from study_arca.entity import lifecycle as entity_lifecycle
 from study_arca.entity.errors import NarrativeError, SessionError
 from study_arca.templates import template as template_mod
 
-#: 定义源文件目录（仓内交付物；不在任何 arca 里 = 未注册状态）
-BUILTIN_DIR = Path(__file__).resolve().parents[1] / "templates" / "builtin"
+#: 定义源文件目录（P5.3 起只存在于包内 resources；仓根副本已删除）
+BUILTIN_DIR = Path(__file__).resolve().parents[1] / "src" / "study_arca" / "resources" / "templates" / "builtin"
 #: 旧范式 7 模板存证目录（P3.1 退役，移出注册面）
-ARCHIVE_DIR = Path(__file__).resolve().parents[1] / "templates" / "archive"
+ARCHIVE_DIR = Path(__file__).resolve().parents[1] / "src" / "study_arca" / "resources" / "templates" / "archive"
 #: 产品根（skills 随包位置：src/study_arca/resources/skills）
 PRODUCT = Path(__file__).resolve().parents[1]
 
