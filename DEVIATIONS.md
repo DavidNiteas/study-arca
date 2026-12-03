@@ -951,3 +951,33 @@ path/sha256/bytes）+ 报告 `documents` 行。**不**新建 section/chapter/boo
 `.git*`/`references/index.json` 登记进 `.tmp/p43/v1-gaps.md`（P5 backlog 输入），不做
 “把所有字节塞进 v1”的形态补迁。`synthesis/snapshots/*/snapshot.json` 10 个仅被
 `ledger.snapshot` 以 path/sha 引用、字节未落 v1（归档切片按裁定维持 0）→ 同清单附录。
+
+## P4.4 golden 验收（2026-12-03，01 §2.10.11 口径）
+
+### D-30 记录级 v1 完备性缺口登记（验收发现，不修迁移器）
+
+P4.4 往返 diff（857 条记录 / 6689 字段）发现 4 类 v0 记录字段在 v1 语义层无落点，
+按裁定「每个无处安放登记为 v1 缺口清单（P5 backlog），而非迁移失败」处理：
+
+1. **v0 `project.json` 元数据**（question / out_of_scope / acceptance / owner /
+   requester / deliverables / as_of / stale_days / review_level / workspace_type /
+   workflow）：v1 Project 只有 `record.json` 的 name/legacy_status/lifecycle；
+   project.json 本身也未进任何 preserved 包（其余 preserved 均按子树打包）。
+   建议 P5 增加 project brief 卡或 record 扩展段，或把 project.json 纳入 preserved。
+2. **ledger.round `topic` / `topic_title`**（10 轮）：v1 迁移没有把 v0 ledger 的
+   topic 映射为话题实体；round session 保留 goal/at，topic 链路暂不可查。
+3. **cycle.agreement `change_reason`**（4 条）：正文只有字段映射内的协议内容，
+   版本变更缘由未入正文（cycle.json 字节在 preserved-v0-cycle-records）。
+4. **ledger.alignment `items` / `narrative` / `model_sha256`**（10 条）：
+   D12 已登记「清单不可逐项勾选」，本次确认其**内容**也未写入正文；原件在
+   preserved-v0-ledger-records。归 D12 + P5 对齐清单结构化。
+
+另登记两条形态级观察（裁定「细节形态不强求」，不要求修）：
+- ledger 跨类型交错顺序不保留（v1 按记录类型分组落 session；round/type 内顺序保留；
+  原件顺序由 preserved 字节权威）。
+- no-op 每次重写 1317 个文件（1297 个内容不变、仅 mtime；20 个元数据文件因
+  generated_at/updated_at 字节变化），建议 P5 做增量写。
+
+锚点：`_dev/ark-refoundation/acceptance/p44-验收报告.md` §6；数据：同目录
+`roundtrip-summary.json` / `roundtrip-raw.json` / `noop-diag.json`。
+
