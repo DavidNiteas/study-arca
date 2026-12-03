@@ -164,6 +164,51 @@ class SessionCliTests(CliTestCase):
         self.assertTrue((session_dir / "files" / "session.json").is_file())
         self.assertEqual(payload["template_version"], "1")
 
+    def test_new_with_parent_creates_business_child_session(self):
+        """P6.2a：`--parent` 把新 session 挂到父 session 下（直接持有，物理落点在父目录内）。"""
+
+        self.register()
+        parent = self.run_ok(
+            ["session", "new", str(self.project_root), "--template", "stl-demo",
+             "--title", "父会话", "--slug", "parent"]
+        )
+        child = self.run_ok(
+            ["session", "new", str(self.project_root), "--template", "stl-demo",
+             "--title", "子会话", "--slug", "child", "--parent", parent["session_ref"]]
+        )
+        parent_dir, child_dir = Path(parent["session_ref"]), Path(child["session_ref"])
+        self.assertTrue(parent_dir in child_dir.parents)
+        card = json.loads((child_dir / "files" / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(card["parent"], {"session_id": parent["session_id"], "mode": "direct"})
+        # 子 session 仍进业务清单（不是组件，不透明）
+        listing = self.run_ok(["session", "list", str(self.project_root)])
+        self.assertEqual(listing["count"], 2)
+
+    def test_new_with_parent_enforces_allowed_child_templates(self):
+        self.register(template_data(template_id="stl-parent", allowed=["stl-only"]))
+        self.register(template_data(template_id="stl-other"))
+        parent = self.run_ok(
+            ["session", "new", str(self.project_root), "--template", "stl-parent",
+             "--title", "父", "--slug", "parent"]
+        )
+        code, out, err = self.run_cli(
+            ["session", "new", str(self.project_root), "--template", "stl-other",
+             "--title", "不该允许", "--slug", "nope", "--parent", parent["session_ref"]]
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("不允许子模板", err)
+        self.assertEqual(len(list(self.project_root.glob("ses-*nope"))), 0)
+
+    def test_new_with_unknown_parent_fails_semantically(self):
+        self.register()
+        code, _, err = self.run_cli(
+            ["session", "new", str(self.project_root), "--template", "stl-demo",
+             "--title", "子", "--slug", "child", "--parent", "ses-20260101-ghost"]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("session 不存在", err)
+
     def test_new_with_unregistered_template_fails_semantically(self):
         code, out, err = self.run_cli(
             ["session", "new", str(self.project_root), "--template", "stl-ghost", "--title", "x", "--slug", "x"]

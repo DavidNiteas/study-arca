@@ -111,6 +111,7 @@ task-YYYYMMDD-slug/
 - `parts` records the Page and section for each structural part. Anchors are `{#goal}`, `{#progress}`, `{#conclusions}`, `{#survey}`, `{#materials}`, `{#participants}`.
 - Single-page entities point every part at one Page; multi-page entities (for example a section body) create a `body/` sub-page.
 - Component sessions (`cmp-*`, template `component: true`) sit beside business sessions and have no own lifecycle field; status derives from the parent chain.
+- Business child sessions use `sa session new <project> --parent <session>` (card `parent.mode=direct`, directory inside the parent); components use `sa session add-component <host>`. Do not mix the two.
 - Body text only goes to `index.md`; structured state only goes to `files/*.json`; status changes go through the CLI.
 
 ## Real shape after P4.3 migration

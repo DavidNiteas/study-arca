@@ -117,6 +117,38 @@ def _emit(payload) -> None:
     print(json.dumps(payload, ensure_ascii=False))
 
 
+def _load_json_option(
+    inline: str | None,
+    file_path: str | None,
+    flag: str,
+    expected: type,
+) -> object | None:
+    """`--props`（内联 JSON）/ `--props-file`（JSON 文件）二选一 → 解析后的对象。
+
+    P6.2a：`sa network add-node` 需要传 `props`/`refs` 这类小 JSON 结构。内联 JSON 在
+    PowerShell 里转义痛苦，故给文件通道；两者互斥，形态不符即退出码 2（语义拒绝）。
+    """
+
+    if inline is not None and file_path is not None:
+        raise ProjectError(f"{flag} 与 {flag}-file 只能给一个")
+    value = inline
+    if file_path is not None:
+        try:
+            value = Path(file_path).read_text(encoding="utf-8-sig")
+        except OSError as exc:
+            raise ProjectError(f"{flag}-file 不可读：{file_path}（{exc}）") from exc
+    if value is None:
+        return None
+    try:
+        data = json.loads(value)
+    except ValueError as exc:
+        raise ProjectError(f"{flag} 必须是合法 JSON：{exc}") from exc
+    label = {dict: "JSON 对象", list: "JSON 数组"}.get(expected, expected.__name__)
+    if not isinstance(data, expected):
+        raise ProjectError(f"{flag} 必须是{label}")
+    return data
+
+
 def _parse_cli_date(text: str | None) -> datetime | None:
     """`--date YYYY-MM-DD` → datetime（P3.3 W11）；空 = 用真实时钟。
 
@@ -327,24 +359,31 @@ def cmd_session(args) -> int:
                 raise ProjectError("session new 需要 --template <stp-id>（先定义再使用）")
             if not args.title:
                 raise ProjectError("session new 需要 --title")
-            # P3-6：在 session 目录内执行时如实说明「没在父 session 下建」
-            try:
-                enclosing = refs_mod.find_ancestor_session(Path.cwd())
-            except RefError:
-                enclosing = None
-            if enclosing is not None:
-                print(
-                    f"[INFO] 当前位于 session {enclosing.session_id} 目录内；"
-                    "嵌套创建未在 CLI 暴露，本次已建为项目顶层 session",
-                    file=sys.stderr,
-                )
             project = refs_mod.resolve_project(args.target)
+            parent_ref = None
+            if args.parent:
+                parent_ref = refs_mod.resolve_session(args.parent, project=project)
+            else:
+                # P3-6：在 session 目录内执行时如实说明「没在父 session 下建」；P6.2a 起
+                # 显式挂父用 `--parent`（业务子 session / 组件宿主的直接持有语义）。
+                try:
+                    enclosing = refs_mod.find_ancestor_session(Path.cwd())
+                except RefError:
+                    enclosing = None
+                if enclosing is not None:
+                    print(
+                        f"[INFO] 当前位于 session {enclosing.session_id} 目录内；"
+                        "本次已建为项目顶层 session。要挂到父 session 下请显式给 "
+                        f"`--parent {enclosing.session_id}`（子 session 的物理落点随父）",
+                        file=sys.stderr,
+                    )
             payload = session_instantiate.instantiate(
                 project,
                 template_id=args.template,
                 title=args.title,
                 slug=args.slug,
                 template_version=args.template_version,
+                parent=parent_ref,
                 date=_parse_cli_date(args.date),
             )
             payload = {"status": "committed", "command": "session new", **payload}
@@ -636,6 +675,46 @@ def cmd_network(args) -> int:
             source = refs_mod.resolve_entity(args.source)
             payload = network_ops.fork(target, source, args.node)
             payload = {"status": "committed", "command": "network fork", **payload}
+        elif args.action == "add-node":
+            if not args.node_type:
+                raise ProjectError("network add-node 需要 --type <节点类型>")
+            if not args.label:
+                raise ProjectError("network add-node 需要 --label <人读标签>")
+            entity = refs_mod.resolve_entity(args.target)
+            props = _load_json_option(args.props, args.props_file, "--props", dict)
+            node_refs = _load_json_option(args.refs, None, "--refs", list)
+            payload = network_ops.add_node(
+                entity,
+                type=args.node_type,
+                label=args.label,
+                props=props,
+                refs=node_refs,
+                node_id=args.node_id,
+            )
+            payload = {"status": "committed", "command": "network add-node", **payload}
+        elif args.action == "link":
+            for flag, value in (
+                ("--rel", args.rel),
+                ("--from-node", args.from_node),
+                ("--to-node", args.to_node),
+            ):
+                if not value:
+                    raise ProjectError(f"network link 需要 {flag}")
+            entity = refs_mod.resolve_entity(args.target)
+            payload = network_ops.link(
+                entity,
+                rel=args.rel,
+                from_node=args.from_node,
+                to_node=args.to_node,
+                note=args.note,
+            )
+            payload = {"status": "committed", "command": "network link", **payload}
+        elif args.action == "retract":
+            if not args.node:
+                raise ProjectError("network retract 需要 --node <node_id>")
+            entity = refs_mod.resolve_entity(args.target)
+            payload = network_ops.retract(entity, args.node)
+            payload = {"status": "committed", "command": "network retract", **payload}
         else:  # pragma: no cover - argparse 已限定取值
             raise ProjectError(f"未知 network 操作：{args.action}")
     except (NetworkError, RefError) as exc:
@@ -1940,6 +2019,14 @@ def build_parser() -> argparse.ArgumentParser:
     session.add_argument("--title", default=None)
     session.add_argument("--slug", default=None, help="session_id 的 slug（缺省由标题派生）")
     session.add_argument(
+        "--parent",
+        default=None,
+        help=(
+            "new：挂到父 session 下（业务子 session 直接持有；父模板 allowed_child_templates "
+            "非空时校验准入）。省略 = 项目顶层 session"
+        ),
+    )
+    session.add_argument(
         "--part",
         action="append",
         default=None,
@@ -2127,19 +2214,53 @@ def build_parser() -> argparse.ArgumentParser:
     network_cli = sub.add_parser(
         "network",
         help=(
-            "推理网络：init 显式创建，show 摘要，lint 校验，trace 依据链回溯，"
-            "fork 跨实体复制（session 与 section/chapter/book 的迷你网络同一套原语）"
+            "推理网络：init 显式创建，add-node 加节点，link 连边，retract 撤回，"
+            "show 摘要，lint 校验，trace 依据链回溯，fork 跨实体复制"
+            "（session 与 section/chapter/book 的迷你网络同一套原语）"
         ),
     )
-    network_cli.add_argument("action", choices=["init", "show", "lint", "trace", "fork"])
+    network_cli.add_argument(
+        "action",
+        choices=["init", "add-node", "link", "retract", "show", "lint", "trace", "fork"],
+    )
     network_cli.add_argument(
         "target",
         nargs="?",
         default=None,
         help="实体目录/ID（省略则自祖先发现；fork 时为目标实体）",
     )
-    network_cli.add_argument("--node", default=None, help="节点 id（trace / fork 必填）")
+    network_cli.add_argument("--node", default=None, help="节点 id（trace / fork / retract）")
     network_cli.add_argument("--from", dest="source", default=None, help="源实体（fork 必填）")
+    network_cli.add_argument(
+        "--type",
+        dest="node_type",
+        default=None,
+        choices=["source", "material", "structured", "session", "dispute", "gap"],
+        help="add-node：节点类型（基础 source/material/structured + 逻辑 session/dispute/gap）",
+    )
+    network_cli.add_argument("--label", default=None, help="add-node：人读标签（必填）")
+    network_cli.add_argument(
+        "--props", default=None, help="add-node：props JSON 对象（内联；与 --props-file 互斥）"
+    )
+    network_cli.add_argument(
+        "--props-file", default=None, help="add-node：props JSON 对象（文件；与 --props 互斥）"
+    )
+    network_cli.add_argument(
+        "--refs", default=None, help="add-node：refs JSON 数组（元素 {kind,value,note?}）"
+    )
+    network_cli.add_argument(
+        "--id", dest="node_id", default=None, help="add-node：指定节点 id（n-<slug>；省略自动生成）"
+    )
+    network_cli.add_argument(
+        "--rel", default=None, choices=["basis", "contradiction"], help="link：边语义（必填）"
+    )
+    network_cli.add_argument(
+        "--from-node", default=None, help="link：起点节点（结论/被支持者；必填）"
+    )
+    network_cli.add_argument(
+        "--to-node", default=None, help="link：终点节点（依据；必填）"
+    )
+    network_cli.add_argument("--note", default=None, help="link：边注记")
     network_cli.set_defaults(func=cmd_network)
 
     template_cli = sub.add_parser(

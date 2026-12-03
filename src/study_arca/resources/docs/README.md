@@ -55,14 +55,14 @@ arca（根容器：arca.json + members）
 | [`06-数据源地图.md`](06-数据源地图.md) | 数据源路由、能力边界与已知坑 | 随数据源变化更新 |
 | [`07-交付与PPT.md`](07-交付与PPT.md) | 归档声明、视图谱系、渲染链、输出登记、打包与发布 | 框架工单 |
 | [`08-调研军火库.md`](08-调研军火库.md) | 可接入搜索 / 抓取 MCP 目录 | 随接入变化更新 |
-| [`09-专业调研循环.md`](09-专业调研循环.md) | research 工作区的业务与记录契约（v0 记录 + 新体系桥接） | 框架工单 |
+| [`09-专业调研循环.md`](09-专业调研循环.md) | 研究五域在 session / network / 归档中的落点、关闭与交接（v0 记录契约留作存量解释） | 框架工单 |
 | [`10-代理工作协议.md`](10-代理工作协议.md) | 代理接手、视觉检查与交接 | 框架工单 |
 | [`11-PPT设计方法与模式.md`](11-PPT设计方法与模式.md) | 内容关系、设计意图、构图、读图返修与案例沉淀 | 框架工单 |
 | [`12-系统定位与能力管理.md`](12-系统定位与能力管理.md) | 三层库、工作流、技能、工具与环境的职责边界 | 框架工单 |
 | [`13-研究分析与论证.md`](13-研究分析与论证.md) | 从问题、实验、观察和边界形成判断 | 框架工单 |
 | [`14-产品组件与资产.md`](14-产品组件与资产.md) | 规范 / 技能 / 模板 / 代码四分工、包内 resources 与 forge 收集 | 产品或开发工单 |
 | [`15-工作区身份工单与方言.md`](15-工作区身份工单与方言.md) | arca / Space / Project / session 身份、任务 session、材料引用与方言 | 框架工单 |
-| [`16-复盘对齐与适配输出.md`](16-复盘对齐与适配输出.md) | synthesis 的复盘、设计、对齐、基线冻结和适配输出 | 框架工单 |
+| [`16-复盘对齐与适配输出.md`](16-复盘对齐与适配输出.md) | 复盘、设计、对齐与冻结在 session 中的落点；`sa.synthesis/1` 存量契约 | 框架工单 |
 | [`17-研究协作角色.md`](17-研究协作角色.md) | 首席研究员、主代理双身份、研究顾问委员会和研究专员 | 框架工单 |
 | [`18-报告编排与输出.md`](18-报告编排与输出.md) | ReportPlan、ContentMap、NarrativePlan、ReportDocument 与多格式输出 | 框架工单 |
 
@@ -86,7 +86,7 @@ sa project new|list|index|view|check|coverage ...
 sa template register|list ...
 sa session new|list|show|attach|write-body|archive|versions|cite|suspend|resume|check ...
 sa section|chapter|book new|show|archive|cite|check ...
-sa network init|show|lint|trace|fork ...
+sa network init|add-node|link|retract|show|lint|trace|fork ...
 
 # 迁移（v0→v1）
 sa migrate verify <report.json>        # scan/plan/apply 由 study_arca.migrate API 执行

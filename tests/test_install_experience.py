@@ -99,6 +99,37 @@ class AgentInitTests(unittest.TestCase):
         self.assertEqual(forced["injected"], 1)
         self.assertEqual(skill_md.read_bytes(), original)
 
+    def test_source_change_is_reported_until_force(self):
+        """P6.2a：源 skill 改动后，目标自身完好但源哈希已变——应报 drift 并允许 --force 重注入。"""
+
+        agent_init(self.target)
+        real_index = install_mod.skill_index
+
+        def stale_index(package: str = "study_arca"):
+            index = real_index(package)
+            index["research-cycle"] = {
+                **index["research-cycle"],
+                "content_sha256": "0" * 64,
+            }
+            return index
+
+        with patch.object(install_mod, "skill_index", stale_index):
+            payload = agent_init(self.target)
+            self.assertFalse(payload["ok"])
+            self.assertEqual(payload["drift"], ["research-cycle"])
+            record = next(
+                item for item in payload["skills"] if item["skill"] == "research-cycle"
+            )
+            self.assertIn("源 skill 已变化", record["detail"])
+            forced = agent_init(self.target, force=True)
+            self.assertEqual(forced["injected"], 1)
+            # 重注入后与真实源一致：哈希回到真实源摘要
+            meta = json.loads(
+                (self.target / ".agents" / "skills" / "research-cycle" / ".forge-skill.json")
+                .read_text(encoding="utf-8")
+            )
+            self.assertEqual(meta["content_sha256"], real_index()["research-cycle"]["content_sha256"])
+
     def test_custom_target_directory(self):
         payload = agent_init(self.target)
         self.assertEqual(payload["workspace"], str(self.target.resolve()))

@@ -90,7 +90,7 @@ Optional extras: `docx` (python-docx, pillow), `pptx` (python-pptx, pillow), `pr
 2. `sa arca init` → `sa space create` → `sa project new`.
 3. Register templates at arca or project level.
 4. `sa session new`, `sa session attach`, `sa session write-body`.
-5. `sa network init/add_node/link`, `sa session check`.
+5. `sa network init`, then `sa network add-node` / `link`; `sa session check`.
 6. `sa session archive`; `sa session cite` / `fork` for reuse.
 7. `sa report` / `sa deck` / `sa output` for presentation; `sa pack` only on request.
 

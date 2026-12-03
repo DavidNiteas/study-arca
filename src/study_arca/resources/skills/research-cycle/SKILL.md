@@ -1,21 +1,111 @@
 ---
 name: research-cycle
-description: 在 Study Arca 项目中执行专业调研循环，接手研究问题、补证、分析、讨论反馈与可追溯呈现。适用于已有研究项目和新研究轮次，不用于仓级软件开发工单。
+description: 在 Study Arca 项目中执行专业调研循环，接手进行中的研究（问题、证据、讨论、结论与归档），补证、分析、讨论回流与可追溯呈现。适用于已有研究项目和新研究轮次，不用于仓级软件开发工单。
 ---
 
 # 专业调研循环
 
-本 skill 随 Study Arca 包使用。先运行 `sa doctor` 确认宿主环境；新体系从 `arca.json` / Space / `record.json` 定位项目，v0 项目才读 `project.json` 与 `research/cycle.json`。找不到宿主时说明缺少框架，不猜路径或调用其他同名工具。
+本 skill 随 Study Arca 包使用，只定义**执行路由与接手协议**；规范真源在 `docs/`，文件骨架在 `templates/`，真实研究数据在 arca 的 Project / session。组件关系见[产品组件与资产](../../docs/14-产品组件与资产.md)。
 
-组件关系见[产品组件与资产](../../docs/14-产品组件与资产.md)：本 skill 只定义执行路由，规范真源在 `docs/`，文件骨架在 `templates/`，真实研究数据在 arca 的 Project / session。
+## 0. 环境自检
 
-1. 先读[代理工作协议](../../docs/10-代理工作协议.md)，按本次工作域阅读[专业调研循环](../../docs/09-专业调研循环.md)的相关段落。它们是权威，不在 skill 复制 schema。
-2. 新体系读 `files/session.json`、`index.md` 段落锚点与 `files/network.json`，运行 `sa project view <project>`、`sa session show <session>`、`sa session check`；v0 存量项目读 `project.json` 与 `research/cycle.json`，运行 `sa status` / `sa cycle status`。旧项目没有记录时按既有记录接手，不杜撰历史批准或复核。
-3. 围绕当前问题与后续任务执行。新体系用 `sa session write-body` / `sa session attach` / `sa network add_node|link` 推进；v0 项目用 `cycle capture` 冻结材料、`cycle apply --file <记录JSON>` 追加历史；语法见 docs/09，示例见 [records.example.json](../../templates/research/records.example.json)。
-   分析关键文献和综合结论时读[研究分析与论证](../../docs/13-研究分析与论证.md)，解释研究问题、实验/对照、观察及推理桥梁，不能只列来源、年份和结论。阅读范围不足的细节标未知，不补造实验。
-4. 输出按格式分流：DOCX 使用 `sa document convert|validate|build`，HTML 使用 `sa experience convert|validate|build`，PPT 按[PPT 设计方法与模式](../../docs/11-PPT设计方法与模式.md)和[presentation-design 技能](../presentation-design/SKILL.md)执行。三者只消费冻结快照或归档切片；旧 `sa render html/docx` 保留兼容。对目标软件生成的最终图片实际看图，再登记 review。文字边界校验不替代看图，self 不冒充 independent。
-5. 工作结束运行 `sa session check` 与项目 `check`，交接当前 session、归档版本、任务与限制。归档与正式发布分开；发布完成也不自动打包，只有用户明确要求时才运行 `sa pack`，产物固定在项目 `publish/packed/`。
+1. `sa doctor`：Python / 硬依赖 / console 入口 / 资源完整 / extras / skill 漂移。
+2. `sa agent init --target <workspace>`：把本 skill 与 `presentation-design`、`workspace-system` 注入 `<workspace>/.agents/skills/`。
+3. 找不到宿主或工具缺失时如实说明，不猜路径、不调用同名其他工具。
 
-只在用户已授权的范围内推进；改变目标、受众或实质范围时记录修订提案。批准凭据是原话转录，不能自动证明人的身份，也不能把无回复当批准。
+## 1. v1 接手协议（接手一个进行中的研究）
 
-对外内容保持事实、推论、对称选项；内部讨论和本地材料核对不自动成为外部事实来源。独立角色验收必须由实际独立实例执行。
+> 目标：不依赖旧聊天，从磁盘记录恢复「在回答什么问题、已有什么证据、缺什么、下一步做什么、什么可以交付」。逐步执行，不跳步。
+
+### 1.1 定位容器
+
+- 读 `arca.json` 的 `members`（或从当前目录向上找最近的 `arca.json`）；不要扫描任意目录。
+- 在 Space 根页 / `index.md` 找 Project（`p-YYYYMMDD-slug/`），读 `record.json` 与 `index.md`。
+- `sa project view <project>`：业务 session 清单、section 与覆盖矩阵；`sa project list <space>` 可列出项目。
+
+### 1.2 读在手状态（按 ID，不按目录名猜）
+
+```powershell
+sa session list <project>
+sa session show <session>          # 卡（模板/features/parent/cites）、parts 落点、archive 版本、lifecycle、漂移告警
+sa session versions <session>      # 归档版本链与 parts 覆盖
+sa network show <session>          # 节点/边计数与分布
+sa network lint <session>          # 结构错误（error）与开放矛盾（info）
+sa network trace <session> --node <node>   # 沿 basis 回溯依据链
+```
+
+- 正文读 `index.md`，按 `{#goal}` `{#progress}` `{#conclusions}` `{#survey}` `{#materials}` `{#participants}` 定位；标题可自定义，锚点才是契约。
+- 材料看 `files/manifest.json`（路径 + sha256）；网络 `refs.kind=file` 指向同一哈希。
+- 归档切片读 `files/archive/vN.json`：`snapshot_id`、`selection`（整/段/节点）、节点与边；vN 不可变。
+
+### 1.3 建立「我知道什么 / 我缺什么」
+
+- 已定论：`{#conclusions}` + `structured` 节点；可用版本 = `archive.current`（`vN`）。
+- 证据：`source` / `material` 节点与 `basis` 边；沿反向 DAG（结论 → 依据）确认支撑是否完整。
+- 未决：`gap` 节点（未来 session 的种子）、`dispute` 节点 + `contradiction` 边（未决冲突）。
+- 引用来源：`forked_from`（`project_id` / `network_id` / `session_id` / `node_id` / 可选 `archive_version`）说明「这一版结论从哪里来」。
+- 迁移项目注意：`edges=0` 是已登记退化（D2）；需要可追溯性时按 09 §3 补边，不改迁移字节。
+
+### 1.4 判定职责与授权
+
+- 对象是话题（`ses-`，谈）/ 任务（`task-`，做）/ 视图（`view-`，呈）中的哪一种；属于调研、分析、讨论、呈现，还是复盘/设计/对齐（[16](../../docs/16-复盘对齐与适配输出.md)）。
+- 首席研究员拥有目标与最终决定；代理先复述理解再问少量高影响问题，允许「不知道 / 跳过 / 以后再说」。
+- 不擅自改变范围、受众或对外承诺；实质变化形成新版本并等真实批准。**循环出口（继续/下钻/暂挂/跳出）由首席研究员定，代理不自行选择。**
+- 不伪造历史批准、复核或看图记录；无回复不等于批准。
+
+### 1.5 最小下一步（写走 CLI）
+
+```powershell
+sa session write-body <session> --file body.md [--body-part goal|progress|conclusions|survey|materials|body]
+sa session attach <session> <本地文件> --as <落盘名>
+sa session new <project> --parent <父 session> --template <模板> --title "…" --slug …
+sa network init <session>
+sa network add-node <session> --type source|material|structured|session|dispute|gap --label "…" [--props JSON|--props-file] [--refs JSON] [--id n-…]
+sa network link <session> --rel basis|contradiction --from-node <结论> --to-node <依据> [--note "…"]
+sa network retract <session> --node <node>        # 撤回不删除
+sa session archive <session> [--part conclusions] [--nodes …] --note "…"
+sa session cite <新 session> --from <源 session> --version vN [--node n-…]
+sa session suspend|resume <session> --note "…"
+```
+
+- 模板必须先注册（`sa template register`）；组合入口 `stp-task-survey-material`（任务⊕调查⊕材料）、`stp-topic` / `stp-topic-interactive` / `stp-topic-survey`；材料库用 `sa session add-component --template cmp-materials`。
+- 一切写走 CLI：不手改卡、`network.json`、切片与正文之外的 JSON。
+- v0 存量项目分支：`project.json` + `research/cycle.json` 用 `sa cycle capture|apply|status|lint`；总结型工作区（`project.json`）用 `sa synthesis apply|alignment|snapshot|decision|build`。
+
+### 1.6 交付前验证
+
+```powershell
+sa session check <session>     # 卡/manifest 哈希/parts/cites/network/模板漂移/归档链/features/组件
+sa network lint <session>      # 结构 error 必须清零；开放矛盾是报告项
+sa project check <project>     # 项目级体检
+sa lint <project>              # 仅 v0 存量项目
+```
+
+内容质量按 [03](../../docs/03-证据与溯源.md) 与 [13](../../docs/13-研究分析与论证.md)：证据等级、口径、反证、冲突、复算、论证桥梁；机器校验通过不等于专业复核通过。
+
+### 1.7 交接回执（本轮结束必写）
+
+- arca / Space / Project 的 ID 或路径；
+- 在办 session（`ses-` / `task-` / `view-`）与所属 section / 父 session；
+- 最近归档版本（`vN`）与引用版本、开放 `gap`、未决 `dispute`；
+- 材料 FileId + sha256、冻结入口；
+- 已完成 / 未决 / 下一步，以及能力缺口与限制。
+
+用这些 ID 指向唯一记录，不另抄一份详细状态；不把后续代理需要的信息只留在聊天。
+
+## 2. 执行五域
+
+先读[代理工作协议](../../docs/10-代理工作协议.md)，再按工作域读[专业调研循环](../../docs/09-专业调研循环.md)对应段落；它们是权威，本 skill 不复制 schema。
+
+- **立项**：话题 session 正文写目的/读者/问题/范围/截至/验收；用户批准原话冻结为材料。未批准的草案不启动正式轮次。
+- **调研**：任务 session 的 `{#survey}` 写检索路径与覆盖；来源登记为 `source` 节点（等级/定位符/发布方/取数时间），材料 `attach` 落 `files/` 并记哈希。
+- **分析**：结论进 `{#conclusions}` 与 `structured`；冲突进 `dispute` + `contradiction`；依据用 `basis` 边（结论 → 依据）。关键文献与实验按[13](../../docs/13-研究分析与论证.md)解释问题、设计与对照、观察与推理桥梁。
+- **讨论**：子话题 session（`--parent`，`{#participants}`）或 `{#progress}`；引用具体材料哈希/归档版本，不把讨论当来源。
+- **呈现**：内容冻结 → 设计意图 → 布局 → 目标软件渲染 → 实际读图 → 按元素 ID 修订 → 重渲染 → 再读图；内容问题回分析，视觉问题留在呈现。PPT 见[11](../../docs/11-PPT设计方法与模式.md)与 [presentation-design 技能](../presentation-design/SKILL.md)；DOCX/HTML 用 `sa document|experience convert|validate|build`，只消费冻结快照或归档切片。
+
+## 3. 输出与边界
+
+- 正式多受众报告用 `sa report`；`sa deck` 负责 DeckPlan/RenderLayout；输出进入统一登记。文字校验不替代看图，self 不冒充 independent。
+- 归档与正式发布分开；`sa pack` 只在用户明确要求时执行，产物固定在项目 `publish/packed/`。
+- 对外内容保持事实/推论/对称选项；内部讨论与本地材料核对不自动成为外部事实来源。
+- 只在已授权范围内推进；独立接手验收必须由实际独立实例完成，自查只算预检。

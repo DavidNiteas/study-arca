@@ -177,5 +177,115 @@ class TraceForkCliTests(NetworkCliTest):
         self.assertIn("--node", err)
 
 
+class MutateCliTests(NetworkCliTest):
+    """P6.2a：`sa network add-node/link/retract`（业务写网络的最小 CLI 面）。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.run_ok(["network", "init", str(self.session.root)])
+
+    def test_add_node_link_retract_roundtrip(self):
+        source = self.run_ok(
+            ["network", "add-node", str(self.session.root),
+             "--type", "source", "--label", "论文 A", "--id", "n-src",
+             "--props", '{"part": "survey", "evidence_grade": "E1"}']
+        )
+        self.assertEqual(source["status"], "committed")
+        self.assertEqual(source["node"]["node_id"], "n-src")
+        self.assertEqual(source["node"]["props"]["evidence_grade"], "E1")
+        self.assertEqual(source["counts"], {"nodes": 1, "edges": 0})
+
+        self.run_ok(
+            ["network", "add-node", str(self.session.root),
+             "--type", "structured", "--label", "结论 C", "--id", "n-claim"]
+        )
+        edge = self.run_ok(
+            ["network", "link", str(self.session.root),
+             "--rel", "basis", "--from-node", "n-claim", "--to-node", "n-src",
+             "--note", "结论依据"]
+        )
+        self.assertEqual(edge["edge"]["rel"], "basis")
+        self.assertEqual(edge["edge"]["from"], "n-claim")
+        self.assertEqual(edge["counts"], {"nodes": 2, "edges": 1})
+
+        retracted = self.run_ok(
+            ["network", "retract", str(self.session.root), "--node", "n-src"]
+        )
+        self.assertTrue(retracted["node"]["retracted"])
+        self.assertEqual(retracted["touching_edges"], [edge["edge"]["edge_id"]])
+        # 撤回节点不接受新连边（历史边保留）
+        code, out, err = self.run_cli(
+            ["network", "link", str(self.session.root),
+             "--rel", "contradiction", "--from-node", "n-claim", "--to-node", "n-src"]
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("已撤回", err)
+
+    def test_add_node_props_from_file(self):
+        props_file = self.session.root / "props.json"
+        props_file.write_text('{"part": "conclusions"}', encoding="utf-8")
+        payload = self.run_ok(
+            ["network", "add-node", str(self.session.root),
+             "--type", "gap", "--label", "缺口 G", "--props-file", str(props_file)]
+        )
+        self.assertEqual(payload["node"]["props"], {"part": "conclusions"})
+
+    def test_add_node_requires_type_label_and_node_id_shape(self):
+        code, _, err = self.run_cli(
+            ["network", "add-node", str(self.session.root), "--label", "x"]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("--type", err)
+        code, _, err = self.run_cli(
+            ["network", "add-node", str(self.session.root), "--type", "source"]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("--label", err)
+        code, _, err = self.run_cli(
+            ["network", "add-node", str(self.session.root),
+             "--type", "source", "--label", "x", "--id", "src"]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("节点", err)
+
+    def test_add_node_json_options_are_validated(self):
+        code, _, err = self.run_cli(
+            ["network", "add-node", str(self.session.root),
+             "--type", "source", "--label", "x", "--props", "{not json"]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("合法 JSON", err)
+        code, _, err = self.run_cli(
+            ["network", "add-node", str(self.session.root),
+             "--type", "source", "--label", "x", "--props", "[1]"]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("JSON 对象", err)
+        props_file = self.session.root / "props.json"
+        props_file.write_text("{}", encoding="utf-8")
+        code, _, err = self.run_cli(
+            ["network", "add-node", str(self.session.root),
+             "--type", "source", "--label", "x",
+             "--props", "{}", "--props-file", str(props_file)]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("只能给一个", err)
+
+    def test_link_requires_endpoints(self):
+        code, _, err = self.run_cli(
+            ["network", "link", str(self.session.root), "--rel", "basis"]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("--from-node", err)
+
+    def test_retract_unknown_node_exits_two(self):
+        code, _, err = self.run_cli(
+            ["network", "retract", str(self.session.root), "--node", "n-ghost"]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("节点不存在", err)
+
+
 if __name__ == "__main__":
     unittest.main()

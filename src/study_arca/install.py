@@ -293,7 +293,9 @@ def _inject_one(
         receipt = _af_call(
             "skill", "verify", name, "--target", str(skills_dir), "--from", package
         )
-        if receipt.get("status") == "ok":
+        result = receipt.get("result") or {}
+        recorded = result.get("content_sha256")
+        if receipt.get("status") == "ok" and recorded == source_digest:
             return {
                 "skill": name,
                 "target": str(dest),
@@ -301,8 +303,15 @@ def _inject_one(
                 "content_sha256": source_digest,
                 "detail": "已注入且 content_sha256 一致（幂等跳过）",
             }
-        error = receipt.get("error") or {}
-        detail = error.get("message") or f"verify 状态 {receipt.get('status')}"
+        if receipt.get("status") == "ok":
+            # P6.2a：目标自身完好（verify 通过），但源 skill 已变化——必须能看到并重注入。
+            detail = (
+                f"源 skill 已变化：注入副本 {str(recorded)[:12]}… ≠ 当前源 "
+                f"{source_digest[:12]}…"
+            )
+        else:
+            error = receipt.get("error") or {}
+            detail = error.get("message") or f"verify 状态 {receipt.get('status')}"
         if not force:
             return {
                 "skill": name,
