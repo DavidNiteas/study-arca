@@ -9,11 +9,22 @@
 - :mod:`.alias` —— M2 legacy alias 注册表（v0 ID → 新引用，追加式）；
 - :mod:`.preserve` —— M3 原字节子树打包（``sa.preserved-tree/1``）；
 - :mod:`.report` —— 迁移报告 schema 与结构校验；
+- :mod:`.fold` —— preserved 产物折叠/回填（``sa.preserved-fold/1``，1.0.2）；
 - :mod:`.verify` —— 报告四层复验（``study_arca.migration-verify/1``，P2-8）。
 """
 
 from .alias import AliasTable, register_alias, resolve_legacy
 from .apply import ApplyError, ApplyResult, apply
+from .fold import (
+    FOLD_FILENAME,
+    FOLD_SCHEMA,
+    FoldError,
+    fold_preserved,
+    ledger_entries_by_label,
+    ledger_folded_file_ids,
+    load_fold_ledger,
+    restore_preserved,
+)
 from .plan import MigrationPlan, plan
 from .preserve import preserve_tree
 from .report import validate_report
@@ -24,15 +35,23 @@ __all__ = [
     "AliasTable",
     "ApplyError",
     "ApplyResult",
+    "FOLD_FILENAME",
+    "FOLD_SCHEMA",
+    "FoldError",
     "MigrationPlan",
     "ScanResult",
     "VerifyError",
     "apply",
+    "fold_preserved",
+    "ledger_entries_by_label",
+    "ledger_folded_file_ids",
+    "load_fold_ledger",
     "plan",
     "preserve_tree",
     "register_alias",
     "report_lines",
     "resolve_legacy",
+    "restore_preserved",
     "scan",
     "validate_report",
     "verify_report",

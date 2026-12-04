@@ -1692,3 +1692,67 @@ arca 护栏 `ReadOnlyViewTests` 都钉这一点）。`save_space` 自己维护�
 `status` 汇总计入 `page_baseline` 的 WARN；`report_lines` 在 space 行后打印该行。
 向后兼容：`space`/`counts`/`entities`/`file_verify` 字段与语义不变；CLI 退出码仍只看
 FAIL（WARN 不改变退出码）。`check_entity`（单实体）不加载基线，报告形状不变。
+
+## 1.0.2 维护批（2026-12-05；产物折叠 + 确认操作）
+
+### D-92 preserved 产物折叠：删字节与 File 记录，保留登记/alias/报告
+
+用户裁定（2026-12-04）：preserved zip 的历史使命已被原生 session 归档替代——下线 zip
+字节与 manifest，只保留 release 版本。实现落在 `sa migrate fold`（migrate 族；preserved
+是迁移产物）。语义：
+
+- 删除 Space 内 `files/preserved-*.zip` 与 `files/preserved-*.manifest.json` 的**受管
+  File 记录与物理字节**（`RemoveFileFromPage` + save 后显式 unlink；save_space 不 prune
+  受管文件字节，不能只靠 `prune=True`）；
+- 保留 preserved session 实体、alias 映射、迁移报告行；
+- 在项目根页写 `files/preserved-folded.json`（`sa.preserved-fold/1`）：原 file_id/sha256、
+  源目录、fixture 项目、fixtures 清单锚点（fixtures.json 的 manifest 文件名+sha）、
+  重建命令。这就是「archived-external」语义的机器可读登记；
+- alias 的 preserved 条目加 `folded/folded_at/storage/archive/sha256/source_dir/
+  fixture_project` 元数据（映射四字段不可变，只加状态标注；`AliasTable` 加载时保留）；
+- `--report <path>` 可选：把报告 preserved 行标注 `folded=true` / `archived_external=true`；
+- `--restore --fixtures <root>`：按登记调用 `preserve_tree`（确定性 zip）从 fixtures 回填，
+  sha 必须与登记一致，成功后才清折叠登记与 alias 标注；任一 sha 不符则保留登记并报 partial。
+
+幂等：折叠后再跑 → `status=noop`、0 动作、0 写入（登记内容不变不重写）。折叠实测
+（`.tmp/p43/audit2/space-v3` 副本）：829,273,201 B → 261,284,480 B（31.5%，-567,988,721 B），
+16 棵树 / 32 个文件；二跑 noop；`sa migrate verify`（L0–L3）28/28 ok；两个项目 `project
+check` fail 0 / warn 0（`preserved_fold` 记 skipped）。见 `tests/test_migrate_fold.py`。
+
+### D-93 verify/check 对 folded 态的判据（字节不在管理范围）
+
+- `sa migrate verify` 的 L3 `preserved_bytes` 对 folded 登记改为「验登记存在性 +
+  fixtures 锚点引用」：登记存在且 file_id/sha 与报告行一致 → ok；fixtures 根提供时再核对
+  `<fixture_root>/<fixture_project>` 存在、fixtures.json 的 manifest 文件名+sha（缺失/不符
+  只 warn）；登记缺失或 sha/file_id 不一致 → fail。**不因 zip 字节不在而 fail**。
+- L1 `alias_resolve` 对 `kind=preserved` 且带 folded（或 new_ref 在折叠登记里）的条目改查
+  折叠登记的原 FileId，不再要求它在活动 `files/manifest.json` 中。
+- `project check` 新增 `preserved_fold` 一项：登记存在 → **skipped**（无字节可验，如实标注
+  + 重建命令）；登记损坏/ schema 不符 → **warn**。skipped 不改变 CLI 退出码（只看 fail）。
+  因此折叠后 project check 的总体状态是 `skipped`（fail 0 / warn 0），不是绿色 `ok`；
+  这是「字节已不在管理范围」的诚实表达。
+
+### D-94 新命令 `sa project reconcile`：纯手改的显式确认通道
+
+- 作用域：项目目录/ID 或 Space 目录/短名；项目级只确认本项目页（路径前缀），不吞并其他
+  项目的漂移；Space 级确认全 Space。
+- 默认 **dry-run**：列出范围内全部 `page_body_drift`（drifted/unendorsed）与 stale 基线条目，
+  不写任何字节。`--apply` 才写；`--page <page_id>`（可多次）逐页确认，`--all` 是
+  「确认范围内全部」的显式别名；`--json` 只输出机器可读 JSON。
+- 确认只写 `.wiki/page-baseline.json`（经 wiki `page_baseline.write_entries`），**不写正文**，
+  不触发受管写；与「受管写自动背书」并存（受管写仍按当前态重新背书并给 drifted_before）。
+- 应用「全部」时顺带清理范围内已不在树中的陈旧基线条目（否则 check 永远留 stale WARN）；
+  逐页确认不动 stale。项目级确认保留其他项目的基线条目原样（不替别人背书）。
+- 三态实测：手改正文 → `check` WARN → `reconcile` dry-run 列 1 页 → `--apply` → `check` ok；
+  正文保持手改内容（未被 reconcile 覆盖）。见 `tests/test_project_reconcile.py`。
+
+### D-95 1.0.2 版本与发布机械改动
+
+- 三包 `pyproject version` / `__version__` → `1.0.2`；arca `VERSION` 由 release 的
+  `refresh_manifest` 写；依赖区间 `>=1.0,<2` 不变。
+- 版本字面量同步：wiki `tests/test_cli.py` / `tests/test_scaffold.py`、forge
+  `tests/test_protocol.py`；wiki 打包 SKILL 徽标随 `aw skill render --out
+  src/arca_wiki/resources/skills` 重渲染（`tool_version` 1.0.2）。
+- `federation.json` 的 `provides.version`（arca）与 pin 由经理在提交后更新（本批按交付协
+  议不跑任何 git 命令）。
+

@@ -15,6 +15,7 @@
 | `features` | P3.1R | 卡 `features` 标签：依赖序（互动→话题…）+ 段落锚点存在性（缺席 **WARN**） |
 | `component_lifecycle` | P3.1R | 组件卡出现 `lifecycle_inputs` → **FAIL**（状态必须派生自宿主） |
 | `page_baseline` | 1.0.1 | 页面正文 vs `.wiki/page-baseline.json`（受管写背书）：不一致/未登记/基线缺失 → **WARN**（手改是允许的编辑方式，本项只如实报告偏离） |
+| `preserved_fold` | 1.0.2 | folded 登记存在 → **skipped**（字节已外置，无字节可验；登记损坏才 WARN） |
 
 状态四态（机器可读）：`ok` / `warn` / `fail` / `skipped`（前置项不可用时无法判定）。
 CLI 退出码只看 `fail`（与 `sa lint`、`sa network lint` 同口径：**发现问题不是崩溃**）。
@@ -563,6 +564,9 @@ def check_project(project: ProjectRef, *, deep: bool = False) -> dict[str, Any]:
         )
         bucket[row["status"]] += 1
     space_checks = [_check_page_baseline(page_summary)]
+    fold_item = _check_preserved_fold(project)
+    if fold_item is not None:
+        space_checks.append(fold_item)
     overall = "fail" if space_item["status"] == "fail" else _overall(
         [{"status": row["status"]} for row in rows]
         + [space_item]
@@ -580,6 +584,46 @@ def check_project(project: ProjectRef, *, deep: bool = False) -> dict[str, Any]:
         "page_verify": page_summary,
         "entities": rows,
     }
+
+
+def _check_preserved_fold(project: ProjectRef) -> dict[str, Any] | None:
+    """折叠态标注（1.0.2）：preserved 字节外置后**无字节可验 → skipped**，不 WARN/FAIL。
+
+    判据只读项目根页的 ``preserved-folded.json``（``sa.preserved-fold/1``）：登记存在即
+    表明这些路径已不在本 Space 的字节管理范围；篡改/损坏语义只对登记文件本身成立
+    （登记坏了才是问题 → WARN，因为它让外置引用失去可核对性）。
+    """
+
+    path = project.root / "files" / "preserved-folded.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return _item(
+            "preserved_fold",
+            "1.0.2",
+            "warn",
+            f"折叠登记不可读（{exc}）：外置 preserved 引用无法核对；重跑 `sa migrate fold` 可重建",
+        )
+    if not isinstance(data, dict) or data.get("schema") != "sa.preserved-fold/1":
+        return _item(
+            "preserved_fold",
+            "1.0.2",
+            "warn",
+            "折叠登记 schema 不符（应为 sa.preserved-fold/1）；重跑 `sa migrate fold` 可重建",
+        )
+    entries = [item for item in data.get("entries") or () if isinstance(item, dict)]
+    total = sum(int(item.get("file_count") or 0) for item in entries)
+    return _item(
+        "preserved_fold",
+        "1.0.2",
+        "skipped",
+        f"{len(entries)} 棵树已折叠至外部 fixtures（{total} 个源文件；字节不在本 Space 管理范围）"
+        "；重建：`sa migrate fold --restore --fixtures <fixtures-root>`",
+        folded=len(entries),
+        source_files=total,
+    )
 
 
 def _check_page_baseline(page_verify: dict[str, Any] | None) -> dict[str, Any]:

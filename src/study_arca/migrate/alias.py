@@ -31,6 +31,11 @@
   重复登记同 ``new_ref`` 是幂等 no-op，登记不同 ``new_ref`` 即冲突报错。
   不提供更新/删除 API——历史映射不可改写。
 
+  1.0.2 的唯一例外是**状态标注**而非映射改写：preserved 条目可带
+  ``folded/folded_at/storage/archive/sha256/source_dir/fixture_project`` 元数据
+  （由 ``sa migrate fold`` 写入），表示「该 file_id 的字节已外置到 fixtures」。
+  ``domain/legacy_id/new_ref/kind`` 四个映射字段仍然不可变。
+
 为什么 ``domain`` 是 v0 **语义域**而不是 ID 前缀
 -----------------------------------------------
 
@@ -202,6 +207,18 @@ class AliasTable:
             "original_id": original_id.strip() if isinstance(original_id, str) else None,
             "registered_at": registered_at or _now(),
         }
+        # 1.0.2：preserved 条目的折叠状态标注（映射字段不可变，状态可带）。
+        for meta_key in (
+            "folded",
+            "folded_at",
+            "storage",
+            "archive",
+            "sha256",
+            "source_dir",
+            "fixture_project",
+        ):
+            if meta_key in entry and entry[meta_key] is not None:
+                record[meta_key] = entry[meta_key]
         self._entries.append(record)
         self._index[key] = record
         return record

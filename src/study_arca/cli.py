@@ -311,6 +311,20 @@ def cmd_project(args) -> int:
             check_mod.print_report(report)
             _emit({"status": report["status"], "command": "project check", **report})
             return 1 if report["status"] == "fail" else 0
+        elif args.action == "reconcile":
+            from .entity import reconcile as reconcile_mod
+
+            result = reconcile_mod.reconcile(
+                args.space_ref,
+                apply=bool(getattr(args, "apply", False)),
+                page_ids=getattr(args, "pages", None),
+                all_pages=bool(getattr(args, "all_pages", False)),
+            )
+            if not getattr(args, "json_out", False):
+                for line in reconcile_mod.report_lines(result):
+                    print(line)
+            _emit(result)
+            return 0
         else:
             raise ProjectError(f"未知 project 操作：{args.action}")
     except (arca_ops.ArcaError, RefError, SessionError) as exc:
@@ -321,22 +335,60 @@ def cmd_project(args) -> int:
 
 
 def cmd_migrate(args) -> int:
-    """`sa migrate verify <report>`：迁移报告四层复验（P2-8）。"""
+    """`sa migrate verify <report>` / `sa migrate fold <space>`。
 
-    from .migrate.verify import VerifyError, report_lines, verify_report
+    verify = 迁移报告四层复验（P2-8）；fold = 把 Space 内 preserved zip/manifest
+    字节折叠到外部 fixtures（1.0.2，幂等；``--restore`` 回填）。
+    """
 
-    try:
-        if args.action != "verify":
-            raise ProjectError(f"未知 migrate 操作：{args.action}")
-        result = verify_report(
-            args.report, sample=args.sample, fixture_root=args.fixtures
-        )
-    except VerifyError as exc:
-        raise ProjectError(str(exc)) from exc
-    for line in report_lines(result):
-        print(line)
-    _emit(result)
-    return 1 if result["status"] == "fail" else 0
+    if args.action == "verify":
+        from .migrate.verify import VerifyError, report_lines as verify_lines, verify_report
+
+        if not args.target:
+            raise ProjectError("migrate verify 需要迁移报告路径")
+        try:
+            result = verify_report(
+                args.target, sample=args.sample, fixture_root=args.fixtures
+            )
+        except VerifyError as exc:
+            raise ProjectError(str(exc)) from exc
+        for line in verify_lines(result):
+            print(line)
+        _emit(result)
+        return 1 if result["status"] == "fail" else 0
+
+    if args.action == "fold":
+        from .migrate.fold import FoldError, fold_preserved, report_lines, restore_preserved
+
+        if not args.target:
+            raise ProjectError("migrate fold 需要 Space 目录/短名")
+        try:
+            if args.restore:
+                if not args.fixtures:
+                    raise ProjectError("migrate fold --restore 需要 --fixtures <fixtures-root>")
+                result = restore_preserved(
+                    args.target,
+                    fixture_root=args.fixtures,
+                    project_ids=args.project,
+                    dry_run=args.dry_run,
+                )
+            else:
+                result = fold_preserved(
+                    args.target,
+                    report=args.report_path,
+                    fixture_root=args.fixtures,
+                    project_ids=args.project,
+                    dry_run=args.dry_run,
+                )
+        except FoldError as exc:
+            raise ProjectError(str(exc)) from exc
+        if not args.json:
+            for line in report_lines(result):
+                print(line)
+        _emit(result)
+        return 0
+
+    raise ProjectError(f"未知 migrate 操作：{args.action}")
 
 
 def cmd_session(args) -> int:
@@ -1949,7 +2001,8 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     project.add_argument(
-        "action", choices=["new", "list", "index", "view", "check", "coverage"]
+        "action",
+        choices=["new", "list", "index", "view", "check", "coverage", "reconcile"],
     )
     project.add_argument(
         "space_ref",
@@ -1978,19 +2031,84 @@ def build_parser() -> argparse.ArgumentParser:
             "忽略 .wiki/catalog.json 的 stat 命中（等价 SA_DEEP_VERIFY=1）"
         ),
     )
+    project.add_argument(
+        "--apply",
+        action="store_true",
+        default=False,
+        help="`project reconcile --apply`：真写页面正文基线（缺省 dry-run，只列清单）",
+    )
+    project.add_argument(
+        "--all",
+        dest="all_pages",
+        action="store_true",
+        default=False,
+        help="`project reconcile --all`：确认范围内全部 drifted/unendorsed 页",
+    )
+    project.add_argument(
+        "--page",
+        dest="pages",
+        action="append",
+        default=None,
+        help="`project reconcile --page <page-id>`：只确认指定页（可多次）",
+    )
+    project.add_argument(
+        "--json",
+        dest="json_out",
+        action="store_true",
+        default=False,
+        help="`project reconcile --json`：只输出机器可读 JSON（不打印人读清单）",
+    )
     project.set_defaults(func=cmd_project)
 
     migrate = sub.add_parser(
         "migrate",
-        help="v0→v1 迁移：verify 读 sa.migration-report/1 做 L0–L3 四层复验（只读）",
+        help=(
+            "v0→v1 迁移：verify 读 sa.migration-report/1 做 L0–L3 四层复验（只读）；"
+            "fold 把 Space 内 preserved zip/manifest 字节折叠到外部 fixtures（1.0.2）"
+        ),
     )
-    migrate.add_argument("action", choices=["verify"])
-    migrate.add_argument("report", help="migration-report JSON 路径")
+    migrate.add_argument("action", choices=["verify", "fold"])
+    migrate.add_argument(
+        "target", nargs="?", help="verify：migration-report JSON 路径；fold：Space 目录/短名"
+    )
+    migrate.add_argument(
+        "--report",
+        dest="report_path",
+        default=None,
+        help="fold：可选迁移报告路径（补 group_id/v0 项目并在成功后标注 folded=true）",
+    )
     migrate.add_argument(
         "--sample", type=int, default=5, help="L3 preserved manifest 每棵树抽检条数（默认 5）"
     )
     migrate.add_argument(
-        "--fixtures", default=None, help="fixture 根（源树不可用时用于 L3 抽检）"
+        "--fixtures", default=None, help="fixture 根（L3 抽检 / fold 登记锚点 / --restore 回填）"
+    )
+    migrate.add_argument(
+        "--dry-run",
+        dest="dry_run",
+        action="store_true",
+        default=False,
+        help="fold：只列动作，不写字节",
+    )
+    migrate.add_argument(
+        "--restore",
+        action="store_true",
+        default=False,
+        help="fold：从 --fixtures 回填 preserved 字节并清折叠登记",
+    )
+    migrate.add_argument(
+        "--project",
+        dest="project",
+        action="append",
+        default=None,
+        help="fold：只处理指定 project_id（可多次）",
+    )
+    migrate.add_argument(
+        "--json",
+        dest="json",
+        action="store_true",
+        default=False,
+        help="fold：只输出机器可读 JSON（不打印人读清单）",
     )
     migrate.set_defaults(func=cmd_migrate)
 

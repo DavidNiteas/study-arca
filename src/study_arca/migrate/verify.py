@@ -23,6 +23,7 @@ from typing import Any
 
 from .. import refs
 from .alias import AliasError, AliasTable
+from .fold import FoldError, ledger_entries_by_label, ledger_folded_file_ids
 from .report import validate_report
 
 VERIFY_SCHEMA = "study_arca.migration-verify/1"
@@ -185,6 +186,13 @@ def verify_report(
             continue
         entity_paths = _entity_paths(project_root)
         file_index = _file_index(project_root)
+        try:
+            folded_entries = ledger_entries_by_label(project_root)
+            folded_ids = ledger_folded_file_ids(project_root)
+            fold_error = None
+        except FoldError as exc:
+            folded_entries, folded_ids = {}, set()
+            fold_error = str(exc)
         reconciliation = project.get("reconciliation") or {}
         project_legacy = project.get("project_legacy") or {}
         if project_legacy:
@@ -233,6 +241,11 @@ def verify_report(
                 ref = entry.get("new_ref")
                 if entry.get("kind") == "project":
                     ok = ref == project_id
+                elif entry.get("kind") == "preserved" and (
+                    entry.get("folded") or ref in folded_ids
+                ):
+                    # 1.0.2：preserved 字节已折叠外置 → 解析目标是 folded 登记里的原 FileId
+                    ok = ref in folded_ids
                 elif isinstance(ref, str) and ref.startswith(_ENTITY_PREFIXES):
                     ok = ref in entity_paths
                 else:
@@ -361,11 +374,38 @@ def verify_report(
 
         preserved = project.get("preserved") or []
         preserved_bad: list[str] = []
+        anchor_bad: list[str] = []
         skipped_entries = 0
         checked_entries = 0
+        folded_count = 0
         for row in preserved:
             label = row.get("label")
             file_id = row.get("file_id")
+            ledger_entry = folded_entries.get(str(label))
+            if row.get("folded") or ledger_entry is not None:
+                # 1.0.2 折叠态：字节已外置，不验 zip；验登记存在性 + fixtures 锚点引用。
+                folded_count += 1
+                if ledger_entry is None:
+                    preserved_bad.append(f"{label}:fold-registration-missing")
+                    continue
+                if row.get("file_id") and ledger_entry.get("file_id") != row.get("file_id"):
+                    preserved_bad.append(f"{label}:fold-file-id")
+                if row.get("sha256") and ledger_entry.get("sha256") != row.get("sha256"):
+                    preserved_bad.append(f"{label}:fold-sha")
+                if fixture is not None:
+                    fixture_project = ledger_entry.get("fixture_project") or v0_id
+                    if not (fixture / str(fixture_project)).is_dir():
+                        anchor_bad.append(f"{label}:fixture-project-missing")
+                    anchor = ledger_entry.get("fixtures_anchor") or {}
+                    manifest_file = anchor.get("manifest_file")
+                    manifest_sha = anchor.get("manifest_sha256")
+                    if manifest_file and manifest_sha:
+                        manifest_path = fixture / "manifests" / str(manifest_file)
+                        if not manifest_path.is_file():
+                            anchor_bad.append(f"{label}:fixtures-manifest-missing")
+                        elif _sha256_file(manifest_path) != manifest_sha:
+                            anchor_bad.append(f"{label}:fixtures-manifest-sha")
+                continue
             located = file_index.get(file_id)
             if located is None:
                 preserved_bad.append(f"{label}:zip-missing")
@@ -411,11 +451,18 @@ def verify_report(
             _item(
                 "L3",
                 f"preserved_bytes:{v0_id}",
-                "fail" if preserved_bad else ("warn" if skipped_entries else "ok"),
+                "fail"
+                if preserved_bad
+                else ("warn" if skipped_entries or anchor_bad else "ok"),
                 f"{len(preserved)} 棵树；抽检 {checked_entries} 条"
+                + (f"；已折叠 {folded_count} 棵（验登记+fixtures 锚点）" if folded_count else "")
                 + (f"；跳过 {skipped_entries}" if skipped_entries else "")
-                + (f"；{len(preserved_bad)} 个不符" if preserved_bad else ""),
+                + (f"；{len(preserved_bad)} 个不符" if preserved_bad else "")
+                + (f"；{len(anchor_bad)} 个锚点异常" if anchor_bad else "")
+                + (f"；折叠登记不可读：{fold_error}" if fold_error else ""),
                 bad=preserved_bad[:5],
+                anchor_bad=anchor_bad[:5],
+                folded=folded_count,
                 skipped_entries=skipped_entries,
             )
         )
