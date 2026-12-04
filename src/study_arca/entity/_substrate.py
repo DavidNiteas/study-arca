@@ -127,6 +127,8 @@ def save_model(
     """增量物化（P7.3：只写字节变了的产物；暂存-发布两阶段由承载层实现）。
 
     返回本轮写入口径摘要（`SaveResult.file_verify`），调用方可如实标注。
+    1.0.1：摘要里附 `page_baseline`（`SaveResult.page_verify`）——本次受管写把哪些
+    页面正文背书为新基线、其中有多少是「与上次背书不一致」（手改被显式接受）的页数。
     """
 
     space = require_space(space)
@@ -144,7 +146,9 @@ def save_model(
         raise SessionError(f"实体落盘被拒绝：{exc.message}{suffix}") from exc
     except OSError as exc:
         raise SessionError(f"实体落盘失败：{exc}") from exc
-    return result.file_verify
+    summary = dict(result.file_verify or {})
+    summary["page_baseline"] = result.page_verify
+    return summary
 
 
 # ---------------------------------------------------------------------------

@@ -692,6 +692,7 @@ def _metaengine_task_body() -> str:
 def run_metaengine(root: Path, space: Any, golden: Path | None, log: StepLog) -> dict[str, Any]:
     from study_arca import arca as arca_ops
     from study_arca import refs
+    from study_arca import views
     from study_arca.entity import archive as archive_mod
     from study_arca.entity import check as check_mod
     from study_arca.entity import instantiate as entity_instantiate
@@ -909,6 +910,10 @@ section 自身零标签：本 section 不声明「纪要」特征——纪要性
     topic_report = check_mod.check_entity(topic)
     task_report = check_mod.check_entity(task)
     section_report = check_mod.check_entity(section)
+    # 1.0.1：上面三处正文是「直接写 index.md」（演示代理手写正文）。直接写不是受管写，
+    # 页面正文基线不会自动背书它；先跑一次受管刷新把当前态背书，再体检才可能全 ok——
+    # 这也正是 1.0.1 起「手改 != 静默接受」的诚实流程。
+    views.project_view(project)
     project_report = check_mod.check_project(project)
     log.add(
         "MetaEngine",

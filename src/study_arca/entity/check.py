@@ -14,6 +14,7 @@
 | `archive_chain` | P2.4 | 卡索引 ↔ 磁盘切片：缺切片 fail / 孤儿切片 warn / 坏切片 fail |
 | `features` | P3.1R | 卡 `features` 标签：依赖序（互动→话题…）+ 段落锚点存在性（缺席 **WARN**） |
 | `component_lifecycle` | P3.1R | 组件卡出现 `lifecycle_inputs` → **FAIL**（状态必须派生自宿主） |
+| `page_baseline` | 1.0.1 | 页面正文 vs `.wiki/page-baseline.json`（受管写背书）：不一致/未登记/基线缺失 → **WARN**（手改是允许的编辑方式，本项只如实报告偏离） |
 
 状态四态（机器可读）：`ok` / `warn` / `fail` / `skipped`（前置项不可用时无法判定）。
 CLI 退出码只看 `fail`（与 `sa lint`、`sa network lint` 同口径：**发现问题不是崩溃**）。
@@ -487,6 +488,11 @@ def check_project(project: ProjectRef, *, deep: bool = False) -> dict[str, Any]:
     `deep=True`（P7.2）：强制逐文件重哈希（忽略 `.wiki/catalog.json` 的 stat 命中），
     用于「我要一份当场算出来的证明」的场合；默认走 stat 目录（回执 `file_verify`
     如实标 `catalog` 与 `hash_at`，不是无损证明）。
+
+    1.0.1：另给 `page_baseline` 一项——页面正文 vs「上次受管写背书」的逻辑摘要。
+    它不是 `--deep` 专属：正文在 load 时总是全读，`--deep` 只影响 File 字节的口径。
+    偏离（手改或篡改）→ **WARN**，不是 FAIL：plain 页的 `index.md` 就是正文权威，
+    手改是产品允许的编辑方式；下一次受管写把当前态背书为新基线。
     """
 
     if not isinstance(project, ProjectRef):
@@ -498,9 +504,11 @@ def check_project(project: ProjectRef, *, deep: bool = False) -> dict[str, Any]:
     errors: list[Any]
     notices: list[Any]
     verify_summary: dict[str, Any] | None = None
+    page_summary: dict[str, Any] | None = None
     try:
         result = _substrate.load_space_result(project.space_ref, deep=deep)
         verify_summary = result.file_verify
+        page_summary = result.page_verify
         model = result.model
         page_paths = dict(result.page_paths)
         errors = list(result.errors)
@@ -554,8 +562,11 @@ def check_project(project: ProjectRef, *, deep: bool = False) -> dict[str, Any]:
             row["kind"], {status: 0 for status in STATUS_ORDER}
         )
         bucket[row["status"]] += 1
+    space_checks = [_check_page_baseline(page_summary)]
     overall = "fail" if space_item["status"] == "fail" else _overall(
-        [{"status": row["status"]} for row in rows] + [space_item]
+        [{"status": row["status"]} for row in rows]
+        + [space_item]
+        + space_checks
     )
     return {
         "project_id": project.project_id,
@@ -564,9 +575,74 @@ def check_project(project: ProjectRef, *, deep: bool = False) -> dict[str, Any]:
         "counts": counts,
         "by_kind": by_kind,
         "space": space_item,
+        "space_checks": space_checks,
         "file_verify": verify_summary,
+        "page_verify": page_summary,
         "entities": rows,
     }
+
+
+def _check_page_baseline(page_verify: dict[str, Any] | None) -> dict[str, Any]:
+    """页面正文 vs 受管写背书（1.0.1）：偏离是 WARN，不判死。
+
+    为什么不是 FAIL：plain 页的 `index.md` **就是**正文权威，手改是 docs 语义允许的
+    编辑方式（下一次受管写会按当前态背书）。本项要消灭的是「静默接受」——偏离必须
+    被看见、且说得清是「与上次背书不同」，而不是冒充结构错误。
+    """
+
+    if not page_verify:
+        return _item(
+            "page_baseline", "1.0.1", "skipped", "Space 未加载，无法比对页面正文基线"
+        )
+    status = page_verify.get("status")
+    if status == "absent":
+        return _item(
+            "page_baseline",
+            "1.0.1",
+            "warn",
+            "页面正文基线未建立（上一次受管写未登记）：跑一次受管写（如 sa project view）建立；"
+            "建立前无法按基线检出正文漂移",
+        )
+    if status != "ok":
+        return _item(
+            "page_baseline",
+            "1.0.1",
+            "warn",
+            f"页面正文基线不可读（{page_verify.get('reason') or 'unknown'}）：本次不比对；"
+            "下一次受管写会重建",
+        )
+    drifted = int(page_verify.get("drifted") or 0)
+    unendorsed = int(page_verify.get("unendorsed") or 0)
+    stale = int(page_verify.get("stale") or 0)
+    checked = int(page_verify.get("checked") or 0)
+    sample = list(page_verify.get("drifted_pages") or [])[:3]
+    if drifted or unendorsed or stale:
+        parts: list[str] = []
+        if drifted:
+            parts.append(f"{drifted} 页正文与上次受管写背书不一致（手改或篡改）")
+        if unendorsed:
+            parts.append(f"{unendorsed} 页未在基线中登记")
+        if stale:
+            parts.append(f"{stale} 条基线条目已不在树中")
+        suffix = f"；示例 {sample}" if sample else ""
+        return _item(
+            "page_baseline",
+            "1.0.1",
+            "warn",
+            "；".join(parts)
+            + suffix
+            + "。手改是允许的编辑方式：下一次受管写即按当前态重新背书",
+            drifted=drifted,
+            unendorsed=unendorsed,
+            stale=stale,
+        )
+    stamp = page_verify.get("endorsed_at") or "未记录时间"
+    return _item(
+        "page_baseline",
+        "1.0.1",
+        "ok",
+        f"{checked} 页正文与上次受管写背书一致（背书时间 {stamp}）",
+    )
 
 
 def report_lines(report: dict[str, Any]) -> list[str]:
@@ -593,6 +669,11 @@ def report_lines(report: dict[str, Any]) -> list[str]:
         f"  {STATUS_ICON.get(space['status'], space['status']):4} {space['name']:14} "
         f"[{space['batch']}] {space['detail']}"
     )
+    for check in report.get("space_checks") or ():
+        icon = STATUS_ICON.get(check["status"], check["status"])
+        lines.append(
+            f"  {icon:4} {check['name']:14} [{check['batch']}] {check['detail']}"
+        )
     for row in report["entities"]:
         icon = STATUS_ICON.get(row["status"], row["status"])
         failing = [item["name"] for item in row["checks"] if item["status"] in ("fail", "warn")]

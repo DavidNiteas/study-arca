@@ -40,6 +40,8 @@ Distinguish integrated public tool, project-level validated adaptation, and unav
 
 Space content checks run through `sa project check` (entities + Space model). The default is **stat-level verification**: `.wiki/catalog.json` records each file's last computed sha256 with `(size, mtime)`; unchanged files are not re-read, and the receipt reports `file_verify: catalog` with a `hash_at` window. The consistency level stays `mixed` — it is not upgraded by the cache. Use `sa project check --deep` (or `project list --deep`, or `SA_DEEP_VERIFY=1`) when you need hashes computed right now. Hand edits change mtime/size and are always re-hashed.
 
+Page bodies have a separate `page_baseline` item (1.0.1): `.wiki/page-baseline.json` holds the digest of each body as endorsed by the **last managed write** (an expectation, not an observation cache). A body that differs from it yields a WARN "hand edit or tampering" — hand edits are allowed, and the next managed write (for example `sa project view`) re-endorses the current state. A missing or corrupt baseline never blocks reading; the next managed write rebuilds it. `--deep` does not affect this item (bodies are always read in full when loading).
+
 `sa doctor` (`sa.doctor/1`) checks Python, forge/wiki importability, console entry points, packaged resource counts (templates/docs/skills), optional extras (`[docx]` `[pptx]` `[preview]`), and injected skill drift. It exits 1 on FAIL; a source checkout without an installed distribution is only a WARN.
 
 ## Boundary

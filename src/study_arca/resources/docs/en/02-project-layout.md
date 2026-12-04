@@ -58,6 +58,7 @@ Members list Spaces only. Discovery is explicit argument or nearest ancestor `ar
 research/
 ├── .wiki/space.json          # carrier-layer Space identity
 ├── .wiki/catalog.json        # derived verification cache (safe to delete; --deep rehashes all)
+├── .wiki/page-baseline.json  # page-body baseline endorsed by managed writes (1.0.1)
 ├── page.json                 # Space root page
 ├── index.md                  # human-readable index
 └── p-YYYYMMDD-slug/          # a Project Page subtree
@@ -66,6 +67,8 @@ research/
 `sa space create` creates the directory, writes carrier metadata, and registers the member. `sa project index` refreshes the Space index. Spaces do not nest.
 
 `.wiki/catalog.json` is a **derived cache**: it records each file's last computed sha256 and `(size, mtime)`. Verification compares `(size, mtime)` first and skips re-reading unchanged bytes, so `sa project check` is stat-level by default (`file_verify: catalog` plus a `hash_at` window). That is not a lossless proof (mtimes can be forged); use `sa project check --deep` or `SA_DEEP_VERIFY=1` when you need hashes computed right now. Deleting the file is safe — the next full verification rebuilds it.
+
+`.wiki/page-baseline.json` is the **page-body baseline** (1.0.1): one digest per Page, updated only after a managed write (such as `sa project view`) succeeds. It answers "what bodies did the last managed write endorse". After a hand edit of `index.md` (an allowed editing style) `sa project check` reports a WARN "differs from the last managed-write endorsement"; the next managed write re-endorses the current state. `--deep` does not change this item (bodies are always read in full when loading). It is not a cache: deleting it only suspends drift detection until the next managed write.
 
 ## Project: Page subtree + record.json
 

@@ -1633,3 +1633,62 @@ arca 护栏 `ReadOnlyViewTests` 都钉这一点）。`save_space` 自己维护�
 **不存在该问题**——`space.json` 只含 `schema/space_id/root_page_id/default_content_profile`，
 模型 `revision` 是 load 时由内容派生、不落盘（D-P13-4/P19-4）。因此 no-op save 的
 `space.json` 与磁盘逐字节相同 → 被增量判定跳过（护栏 `test_save_noop_publishes_and_touches_nothing`）。
+
+## 1.0.1 维护批 · 页面正文纳入预期声明集（2026-12-04，deepseek 干事）
+
+### D-88 语义选型：页面正文基线（方向 B）取代「revision 自比」（方向 A，结构性不可检出）
+
+**任务背景**：P7.2 终端追查定论——页面正文（plain 页的 `index.md`）没有预期 sha 声明，
+篡改只能被「更新记录」不能「检出」；catalog 是观测缓存，读路径会刷新它。
+
+**方向 A 被证伪（如实记录链路）**：`PageRecord.revision = rev-<sha16>` 是 **load 时**由
+`page.json + 正文 + files manifest` 派生的逻辑摘要。模型里的 revision 与「磁盘当前字节」
+同源：篡改后 model 读到的就是篡改字节，两边恒等 —— 拿 model revision 与磁盘重算值比对
+是同一事实的两份拷贝，**不可能检出任何东西**（本批实测：篡改 `progress/index.md` 后
+`project check` 与 `--deep` 均 ok，status 不 warn、无任何 notice）。所以 revision 不是
+「预期声明」，它只能当条件写令牌用。
+
+**方向 B（采纳）**：新增 `.wiki/page-baseline.json`（`wiki-page-baseline/v1`，wiki 仓
+`adapters/filesystem/page_baseline.py`）：逐页 `{page_id, path, body_sha256, endorsed_at}`。
+与 catalog 的分工写死为「写的时机」：catalog 谁都能刷新（观测），基线**只由 `save_space`
+在发布 + 后像校验都通过之后**写（背书），`init_space` 背书空根页；**读路径永不写它**。
+
+**两难与裁决（上报经理终审）**：页面正文是 docs 语义里的**可手改面**（plain 页的
+`index.md` 就是正文权威），因此：
+- 若把手改判 FAIL → 违背「可手改」定位，日常编辑立刻红；
+- 若只字不提 → 又回到「静默接受」。
+采用第三态：**偏离如实检出（WARN + `page_body_drift` notice），不判死；下一次受管写
+按当前态重新背书**，并在写回执给 `drifted_before` 页数（静默接受 → 显式接受）。
+若经理要求「篡改一律 FAIL」，改动点只有 `check.py::_check_page_baseline` 的 status 映射一处。
+
+锚点：wiki `tests/test_page_baseline.py`（12 项）/ arca
+`tests/test_page_baseline_contract.py`（5 项）/ `test_catalog_incremental.py`（调整 1 处）。
+
+### D-89 摘要口径：逻辑正文 + 投影不入 + 行尾/mtime 不算篡改；基线进 git（与 catalog 相反）
+
+- 摘要对象 = **逻辑正文**：plain 页取解码归一行尾后的文本；rich 页取 AST 规范 JSON
+  （`content.json`）。rich 页的 `index.md` 是投影，投影漂移已由 `projection_drift` 负责，
+  不重复计入基线（否则会与 P13-13 的人工稿归档语义打架）。
+- CRLF 另存、mtime 变化**不算**篡改（契约 §9「mtime 只用于缓存」同口径）；正文在 load
+  时本来就全读，摘要**零额外 I/O**，因此默认 check 与 `--deep` 结论一致（`--deep` 只影响
+  File 字节口径）。
+- `.wiki/page-baseline.json` **进 git**（catalog 相反：catalog 含本机 mtime_ns 被
+  `.gitignore`）。基线无机器相关字段，跨机器/克隆可复现「上次背书」；未变化条目的
+  `endorsed_at` 沿用旧值，diff 只反映真实正文变化。
+- 失效：缺失 `absent` / 损坏 `unusable` 均不阻断读取、不报 drift；下一次受管写重建。
+
+### D-90 既有测试与演示脚本的调整（语义变化，不是让测试变绿）
+
+1. wiki `test_save_publishes_only_the_changed_page`：`touched` 集合新增
+   `.wiki/page-baseline.json`（正文变了基线就该变，这是它的职责）。
+2. arca `scripts/demo_p33.py`（MetaEngine 场景）：三处正文是**直接写 index.md**
+   （演示代理手写正文，不是受管写），体检前补一次 `views.project_view(project)` 受管刷新
+   把当前态背书——这正是 1.0.1 起「手改 → 受管写收编 → 再体检」的诚实流程；不加则
+   `project check` 按新语义给 WARN（原断言「全 ok」不再成立）。脚本日志与断言未改。
+
+### D-91 `project check` 报告结构新增 `space_checks` / `page_verify`
+
+`check_project` 顶层新增 `space_checks: [page_baseline]` 与 `page_verify`（基线比对口径），
+`status` 汇总计入 `page_baseline` 的 WARN；`report_lines` 在 space 行后打印该行。
+向后兼容：`space`/`counts`/`entities`/`file_verify` 字段与语义不变；CLI 退出码仍只看
+FAIL（WARN 不改变退出码）。`check_entity`（单实体）不加载基线，报告形状不变。
