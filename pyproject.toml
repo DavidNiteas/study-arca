@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "study-arca"
-version = "0.1.0"
+version = "1.0.0"
 description = "Study Arca research workspace product: sessions, templates, evidence, narrative and migration CLI"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = [
-    "study-arca-forge>=0.1,<0.2",
-    "study-arca-wiki>=0.1,<0.2",
+    "study-arca-forge>=1.0,<2",
+    "study-arca-wiki>=1.0,<2",
 ]
 
 [project.optional-dependencies]
