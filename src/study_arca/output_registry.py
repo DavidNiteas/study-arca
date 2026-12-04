@@ -29,15 +29,45 @@ PLAN_SCHEMAS = {
     "pptx": "sa.deck-plan/1",
 }
 ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,79}$")
+#: v1 Project 记录 schema（session-network 原生体系）
+PROJECT_SCHEMA = "sa.project/1"
 
 
 def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
-def _artifact_index(project: Path) -> dict[str, dict]:
+def _record(project: Path) -> dict:
+    """v1 Project 记录（`record.json`；不存在返回空对象）。"""
+    value = load_json(project / "record.json", {}) or {}
+    if value.get("schema") != PROJECT_SCHEMA:
+        return {}
+    return value
+
+
+def _workspace_kind(project: Path) -> str:
+    """`v1`（record.json） / `synthesis`（v0） / `research`（v0 默认）。"""
+    if _record(project):
+        return "v1"
     meta = load_json(project / "project.json", {}) or {}
-    if meta.get("workspace_type") == "synthesis":
+    return meta.get("workspace_type") or "research"
+
+
+def _workspace_id(project: Path) -> str:
+    record = _record(project)
+    if record:
+        project_id = record.get("project_id")
+        return project_id if isinstance(project_id, str) else ""
+    meta = load_json(project / "project.json", {}) or {}
+    return meta.get("id") or ""
+
+
+def _is_report_workspace(project: Path) -> bool:
+    return _workspace_kind(project) in {"v1", "synthesis"}
+
+
+def _artifact_index(project: Path) -> dict[str, dict]:
+    if _is_report_workspace(project):
         from .reporting import report_artifact_index
 
         return report_artifact_index(project)
@@ -78,11 +108,11 @@ def _validate_output(project: Path, record: dict, artifacts: dict[str, dict], se
     output_format = record.get("format")
     if output_format not in FORMATS:
         return [f"{output_id}.format 必须是 {sorted(FORMATS)}"]
-    meta = load_json(project / "project.json", {}) or {}
-    workspace_type = meta.get("workspace_type", "research")
+    workspace_type = _workspace_kind(project)
+    report_mode = workspace_type in {"synthesis", "v1"}
     required_fields = (
         ("report", "request", "plan", "artifact", "renderer")
-        if workspace_type == "synthesis"
+        if report_mode
         else ("agreement", "round", "snapshot", "request", "plan", "artifact", "renderer")
     )
     for field in required_fields:
@@ -91,7 +121,7 @@ def _validate_output(project: Path, record: dict, artifacts: dict[str, dict], se
     if errors:
         return errors
 
-    if workspace_type != "synthesis":
+    if not report_mode:
         cycle = load_cycle(project)
         index = {item["id"]: item for item in cycle["records"]}
         agreement = index.get(record["agreement"])
@@ -104,7 +134,7 @@ def _validate_output(project: Path, record: dict, artifacts: dict[str, dict], se
             errors.append(f"{output_id} 的 agreement 与 round 不一致")
 
     reference_fields = {"request", "plan", "artifact", "preview"}
-    if workspace_type == "synthesis":
+    if report_mode:
         reference_fields.update({"report", "layout"})
     else:
         reference_fields.update({"snapshot", "layout"})
@@ -126,7 +156,7 @@ def _validate_output(project: Path, record: dict, artifacts: dict[str, dict], se
             errors.append(f"{output_id}.plan schema 必须是 {expected_schema}")
         if plan.get("format") != output_format:
             errors.append(f"{output_id}.plan format 与输出不一致")
-        if workspace_type == "synthesis":
+        if report_mode:
             if (
                 not isinstance(record.get("report"), str)
                 or not re.fullmatch(r"rpt-\d{4}", record["report"])
@@ -152,6 +182,12 @@ def _validate_output(project: Path, record: dict, artifacts: dict[str, dict], se
                 for item in source_snapshots
             ):
                 errors.append(f"{output_id}.source_snapshots 必须是文本数组")
+            if "source_basis" in record:
+                basis = record["source_basis"]
+                if not isinstance(basis, list) or any(
+                    not isinstance(item, str) or not item.strip() for item in basis
+                ):
+                    errors.append(f"{output_id}.source_basis 必须是文本数组")
         else:
             snapshot = _json_artifact(project, artifacts, record["snapshot"], "snapshot")
             if snapshot.get("schema") != "sa.research-ir/1":
@@ -188,9 +224,8 @@ def validate_registry(project: Path | str, data: dict) -> list[str]:
     errors: list[str] = []
     if not isinstance(data, dict) or data.get("schema") != SCHEMA:
         return ["未知输出登记 schema"]
-    meta = load_json(project / "project.json", {}) or {}
-    if data.get("project") != meta.get("id"):
-        errors.append("输出登记 project 与 project.json 不一致")
+    if data.get("project") != _workspace_id(project):
+        errors.append("输出登记 project 与 project.json / record.json 不一致")
     records = data.get("records")
     if not isinstance(records, list):
         return errors + ["records 必须是数组"]
@@ -249,7 +284,11 @@ def validate_registry(project: Path | str, data: dict) -> list[str]:
 
 
 def registry_path(project: Path | str) -> Path:
-    return Path(project) / "outputs/registry.json"
+    """登记落点：v1 落 `files/outputs/`（不进 Page 扫描），v0 落 `outputs/`。"""
+    project = Path(project)
+    if _record(project):
+        return project / "files/outputs/registry.json"
+    return project / "outputs/registry.json"
 
 
 def load_registry(project: Path | str) -> dict:
@@ -264,7 +303,7 @@ def load_registry(project: Path | str) -> dict:
 
 @contextmanager
 def writer(project: Path | str):
-    directory = Path(project) / "outputs"
+    directory = registry_path(project).parent
     directory.mkdir(parents=True, exist_ok=True)
     lock = directory / ".output.lock"
     try:
@@ -281,16 +320,16 @@ def writer(project: Path | str):
 
 def init_registry(project: Path | str) -> Path:
     project = Path(project).resolve()
-    meta = load_json(project / "project.json", {}) or {}
-    if not meta.get("id"):
-        raise ProjectError("不是有效项目目录")
+    project_id = _workspace_id(project)
+    if not project_id:
+        raise ProjectError("不是有效项目目录（缺 project.json 或 record.json）")
     path = registry_path(project)
     if path.exists():
         load_registry(project)
         return path
     with writer(project):
-        save_json(path, {"schema": SCHEMA, "project": meta["id"], "records": []})
-        readme = project / "outputs/README.md"
+        save_json(path, {"schema": SCHEMA, "project": project_id, "records": []})
+        readme = path.parent / "README.md"
         if not readme.exists():
             readme.write_text(
                 "# 输出登记\n\n本目录按 `sa.outputs/1` 追加记录 DOCX、HTML、PPT 输出。\n"

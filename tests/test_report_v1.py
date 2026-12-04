@@ -1,0 +1,365 @@
+"""P6.2b：报告编排域的 v1 原生链（session-network → 归档切片 → 报告 → 输出登记）。
+
+与 `test_reporting.py`（v0 synthesis 存量链）互补：本文件只用 v1 Project
+（`record.json` + session + network + archive slice），验证：
+
+- 报告落点 `files/report/rpt-NNNN/` 不污染 Space 模型（`sa project check` 仍 ok）；
+- 来源三类：`archive:<session>@vN` / `session:<session>` / `material:<session>#<file>`；
+- 哈希钉版本（发 v2 不改变已绑定 v1 的报告）与篡改检出；
+- DOCX / HTML / PPTX 内容级断言；
+- 统一登记落 `files/outputs/registry.json`，output 记 `source_basis`。
+"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+
+from session_support import FIXED_DATE, SessionWorkspaceTest
+
+from study_arca import reporting
+from study_arca.cli import main
+from study_arca.entity import archive as archive_mod
+from study_arca.entity.archive import read_slice
+from study_arca.entity.page import attach_file
+from study_arca.network import ops as network_ops
+from study_arca.output_registry import output_status, registry_path
+
+FIXED_TS = "2026-11-30T00:00:00+00:00"
+
+try:
+    import docx  # noqa: F401
+
+    DOCX_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    DOCX_AVAILABLE = False
+
+try:
+    from pptx import Presentation
+
+    PPTX_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    PPTX_AVAILABLE = False
+
+
+class ReportV1Tests(SessionWorkspaceTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.register()
+        payload = self.instantiate(template_id="stl-demo", title="轮次一", slug="round-1")
+        self.session = self.session_ref(payload)
+        self.material_path = self.root / "source-note.md"
+        self.material_path.write_text("# 来源摘录\n\n底座可用性的内部说明。\n", encoding="utf-8")
+        self.attachment = attach_file(
+            self.session, self.material_path, name="source-note.md"
+        )
+
+        network_ops.init_network(self.session, created_at=FIXED_TS)
+        network_ops.add_node(
+            self.session,
+            type="structured",
+            label="结论：底座可承载调研循环",
+            props={"part": "body.conclusions", "kind": "finding.claim"},
+            node_id="n-claim-01",
+            created_at=FIXED_TS,
+        )
+        network_ops.add_node(
+            self.session,
+            type="material",
+            label="材料：内部说明",
+            props={"part": "body"},
+            refs=[{"kind": "file", "value": self.attachment["sha256"], "note": "source-note.md"}],
+            node_id="n-mat-01",
+            created_at=FIXED_TS,
+        )
+        network_ops.link(
+            self.session,
+            rel="basis",
+            from_node="n-claim-01",
+            to_node="n-mat-01",
+            created_at=FIXED_TS,
+        )
+        archive_mod.publish(self.session, note="第一轮整归档", created_at=FIXED_TS)
+        self.report_id = "rpt-0001"
+        self.plan_file = reporting.init_report(
+            self.project_root, self.report_id, "底座可用性阶段报告"
+        )
+
+    # -- 夹具 --------------------------------------------------------------
+
+    def _write_plan(self, **overrides) -> dict:
+        plan = reporting.load_report_plan(self.project_root, self.report_id)
+        plan["brief"] = {"scenario": "组内阶段汇报", "audience": "工程团队"}
+        plan["sources"] = [
+            {
+                "id": "s-0001",
+                "kind": "archive",
+                "ref": f"{self.session.entity_id}@v1",
+            },
+            {"id": "s-0002", "kind": "session", "ref": self.session.entity_id},
+            {
+                "id": "s-0003",
+                "kind": "material",
+                "ref": f"{self.session.entity_id}#source-note.md",
+            },
+        ]
+        plan["content_map"] = [
+            {
+                "id": "cm-0001",
+                "source_ref": "s-0001",
+                "source_item": "n-claim-01",
+                "disposition": "include",
+                "target_sections": ["sec-0001"],
+                "release_level": "internal",
+                "detail_level": "summary",
+                "rationale": "结论切片是报告主张的直接依据。",
+            },
+            {
+                "id": "cm-0002",
+                "source_ref": "s-0003",
+                "source_item": "source-note.md",
+                "disposition": "compress",
+                "target_sections": ["sec-0002"],
+                "rationale": "内部说明压缩为限制段。",
+            },
+        ]
+        plan["narrative"] = {
+            "core_question": "当前底座能不能承调研循环？",
+            "central_message": "底座可用；一手来源仍缺。",
+            "angles": ["结论", "限制"],
+            "sections": [
+                {
+                    "id": "sec-0001",
+                    "title": "当前进展",
+                    "level": 1,
+                    "purpose": "给出结论与依据",
+                    "blocks": [
+                        {
+                            "type": "paragraph",
+                            "layer": "fact",
+                            "text": "底座可以承载一轮调研循环。[^s-0001]",
+                        },
+                        {
+                            "type": "list",
+                            "layer": "inference",
+                            "items": ["轮次 = 任务 session", "来源 = source/material 节点"],
+                        },
+                    ],
+                },
+                {
+                    "id": "sec-0002",
+                    "title": "限制",
+                    "level": 1,
+                    "purpose": "如实呈现限制",
+                    "blocks": [
+                        {
+                            "type": "callout",
+                            "layer": "unknown",
+                            "text": "一手来源仍缺。[^s-0003]",
+                        }
+                    ],
+                },
+            ],
+        }
+        plan["footnotes"] = {"s-0001": "归档切片 v1", "s-0003": "材料 source-note.md"}
+        plan.update(overrides)
+        self.plan_file.parent.mkdir(parents=True, exist_ok=True)
+        self.plan_file.write_text(
+            json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        return plan
+
+    def _build(self, *formats: str) -> dict:
+        return {
+            fmt: reporting.build_report_output(self.project_root, self.report_id, fmt)
+            for fmt in formats
+        }
+
+    # -- 落点与来源 --------------------------------------------------------
+
+    def test_v1_report_workspace_lives_under_files(self):
+        self.assertTrue(str(self.plan_file).startswith(str(self.project_root / "files/report")))
+        self.assertFalse((self.project_root / "report").exists())
+        self.assertFalse((self.project_root / "outputs").exists())
+        self.assertEqual(reporting.report_status(self.project_root)["workspace"], "v1")
+
+    def test_report_project_check_still_passes_with_report_workspace(self):
+        self._write_plan()
+        self._build("html")
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            code = main(["project", "check", str(self.project_root)])
+        self.assertEqual(code, 0)
+
+    def test_v1_sources_resolve_archive_session_and_material(self):
+        self._write_plan()
+        document_file = reporting.build_report_document(self.project_root, self.report_id)
+        document = json.loads(document_file.read_text(encoding="utf-8"))
+        digests = {item["id"]: item for item in document["source_digests"]}
+        slice_file = self.session.root / "files/archive/v1.json"
+        card_file = self.session.root / "files/session.json"
+        material_file = self.session.root / "files/source-note.md"
+        self.assertEqual(digests["s-0001"]["kind"], "archive")
+        self.assertEqual(
+            digests["s-0001"]["sha256"], reporting._digest_file(slice_file)
+        )
+        self.assertEqual(digests["s-0002"]["kind"], "session")
+        self.assertEqual(digests["s-0002"]["sha256"], reporting._digest_file(card_file))
+        self.assertEqual(digests["s-0003"]["kind"], "material")
+        self.assertEqual(
+            digests["s-0003"]["sha256"], reporting._digest_file(material_file)
+        )
+        self.assertEqual(
+            digests["s-0001"]["locator"],
+            slice_file.relative_to(self.project_root).as_posix(),
+        )
+        read_slice(self.session, "v1")
+
+    def test_archive_source_pins_v1_across_later_versions(self):
+        plan = self._write_plan()
+        first = reporting.resolve_report_sources(self.project_root, plan)
+        pinned = {item["id"]: item["sha256"] for item in first}["s-0001"]
+        archive_mod.publish(self.session, note="第二轮整归档", created_at=FIXED_TS)
+        second = reporting.resolve_report_sources(self.project_root, plan)
+        self.assertEqual({item["id"]: item["sha256"] for item in second}["s-0001"], pinned)
+        self.assertEqual(reporting.validate_report(self.project_root, self.report_id), [])
+
+    def test_v1_rejects_bad_or_foreign_sources(self):
+        plan = self._write_plan()
+        plan["sources"][0]["ref"] = "task-29991231-missing@v1"
+        errors = reporting.validate_report_plan(self.project_root, plan)
+        self.assertTrue(any("不存在的 session" in error for error in errors), errors)
+
+        plan = self._write_plan()
+        plan["sources"][0]["ref"] = f"{self.session.entity_id}"
+        errors = reporting.validate_report_plan(self.project_root, plan)
+        self.assertTrue(any("形态非法" in error for error in errors), errors)
+
+        plan = self._write_plan()
+        plan["sources"][0] = {"id": "s-0001", "kind": "snapshot", "ref": "snap-0001"}
+        errors = reporting.validate_report_plan(self.project_root, plan)
+        self.assertTrue(any("只在 v0 synthesis" in error for error in errors), errors)
+
+        plan = self._write_plan()
+        plan["sources"][2]["ref"] = f"{self.session.entity_id}#missing.md"
+        errors = reporting.validate_report_plan(self.project_root, plan)
+        self.assertTrue(any("未登记的材料" in error for error in errors), errors)
+
+    def test_material_tamper_is_detected(self):
+        plan = self._write_plan()
+        self.assertEqual(reporting.validate_report_plan(self.project_root, plan), [])
+        (self.session.root / "files/source-note.md").write_text("tampered\n", encoding="utf-8")
+        errors = reporting.validate_report_plan(self.project_root, plan)
+        self.assertTrue(any("哈希与 manifest 不一致" in error for error in errors), errors)
+
+    # -- 三格式内容 --------------------------------------------------------
+
+    def test_docx_contains_title_paragraphs_citation_and_sources(self):
+        if not DOCX_AVAILABLE:
+            self.skipTest("python-docx not installed")
+        self._write_plan()
+        built = self._build("docx")["docx"]["artifact"]
+        document = docx.Document(built)
+        texts = [paragraph.text for paragraph in document.paragraphs]
+        self.assertIn("底座可用性阶段报告", texts)
+        self.assertTrue(any("当前进展" in text for text in texts))
+        self.assertTrue(any("底座可以承载一轮调研循环" in text for text in texts))
+        self.assertIn("来源与引用", texts)
+        self.assertTrue(any("轮次一 · v1" in text for text in texts))
+        self.assertTrue(any("source-note.md" in text for text in texts))
+        superscripts = [
+            run for paragraph in document.paragraphs for run in paragraph.runs
+            if run.font.superscript and run.text == "s-0001"
+        ]
+        self.assertTrue(superscripts, "DOCX 引用编号应为上标")
+
+    def test_html_contains_sections_citations_and_is_self_contained(self):
+        self._write_plan()
+        built = self._build("html")["html"]["artifact"]
+        text = built.read_text(encoding="utf-8")
+        self.assertIn('id="sec-0001"', text)
+        self.assertIn('class="doc-section level-1"', text)
+        self.assertIn('class="cite', text)
+        self.assertIn('id="ref-s-0001"', text)
+        self.assertNotRegex(text, r'(?:src|href)="https?://')
+        from study_arca.report_outputs import inspect_report_output
+
+        inspection = inspect_report_output(built)
+        self.assertTrue(inspection["self_contained"])
+        self.assertEqual(inspection["sections"], 2)
+
+    def test_pptx_has_cover_and_section_slides_with_text(self):
+        if not PPTX_AVAILABLE:
+            self.skipTest("python-pptx not installed")
+        self._write_plan()
+        outputs = self._build("pptx")["pptx"]
+        presentation = Presentation(outputs["artifact"])
+        self.assertGreaterEqual(len(presentation.slides), 3)
+        slide_texts = [
+            "\n".join(shape.text for shape in slide.shapes if shape.has_text_frame)
+            for slide in presentation.slides
+        ]
+        self.assertIn("底座可用性阶段报告", slide_texts[0])
+        self.assertTrue(any("当前进展" in text for text in slide_texts[1:]))
+        self.assertTrue(any("底座可以承载一轮调研循环" in text for text in slide_texts))
+        self.assertTrue(any("[s-0001]" in text for text in slide_texts))
+        self.assertFalse(any("[^s-" in text for text in slide_texts))
+        notes = [
+            slide.notes_slide.notes_text_frame.text
+            for slide in presentation.slides
+            if slide.has_notes_slide
+        ]
+        self.assertIn("给出结论与依据", notes)
+
+    # -- 登记 --------------------------------------------------------------
+
+    def test_registers_into_files_outputs_registry_with_source_basis(self):
+        self._write_plan()
+        self._build("docx", "html")
+        output_id = reporting.register_report_output(self.project_root, self.report_id, "html")
+        self.assertEqual(output_id, "o-rpt-0001-html")
+        path = registry_path(self.project_root)
+        self.assertEqual(path, self.project_root / "files/outputs/registry.json")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        record = next(item for item in data["records"] if item["id"] == output_id)
+        self.assertIn(f"archive:{self.session.entity_id}@v1", record["source_basis"])
+        self.assertIn(f"session:{self.session.entity_id}", record["source_basis"])
+        self.assertIn(
+            f"material:{self.session.entity_id}#source-note.md", record["source_basis"]
+        )
+        status = output_status(self.project_root)
+        self.assertEqual(status["outputs"][0]["report"], self.report_id)
+
+    def test_cli_report_flow_on_v1_project(self):
+        self._write_plan()
+        with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()):
+            self.assertEqual(
+                main(["report", "validate", str(self.project_root), "--id", self.report_id]), 0
+            )
+            self.assertEqual(
+                main(["report", "document", str(self.project_root), "--id", self.report_id]), 0
+            )
+            self.assertEqual(
+                main([
+                    "report", "build", str(self.project_root),
+                    "--id", self.report_id, "--format", "html",
+                ]),
+                0,
+            )
+            self.assertEqual(
+                main([
+                    "report", "register", str(self.project_root),
+                    "--id", self.report_id, "--format", "html",
+                ]),
+                0,
+            )
+            self.assertEqual(main(["report", "status", str(self.project_root)]), 0)
+            self.assertEqual(main(["output", "lint", str(self.project_root)]), 0)
+        self.assertIn("已登记输出：o-rpt-0001-html", stdout.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

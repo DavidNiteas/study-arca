@@ -93,6 +93,33 @@
 - 图片保持原始宽高比。单张证据图足以说明问题时，一图一页比加入装饰性说明更清楚。
 - 不用无关图形、纹理或半透明色块填满剩余空间。
 
+### 3.3 呈现链的 v1 落点（内容从哪来）
+
+版面设计之前先钉住**内容来源**：PPT 永远从已定论的 ReportDocument（或等价的 DeckPlan `texts`）
+取材，不从原始网络或会话正文现读——否则读图返修时内容仍在变，返修对象不可复现。
+
+```text
+归档切片 / session / 材料（已钉哈希）
+  → ReportDocument（sa.document/1，格式中立）
+  ├─ sa report build --format pptx：确定性派生 DeckPlan + RenderLayout
+  │    封面 + 每章节按篇幅切页、1600×900 画布、稳定元素 ID
+  └─ 原创版式：Hand-written DeckPlan + RenderLayout
+       → sa deck validate → sa deck build（原生可编辑 PPTX）
+       → sa deck preview（本机 PowerPoint 导出 PNG / PDF / measurements）
+       → 读图 → 改 LR 或改内容 → 重新编译与复看
+```
+
+- 两个入口共用同一对 schema（`sa.deck-plan/1` + `sa.render-layout/1`）；`deck build` 只吃
+  plan/layout 文本，不触达网络与会话。
+- `ReportDocument` → `DeckPlan` 的切页是**机械规则**（章节 + 篇幅），只保证内容不漏；
+  它不承担原创图解。需要图解、对照或空间关系时，按 §2 选择模式后手写 layout。
+- 内容层（事实/推论/选项/未知）在 deck 里不得因版面丢失；页面标题与主张的角色分工见 §2.2。
+- 产物与预览经 `sa report register --format pptx --preview <path>` 进入统一输出登记；
+  预览成功不等于看过，实际读图见 §4。
+- 呈现链的 v1 业务身份是视图 session（view-）：视图持有受众与目标、版本化材料库；
+  当前 runner 直接以 ReportDocument 生成 deck，视图入口模板落地后沿用同一条来源链
+  （详见 [18](18-报告编排与输出.md) §11）。
+
 ## 4. 视觉反馈如何改变设计
 
 执行：内容与来源 → 设计意图 → 布局 LR → 目标软件实际渲染 → 读图 → 修改 → 重渲染与复看。先确认工具可渲染且模型真的可读取图片；失败记 pending，不以导出成功替代看图。

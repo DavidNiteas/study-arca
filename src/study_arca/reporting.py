@@ -1,4 +1,19 @@
-"""Independent report planning, source mapping and multi-format output."""
+"""Independent report planning, source mapping and multi-format output.
+
+两种宿主（P6.2b）：
+
+- **v1 Project**（`record.json`，session-network 原生体系）：来源可以是 session 的
+  **归档切片**（`<session_id>@vN`）、**session 卡**或 session 的**材料 File**
+  （`<session_id>#<filename>`）；报告工作区落 `files/report/rpt-NNNN/`——`files/`
+  子目录不参与 Page/File 扫描（与归档切片 `files/archive/vN.json` 同参数），
+  在项目根开可见 `report/` 会触发 `missing_page_meta`。
+- **v0 synthesis 工作区**（`project.json` + `synthesis/ledger.json`）：保留 D7 首层
+  的冻结来源（snapshot / material / reference / design_artifact / alignment）与
+  `report/rpt-NNNN/` 落点；这是存量兼容链。
+
+报告内容仍由 ReportPlan 显式编排（D-54：内容不自动臆造）；来源解析只负责把
+「这份报告依据什么」钉成可校验的 sha256，`content_map` 记录取舍。
+"""
 from __future__ import annotations
 
 import copy
@@ -10,14 +25,20 @@ from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 
+from . import refs
 from .project import ProjectError, load_json, save_json
 
 
 REPORT_PLAN_SCHEMA = "sa.report-plan/1"
 REPORT_MANIFEST_SCHEMA = "sa.report-artifacts/1"
 DOCUMENT_SCHEMA = "sa.document/1"
+PROJECT_SCHEMA = "sa.project/1"
 REPORT_FORMATS = {"docx", "html", "pptx"}
-SOURCE_KINDS = {"snapshot", "material", "reference", "design_artifact", "alignment"}
+#: v0 synthesis 来源（冻结链）
+LEGACY_SOURCE_KINDS = {"snapshot", "material", "reference", "design_artifact", "alignment"}
+#: v1 原生来源（session-network）：归档切片 / session 卡 / session 材料 File
+V1_SOURCE_KINDS = {"archive", "session"}
+SOURCE_KINDS = LEGACY_SOURCE_KINDS | V1_SOURCE_KINDS
 DISPOSITIONS = {"include", "compress", "omit", "redact", "defer"}
 BLOCK_TYPES = {"heading", "paragraph", "callout", "list", "table", "figure", "code"}
 BLOCK_LAYERS = {"user_statement", "material", "inference", "unknown", "fact", "option"}
@@ -26,6 +47,8 @@ SOURCE_ID_RE = re.compile(r"^[a-z]-\d{4}$")
 SECTION_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,79}$")
 CITATION_RE = re.compile(r"\[\^([a-z]-\d{4})\]")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+#: v1 归档来源 ref 形态：`<session_id>@vN`
+ARCHIVE_SOURCE_RE = re.compile(r"^([a-z]+-\d{8}-[a-z0-9][a-z0-9-]{0,63})@(v[1-9][0-9]*)$")
 
 
 def _now() -> str:
@@ -67,20 +90,47 @@ def _workspace_meta(project: Path) -> dict:
     return meta
 
 
-def _require_synthesis(project: Path) -> dict:
+def _workspace(project: Path) -> dict:
+    """报告宿主：v1 Project（`record.json`）或 v0 synthesis 工作区（`project.json`）。
+
+    返回 `{kind, id, name}`；两者都不成立即拒（不猜宿主，避免把报告写进错的地方）。
+    """
+    record_file = project / "record.json"
+    if record_file.is_file():
+        record = load_json(record_file, None)
+        if not isinstance(record, dict) or record.get("schema") != PROJECT_SCHEMA:
+            raise ProjectError(f"record.json 不是 {PROJECT_SCHEMA}：{record_file}")
+        project_id = record.get("project_id")
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ProjectError(f"record.json 缺少 project_id：{record_file}")
+        return {
+            "kind": "v1",
+            "id": project_id,
+            "name": record.get("name") or project_id,
+        }
     meta = _workspace_meta(project)
     if meta.get("workspace_type") != "synthesis":
-        raise ProjectError("D7 report 当前只支持 synthesis 工作区")
-    return meta
+        raise ProjectError(
+            "report 需要 v1 Project（record.json）或 v0 synthesis 工作区；"
+            f"当前工作区类型：{meta.get('workspace_type') or 'research'}"
+        )
+    return {
+        "kind": "synthesis",
+        "id": meta["id"],
+        "name": meta.get("name") or meta["id"],
+    }
 
 
 def _report_root(project: Path) -> Path:
+    """报告工作区根：v1 落 `files/report`（不进 Page/File 扫描），v0 落 `report/`。"""
+    if _workspace(project)["kind"] == "v1":
+        return project / "files" / "report"
     return project / "report"
 
 
 def report_dir(project: Path | str, report_id: str) -> Path:
     project = Path(project).resolve()
-    _require_synthesis(project)
+    _workspace(project)
     if not isinstance(report_id, str) or not REPORT_ID_RE.fullmatch(report_id):
         raise ProjectError("report id 必须是 rpt-NNNN")
     return _report_root(project) / report_id
@@ -178,7 +228,7 @@ def _load_manifest(project: Path, report_id: str) -> dict:
         raise ProjectError(f"报告 manifest 不存在：{path}")
     if data.get("schema") != REPORT_MANIFEST_SCHEMA:
         raise ProjectError(f"报告 manifest schema 必须是 {REPORT_MANIFEST_SCHEMA}")
-    if data.get("project") != _workspace_meta(project).get("id"):
+    if data.get("project") != _workspace(project)["id"]:
         raise ProjectError("报告 manifest project 与工作区不一致")
     if data.get("report") != report_id:
         raise ProjectError("报告 manifest report 与目录 ID 不一致")
@@ -234,7 +284,7 @@ def init_report(
     formats: list[str] | None = None,
 ) -> Path:
     project = Path(project).resolve()
-    meta = _require_synthesis(project)
+    meta = _workspace(project)
     if not isinstance(title, str) or not title.strip():
         raise ProjectError("report init 需要非空 title")
     report_id = report_id.strip()
@@ -351,6 +401,125 @@ def _validate_blocks(
                     errors.append(block_mark + f".src {exc}")
 
 
+def _session_dir(project: Path, session_id: str) -> Path | None:
+    """在项目 Page 子树里按 id 找 session 目录（含直接持有的子 session）。"""
+    for path in refs.iter_entity_dirs(project, "session"):
+        if path.name == session_id:
+            return path
+    return None
+
+
+def _session_card(path: Path) -> dict:
+    try:
+        value = json.loads((path / "files" / "session.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ProjectError(f"session 卡不可读：{path / 'files' / 'session.json'}（{exc}）") from exc
+    if not isinstance(value, dict):
+        raise ProjectError(f"session 卡必须是 JSON 对象：{path}")
+    return value
+
+
+def _resolve_v1_entity_source(
+    project: Path, source_id: str, kind: str, ref: str
+) -> tuple[dict | None, list[str]]:
+    """v1 来源：`archive`（`<session>@vN`）/ `session`（session 卡）。"""
+    session_id = ref
+    version = None
+    if kind == "archive":
+        match = ARCHIVE_SOURCE_RE.fullmatch(ref)
+        if not match:
+            return None, [
+                f"source {source_id}.ref 形态非法：{ref!r}"
+                "（归档来源应为 `<session_id>@vN`，如 task-20261204-round-1@v1）"
+            ]
+        session_id, version = match.group(1), match.group(2)
+    elif not refs.ENTITY_ID_RES["session"].match(ref):
+        return None, [
+            f"source {source_id}.ref 形态非法：{ref!r}"
+            "（session 来源应为 `<session_id>`，如 task-20261204-round-1）"
+        ]
+    directory = _session_dir(project, session_id)
+    if directory is None:
+        return None, [f"source {source_id} 引用了项目中不存在的 session：{session_id}"]
+    if kind == "archive":
+        from .entity.archive import ArchiveError, read_slice
+
+        try:
+            entity = refs.resolve_entity(str(directory))
+            read_slice(entity, version)
+        except (ArchiveError, refs.RefError) as exc:
+            return None, [f"source {source_id} 的归档切片不可用：{exc}"]
+        slice_file = directory / "files" / "archive" / f"{version}.json"
+        if not slice_file.is_file():
+            return None, [f"source {source_id} 的归档切片文件不存在：{slice_file}"]
+        card = _session_card(directory)
+        return {
+            "id": source_id,
+            "kind": kind,
+            "ref": ref,
+            "sha256": _digest_file(slice_file),
+            "title": f"{card.get('title') or session_id} · {version}",
+            "locator": slice_file.relative_to(project).as_posix(),
+        }, []
+    card_file = directory / "files" / "session.json"
+    if not card_file.is_file():
+        return None, [f"source {source_id} 的 session 卡不存在：{card_file}"]
+    card = _session_card(directory)
+    return {
+        "id": source_id,
+        "kind": kind,
+        "ref": ref,
+        "sha256": _digest_file(card_file),
+        "title": card.get("title") or session_id,
+        "locator": directory.relative_to(project).as_posix(),
+    }, []
+
+
+def _resolve_v1_material(
+    project: Path, source_id: str, ref: str
+) -> tuple[dict | None, list[str]]:
+    """v1 材料来源：`<session_id>#<filename>`（Files/manifest.json 的哈希登记）。"""
+    session_id, separator, filename = ref.partition("#")
+    if not separator or not filename:
+        return None, [
+            f"source {source_id}.ref 形态非法：{ref!r}"
+            "（v1 材料来源应为 `<session_id>#<filename>`）"
+        ]
+    directory = _session_dir(project, session_id)
+    if directory is None:
+        return None, [f"source {source_id} 引用了项目中不存在的 session：{session_id}"]
+    manifest = load_json(directory / "files" / "manifest.json", {}) or {}
+    entries = manifest.get("files") if isinstance(manifest, dict) else None
+    if not isinstance(entries, list):
+        return None, [f"source {source_id} 的 session 缺少 files/manifest.json"]
+    entry = next(
+        (
+            item
+            for item in entries
+            if isinstance(item, dict)
+            and Path(str(item.get("path") or "")).name == filename
+        ),
+        None,
+    )
+    if entry is None:
+        return None, [f"source {source_id} 引用了 session 未登记的材料：{filename}"]
+    declared = str(entry.get("path") or "")
+    file_path = directory / "files" / declared
+    if not file_path.is_file():
+        return None, [f"source {source_id} 的材料文件不存在：{file_path}"]
+    actual = _digest_file(file_path)
+    if actual != entry.get("sha256"):
+        return None, [f"source {source_id} 的材料哈希与 manifest 不一致：{filename}"]
+    return {
+        "id": source_id,
+        "kind": "material",
+        "ref": ref,
+        "sha256": actual,
+        "title": filename,
+        "locator": file_path.relative_to(project).as_posix(),
+    }, []
+
+
 def _resolve_source(project: Path, source: dict) -> tuple[dict | None, list[str]]:
     errors: list[str] = []
     source_id = source.get("id")
@@ -370,6 +539,33 @@ def _resolve_source(project: Path, source: dict) -> tuple[dict | None, list[str]
         not isinstance(expected, str) or not SHA256_RE.fullmatch(expected)
     ):
         errors.append(f"source {source_id}.sha256 非法")
+        return None, errors
+
+    workspace_kind = _workspace(project)["kind"]
+    if kind in {"archive", "session"}:
+        if workspace_kind != "v1":
+            return None, [
+                f"source {source_id}.kind={kind} 只在 v1 Project 可用"
+                "（v0 synthesis 来源是 snapshot/material/reference/design_artifact/alignment）"
+            ]
+        item, source_errors = _resolve_v1_entity_source(project, source_id, kind, ref)
+        if source_errors:
+            return None, source_errors
+        if expected is not None and expected != item["sha256"]:
+            return None, [f"source {source_id}.sha256 与当前来源不一致"]
+        return item, []
+    if workspace_kind == "v1" and kind in LEGACY_SOURCE_KINDS - {"material"}:
+        return None, [
+            f"source {source_id}.kind={kind} 只在 v0 synthesis 工作区可用"
+            "（v1 Project 来源是 archive/session/material）"
+        ]
+    if workspace_kind == "v1" and kind == "material":
+        item, source_errors = _resolve_v1_material(project, source_id, ref)
+        if source_errors:
+            return None, source_errors
+        if expected is not None and expected != item["sha256"]:
+            return None, [f"source {source_id}.sha256 与当前来源不一致"]
+        return item, []
 
     digest = None
     title = ref
@@ -513,7 +709,7 @@ def resolve_report_sources(project: Path | str, plan: dict) -> list[dict]:
 
 def validate_report_plan(project: Path | str, plan: dict) -> list[str]:
     project = Path(project).resolve()
-    meta = _require_synthesis(project)
+    meta = _workspace(project)
     errors: list[str] = []
     if not isinstance(plan, dict):
         return ["ReportPlan 必须是对象"]
@@ -522,7 +718,7 @@ def validate_report_plan(project: Path | str, plan: dict) -> list[str]:
     report_id = plan.get("id")
     if not isinstance(report_id, str) or not REPORT_ID_RE.fullmatch(report_id):
         errors.append("ReportPlan.id 必须是 rpt-NNNN")
-    if plan.get("project") != meta.get("id"):
+    if plan.get("project") != meta["id"]:
         errors.append("ReportPlan.project 与工作区不一致")
     for field in ("title", "as_of"):
         if not isinstance(plan.get(field), str) or not plan[field].strip():
@@ -792,7 +988,7 @@ def validate_report(project: Path | str, report_id: str) -> list[str]:
 
 def report_status(project: Path | str) -> dict:
     project = Path(project).resolve()
-    _require_synthesis(project)
+    workspace = _workspace(project)
     reports = []
     root = _report_root(project)
     for plan_file in sorted(root.glob("rpt-*/plan.json")):
@@ -812,7 +1008,8 @@ def report_status(project: Path | str) -> dict:
         })
     return {
         "schema": REPORT_PLAN_SCHEMA,
-        "project": _workspace_meta(project).get("id"),
+        "project": workspace["id"],
+        "workspace": workspace["kind"],
         "reports": reports,
     }
 
@@ -875,15 +1072,23 @@ def _build_docx_or_html(
 def _block_text(block: dict) -> str:
     kind = block.get("type")
     if kind == "list":
-        return "\n".join(f"• {item}" for item in block.get("items", []))
+        return "\n".join(f"• {_deck_citation(item)}" for item in block.get("items", []))
     if kind == "table":
         rows = [block.get("columns", []), *block.get("rows", [])]
-        return "\n".join(" | ".join(str(cell) for cell in row) for row in rows)
+        return "\n".join(
+            " | ".join(_deck_citation(str(cell)) for cell in row) for row in rows
+        )
     if kind == "figure":
         return f"图：{block.get('caption', '')}".strip()
     if kind == "heading":
-        return str(block.get("text", ""))
-    return str(block.get("text", ""))
+        return _deck_citation(str(block.get("text", "")))
+    return _deck_citation(str(block.get("text", "")))
+
+
+def _deck_citation(text: str) -> str:
+    """Deck 文本里的引用标记转成可读编号（`[^s-0001]` → `[s-0001]`）。"""
+
+    return CITATION_RE.sub(lambda match: f"[{match.group(1)}]", text)
 
 
 def _section_chunks(section: dict, limit: int = 1400) -> list[str]:
@@ -1176,6 +1381,7 @@ def register_report_output(
         load_registry(project)
     except ProjectError:
         init_registry(project)
+    sources = manifest.get("sources", [])
     record = {
         "id": output_id,
         "type": "output",
@@ -1188,8 +1394,14 @@ def register_report_output(
         "renderer": "study-arca-report",
         "source_snapshots": [
             source["ref"]
-            for source in manifest.get("sources", [])
+            for source in sources
             if source.get("kind") == "snapshot"
+        ],
+        #: v1 依据链：archive / session / material 的「kind:ref」（v0 亦记录，快照除外）
+        "source_basis": [
+            f"{source.get('kind')}:{source.get('ref')}"
+            for source in sources
+            if source.get("ref")
         ],
     }
     if layout_id:
