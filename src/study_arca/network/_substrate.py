@@ -40,7 +40,7 @@ def rel_posix(base: Path, target: Path) -> str:
 def load_model(space: SpaceRef) -> tuple[Any, dict[str, str]]:
     """加载 Space 模型 + 物理页目录映射；不可用即拒（不拿半套模型做业务写入）。"""
 
-    result = wiki_backend.load_space(str(space.root))
+    result = wiki_backend.load_space(str(space.root), catalog_write=True)
     if result.model is None or result.errors:
         detail = "; ".join(f"{item.code}: {item.message}" for item in result.errors[:5])
         raise NetworkError(f"Space 物理树不可用（{space.root}）：{detail}")

@@ -293,13 +293,19 @@ def space_index(
     root_page_id = model.root_page_id
     existing = _page_text(model, root_page_id)
     merged = merge_block(existing, SPACE_INDEX_BLOCK, body)
-    receipt = _substrate.write_page_text(space, page_id=root_page_id, text=merged)
+    # P7.3：复用刚加载的 model（load_space 的 stat 目录 + 写前字节校验兜底），
+    # 省掉写入面第二次全量 load
+    receipt = _substrate.write_page_text(
+        space, page_id=root_page_id, text=merged, model=model, page_paths=page_paths
+    )
     relative = page_paths.get(root_page_id) or ""
     return {
         "status": "committed",
         "command": "project index",
         # P7.1 读侧降档：本次 load 跳过逐文件哈希回读；写入由 save_space 逐字节复核兜底
         "file_verify": "skipped",
+        # P7.3：派生写入本轮只发布变了的产物；口径如实给在 write_verify 里
+        "write_verify": receipt.get("save_verify"),
         "space_ref": str(space.root),
         "space_id": space.space_id,
         "root_page_id": root_page_id,
@@ -499,12 +505,17 @@ def project_view(project: ProjectRef) -> dict[str, Any]:
     existing = _page_text(model, root_page_id)
     merged = merge_block(existing, PROJECT_VIEW_BLOCK, body)
     receipt = _substrate.write_page_text(
-        project.space_ref, page_id=root_page_id, text=merged
+        project.space_ref,
+        page_id=root_page_id,
+        text=merged,
+        model=model,
+        page_paths=_page_paths,
     )
     return {
         "status": "committed",
         "command": "project view",
         "file_verify": "skipped",
+        "write_verify": receipt.get("save_verify"),
         "project_id": project.project_id,
         "project_ref": str(project.root),
         "root_page_id": root_page_id,

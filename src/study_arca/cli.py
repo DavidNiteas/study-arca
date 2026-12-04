@@ -280,8 +280,12 @@ def cmd_project(args) -> int:
                 raise ProjectError("project new 需要 --title")
             payload = arca_ops.new_project(args.space_ref, title=args.title, slug=args.slug)
         elif args.action == "list":
-            # P7.1 读侧降档：只读清单不逐文件回读哈希
-            payload = arca_ops.list_projects(args.space_ref, verify_files=False)
+            # P7.1 读侧降档：只读清单不逐文件回读哈希（--deep 时改为全量重哈希）
+            payload = arca_ops.list_projects(
+                args.space_ref,
+                verify_files=bool(getattr(args, "deep", False)),
+                deep=bool(getattr(args, "deep", False)),
+            )
         elif args.action == "index":
             payload = views_mod.space_index(args.space_ref)
         elif args.action == "view":
@@ -303,7 +307,7 @@ def cmd_project(args) -> int:
             return 0
         elif args.action == "check":
             project = refs_mod.resolve_project(args.space_ref)
-            report = check_mod.check_project(project)
+            report = check_mod.check_project(project, deep=bool(getattr(args, "deep", False)))
             check_mod.print_report(report)
             _emit({"status": report["status"], "command": "project check", **report})
             return 1 if report["status"] == "fail" else 0
@@ -1965,6 +1969,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     project.add_argument("--title", default=None)
     project.add_argument("--slug", default=None, help="project_id 的 slug（缺省由标题派生）")
+    project.add_argument(
+        "--deep",
+        action="store_true",
+        default=False,
+        help=(
+            "`project check --deep` / `project list --deep`：强制逐文件重哈希，"
+            "忽略 .wiki/catalog.json 的 stat 命中（等价 SA_DEEP_VERIFY=1）"
+        ),
+    )
     project.set_defaults(func=cmd_project)
 
     migrate = sub.add_parser(

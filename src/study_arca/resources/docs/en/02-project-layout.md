@@ -57,12 +57,15 @@ Members list Spaces only. Discovery is explicit argument or nearest ancestor `ar
 ```text
 research/
 ├── .wiki/space.json          # carrier-layer Space identity
+├── .wiki/catalog.json        # derived verification cache (safe to delete; --deep rehashes all)
 ├── page.json                 # Space root page
 ├── index.md                  # human-readable index
 └── p-YYYYMMDD-slug/          # a Project Page subtree
 ```
 
 `sa space create` creates the directory, writes carrier metadata, and registers the member. `sa project index` refreshes the Space index. Spaces do not nest.
+
+`.wiki/catalog.json` is a **derived cache**: it records each file's last computed sha256 and `(size, mtime)`. Verification compares `(size, mtime)` first and skips re-reading unchanged bytes, so `sa project check` is stat-level by default (`file_verify: catalog` plus a `hash_at` window). That is not a lossless proof (mtimes can be forged); use `sa project check --deep` or `SA_DEEP_VERIFY=1` when you need hashes computed right now. Deleting the file is safe — the next full verification rebuilds it.
 
 ## Project: Page subtree + record.json
 

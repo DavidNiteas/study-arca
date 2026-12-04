@@ -81,11 +81,22 @@ def write_page_text(
     page_id: str,
     text: str,
     expected_revision: str | None = None,
+    model: Any = None,
+    page_paths: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """公开的受管正文写入（`_substrate.write_page_text` 的对外名字，W4「转正」）。"""
+    """公开的受管正文写入（`_substrate.write_page_text` 的对外名字，W4「转正」）。
+
+    `model`/`page_paths` 可传入调用方刚加载的模型（P7.3：省掉写入面的第二次全量 load；
+    失败封闭性由 `save_space` 的写前校验 + 增量判定兜底）。
+    """
 
     return _substrate.write_page_text(
-        space, page_id=page_id, text=text, expected_revision=expected_revision
+        space,
+        page_id=page_id,
+        text=text,
+        expected_revision=expected_revision,
+        model=model,
+        page_paths=page_paths,
     )
 
 
@@ -186,18 +197,27 @@ def write_body(
     space = _entity_space(entity)
     page_id = descriptor["page_id"]
     anchored = part in ANCHOR_PARTS
+    loaded_model = None
+    loaded_paths: Mapping[str, str] | None = None
     if descriptor["section"] is None:
         # 独立页：整页正文就是这个 part
         final_text = text if text.endswith("\n") or not text else text + "\n"
     else:
         title = _part_display_title(entity, card, part)
-        current = read_page_text(space, page_id)
+        # P7.3：读旧正文与写入共用一次 load（原来 read_page_text + write_page_text 各扫一遍）
+        loaded_model, loaded_paths = _substrate.load_model(space)
+        record = loaded_model.pages.get(page_id)
+        current = (
+            record.content if record is not None and isinstance(record.content, str) else ""
+        )
         final_text = _replace_section(current, part, title, text)
     receipt = write_page_text(
         space,
         page_id=page_id,
         text=final_text,
         expected_revision=expected_revision,
+        model=loaded_model,
+        page_paths=loaded_paths,
     )
     return {
         "kind": getattr(entity, "kind", card.get("schema")),

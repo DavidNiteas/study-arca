@@ -154,7 +154,8 @@ def _init_space_dir(root: Path, short_name: str, *, force: bool = False) -> Spac
 
 
 def _usable_model(space: SpaceRef) -> Any:
-    result = wiki_backend.load_space(str(space.root))
+    # P7.2：写路径的 load 也走目录缓存并顺手刷新（产品层显式开启派生缓存）
+    result = wiki_backend.load_space(str(space.root), catalog_write=True)
     if result.model is None or result.errors:
         detail = "; ".join(f"{item.code}: {item.message}" for item in result.errors[:5])
         raise ArcaError(f"Space 物理树不可用（{space.root}）：{detail}")
@@ -492,11 +493,15 @@ def list_projects(
     start: Path | None = None,
     cache_path: Path | None = None,
     verify_files: bool = True,
+    deep: bool = False,
 ) -> dict[str, Any]:
     """列出 Space 内带 `record.json` 的项目（只读；按 project_id 排序）。
 
     ``verify_files=False``：纯只读清单（`project list` / 视图）跳过逐文件哈希回读
     （P7.1 读侧降档）；结构错误、sidecar 统计不受影响。写路径与体检保持默认 True。
+
+    ``deep``（P7.2）：强制逐文件重哈希，忽略 `.wiki/catalog.json` 的 stat 命中。
+    回执的 `file_verify` 如实给出 `skipped` / `catalog` / `full` 与 `hash_at` 窗口。
 
     侧车约定（P2.4 承接 P2.1 初审 D4，白名单口径）：
 
@@ -522,9 +527,16 @@ def list_projects(
     unexpected_notices: list[dict[str, str]] = []
     structure_errors: list[dict[str, str]] = []
     model = None
+    verify_summary: dict[str, Any] | None = None
     if space.root.is_dir():
-        loaded = wiki_backend.load_space(str(space.root), verify_files=verify_files)
+        loaded = wiki_backend.load_space(
+            str(space.root),
+            verify_files=verify_files,
+            deep=deep,
+            catalog_write=True,
+        )
         model = loaded.model
+        verify_summary = loaded.file_verify
         for notice in loaded.notices:
             row = {"code": notice.code, "subject": notice.subject, "message": notice.message}
             if notice.code == "page_dir_unexpected_entry" and _is_sidecar_subject(notice.subject):
@@ -621,7 +633,10 @@ def list_projects(
             "unexpected": unexpected_notices,
         },
         "structure_errors": structure_errors,
-        "file_verify": "skipped" if not verify_files else "verified",
+        "file_verify": (verify_summary or {}).get(
+            "mode", "skipped" if not verify_files else "full"
+        ),
+        "file_verify_detail": verify_summary,
     }
 
 

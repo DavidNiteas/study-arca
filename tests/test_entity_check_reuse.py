@@ -25,7 +25,7 @@ class CheckProjectModelReuseTests(SessionWorkspaceTest):
                 template_id="stl-demo", title=f"会话 {index}", slug=f"s-{index}"
             )
         with patch.object(
-            _substrate, "load_model_lenient", wraps=_substrate.load_model_lenient
+            _substrate, "load_space_result", wraps=_substrate.load_space_result
         ) as spy:
             report = check_mod.check_project(self.project)
         self.assertEqual(spy.call_count, 1)

@@ -46,7 +46,7 @@ def require_space(space: Any) -> SpaceRef:
 
 
 def load_model(
-    space: SpaceRef, *, verify_files: bool = True
+    space: SpaceRef, *, verify_files: bool = True, deep: bool = False
 ) -> tuple[Any, dict[str, str]]:
     """加载 Space 模型 + 物理页目录映射；不可用即拒（不拿半套模型做业务写入）。
 
@@ -54,18 +54,47 @@ def load_model(
     File 的 `sha256/size` 取 manifest 声明值。写路径保持默认 True——写入前的
     `save_space` 会再从物理位置回读字节并比对声明（`_resolve_blobs`），任何不一致
     都在落盘前拒绝，所以读侧降档不改变写入的失败封闭性。
+
+    P7.2：`verify_files=True` 时走 `.wiki/catalog.json` 的 stat 级校验（命中不读字节）；
+    `deep=True` 或环境变量 `SA_DEEP_VERIFY=1` 强制全量重哈希。本层同时把本轮校验
+    结果登记进目录（`catalog_write=True`）——目录内容不变时不会写盘。
     """
 
     space = require_space(space)
-    result = wiki_backend.load_space(str(space.root), verify_files=verify_files)
+    result = load_space_result(space, verify_files=verify_files, deep=deep)
     if result.model is None or result.errors:
         detail = "; ".join(f"{item.code}: {item.message}" for item in result.errors[:5])
         raise SessionError(f"Space 物理树不可用（{space.root}）：{detail}")
     return result.model, dict(result.page_paths)
 
 
+def deep_verify_requested() -> bool:
+    """`SA_DEEP_VERIFY=1`：进程级全量校验逃生门（与 `project check --deep` 同效）。"""
+
+    return (os.environ.get("SA_DEEP_VERIFY") or "").strip().lower() in ("1", "true", "yes")
+
+
+def load_space_result(
+    space: SpaceRef, *, verify_files: bool = True, deep: bool = False
+) -> Any:
+    """承载层 `load_space` 的薄入口（带 P7.2 目录缓存口径），返回原始 `LoadResult`。
+
+    `catalog_write=True`：本轮结束后把校验结果写回 `.wiki/catalog.json`。产品层所有读
+    路径都从这里走，所以「首次 verify 全量建目录、之后 stat 命中」对用户是自动的；
+    目录内容不变时 `write_catalog` 不落盘，暖目录上的只读扫描仍然不改任何字节。
+    """
+
+    space = require_space(space)
+    return wiki_backend.load_space(
+        str(space.root),
+        verify_files=verify_files,
+        deep=bool(deep) or deep_verify_requested(),
+        catalog_write=True,
+    )
+
+
 def load_model_lenient(
-    space: SpaceRef, *, verify_files: bool = True
+    space: SpaceRef, *, verify_files: bool = True, deep: bool = False
 ) -> tuple[Any, dict[str, str], list[Any], list[Any]]:
     """**不抛异常**地加载（体检/只读视图用）：返回 `(model|None, page_paths, errors, notices)`。
 
@@ -74,11 +103,11 @@ def load_model_lenient(
     结构错误严重到产不出模型时 `model is None`，调用方据此降级。
 
     ``verify_files=False`` 仅限**只读视图**（P7.1 读侧降档）；`check` 必须保持默认
-    True——它存在的意义就是全量校验（含逐文件哈希）。
+    True——它存在的意义就是全量校验（含逐文件哈希，P7.2 起可用 `deep=True` 强制重算）。
     """
 
     space = require_space(space)
-    result = wiki_backend.load_space(str(space.root), verify_files=verify_files)
+    result = load_space_result(space, verify_files=verify_files, deep=deep)
     return (
         result.model,
         dict(result.page_paths),
@@ -93,16 +122,21 @@ def save_model(
     *,
     page_paths: Mapping[str, str],
     blobs: Mapping[str, bytes] | None = None,
-) -> None:
-    """全量物化（暂存-发布两阶段由承载层实现；本层只负责给全量输入）。"""
+    force: bool = False,
+) -> dict[str, Any] | None:
+    """增量物化（P7.3：只写字节变了的产物；暂存-发布两阶段由承载层实现）。
+
+    返回本轮写入口径摘要（`SaveResult.file_verify`），调用方可如实标注。
+    """
 
     space = require_space(space)
     try:
-        wiki_backend.save_space(
+        result = wiki_backend.save_space(
             model,
             str(space.root),
             page_paths=dict(page_paths),
             blobs=dict(blobs or {}),
+            force=force,
         )
     except AdapterRejected as exc:
         hints = "；".join(exc.hints) if getattr(exc, "hints", ()) else ""
@@ -110,6 +144,7 @@ def save_model(
         raise SessionError(f"实体落盘被拒绝：{exc.message}{suffix}") from exc
     except OSError as exc:
         raise SessionError(f"实体落盘失败：{exc}") from exc
+    return result.file_verify
 
 
 # ---------------------------------------------------------------------------
@@ -126,16 +161,25 @@ def write_page_text(
     page_id: str,
     text: str,
     expected_revision: str | None = None,
+    model: Any = None,
+    page_paths: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """受管改写一个 plain Page 的正文（`WriteContent` + 全量物化）。
+    """受管改写一个 plain Page 的正文（`WriteContent` + 增量物化）。
 
     这是**派生视图**的写入面：正文属呈现面，不是受管 File——手改 `index.md` 不报错
     （它就是 plain 页的正文权威），下一次受管刷新整体覆盖（命令重刷即覆盖）。
     `expected_revision` 非空即条件写：顶到别人改过的版本就 `revision_conflict` 拒绝。
+
+    P7.3：调用方（派生视图）通常**已经**加载过 Space，可把 `model`/`page_paths` 传进来
+    省掉第二次全量 load；安全性不因此下降——`save_space` 的增量判定只信「目录 stat+sha
+    命中」或「逐字节比较相同」，写前还按声明校验要写的字节（失败封闭性不变）。
     """
 
     space = require_space(space)
-    model, page_paths = load_model(space)
+    if model is None:
+        model, page_paths = load_model(space)
+    else:
+        page_paths = dict(page_paths or {})
     try:
         model, receipt = wiki_commands.apply_command(
             model,
@@ -148,7 +192,7 @@ def write_page_text(
         )
     except CommandRejected as exc:
         raise SessionError(f"Page 正文写入被拒绝（{page_id}）：{exc}") from exc
-    save_model(space, model, page_paths=page_paths)
+    summary = save_model(space, model, page_paths=page_paths)
     return {
         "page_id": page_id,
         "page_revision": getattr(
@@ -156,6 +200,7 @@ def write_page_text(
         ) or getattr(receipt, "model_revision", None),
         "content_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
         "content_bytes": len(text.encode("utf-8")),
+        "save_verify": summary,
     }
 
 

@@ -408,6 +408,7 @@ def check_entity(
     model: Any = _MISSING,
     page_paths: Mapping[str, str] | None = None,
     space_note: str = "",
+    deep: bool = False,
 ) -> dict[str, Any]:
     """单实体体检：返回 `{kind, entity_id, status, checks[]}`（只读，不打印）。
 
@@ -424,7 +425,7 @@ def check_entity(
         if project is not None:
             try:
                 model, page_paths, errors, _notices = _substrate.load_model_lenient(
-                    project.space_ref
+                    project.space_ref, deep=deep
                 )
                 if errors:
                     space_note = (
@@ -480,8 +481,13 @@ def check_entity(
 # ---------------------------------------------------------------------------
 
 
-def check_project(project: ProjectRef) -> dict[str, Any]:
-    """遍历项目下四级实体逐个体检，给汇总（只读）。"""
+def check_project(project: ProjectRef, *, deep: bool = False) -> dict[str, Any]:
+    """遍历项目下四级实体逐个体检，给汇总（只读）。
+
+    `deep=True`（P7.2）：强制逐文件重哈希（忽略 `.wiki/catalog.json` 的 stat 命中），
+    用于「我要一份当场算出来的证明」的场合；默认走 stat 目录（回执 `file_verify`
+    如实标 `catalog` 与 `hash_at`，不是无损证明）。
+    """
 
     if not isinstance(project, ProjectRef):
         raise SessionError(f"project 必须是 ProjectRef：{project!r}")
@@ -491,10 +497,14 @@ def check_project(project: ProjectRef) -> dict[str, Any]:
     space_item: dict[str, Any]
     errors: list[Any]
     notices: list[Any]
+    verify_summary: dict[str, Any] | None = None
     try:
-        model, page_paths, errors, notices = _substrate.load_model_lenient(
-            project.space_ref
-        )
+        result = _substrate.load_space_result(project.space_ref, deep=deep)
+        verify_summary = result.file_verify
+        model = result.model
+        page_paths = dict(result.page_paths)
+        errors = list(result.errors)
+        notices = list(result.notices)
     except SessionError as exc:  # pragma: no cover - 防御
         errors, notices = [], []
         space_item = _item("space_model", "P1.x", "fail", str(exc))
@@ -534,7 +544,7 @@ def check_project(project: ProjectRef) -> dict[str, Any]:
                     }
                 )
                 continue
-            rows.append(check_entity(ref, model=model, page_paths=page_paths))
+            rows.append(check_entity(ref, model=model, page_paths=page_paths, deep=deep))
 
     counts = {status: 0 for status in STATUS_ORDER}
     by_kind: dict[str, dict[str, int]] = {}
@@ -554,6 +564,7 @@ def check_project(project: ProjectRef) -> dict[str, Any]:
         "counts": counts,
         "by_kind": by_kind,
         "space": space_item,
+        "file_verify": verify_summary,
         "entities": rows,
     }
 

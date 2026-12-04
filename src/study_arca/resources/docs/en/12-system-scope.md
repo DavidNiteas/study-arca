@@ -38,6 +38,8 @@ Human ↔ general-purpose agent ↔ Study Arca protocols, skills, and sa control
 
 Distinguish integrated public tool, project-level validated adaptation, and unavailable/unverified capability. Record dependencies, validation time, entry point, failure mode, and fallback. A single successful run does not prove universal support.
 
+Space content checks run through `sa project check` (entities + Space model). The default is **stat-level verification**: `.wiki/catalog.json` records each file's last computed sha256 with `(size, mtime)`; unchanged files are not re-read, and the receipt reports `file_verify: catalog` with a `hash_at` window. The consistency level stays `mixed` — it is not upgraded by the cache. Use `sa project check --deep` (or `project list --deep`, or `SA_DEEP_VERIFY=1`) when you need hashes computed right now. Hand edits change mtime/size and are always re-hashed.
+
 `sa doctor` (`sa.doctor/1`) checks Python, forge/wiki importability, console entry points, packaged resource counts (templates/docs/skills), optional extras (`[docx]` `[pptx]` `[preview]`), and injected skill drift. It exits 1 on FAIL; a source checkout without an installed distribution is only a WARN.
 
 ## Boundary

@@ -1564,5 +1564,72 @@ forge/wiki 未登记；`build.py verify` 不校验该字段（成员版本另从
 留给经理。注意：`federation.json` 的 `test.argv` 切 `pytest -n auto` 后，缺这两个包的
 环境会直接失败，故**安装前置**必须与 argv 切换同批生效。
 
+## P7.2 + P7.3 · 校验目录缓存 + 增量写（2026-12-04，dsf-autodl 干事）
 
+### D-82 `.wiki/catalog.json` 是派生缓存，写回由产品层显式开启
 
+`load_space` 新增 `catalog_write: bool = False`（默认关）、`deep: bool = False`；产品层
+（`entity/_substrate.load_space_result` / `list_projects`）传 `catalog_write=True`。
+理由：契约 §12.1 写着「扫描默认只读」，库层默认不得在读取时落盘；而缓存对产品是纯收益，
+由产品显式开启。目录内容不变时 `write_catalog` **不写盘**（比较规范字节），所以暖目录上的
+只读扫描仍然一个字节都不改（wiki 护栏 `test_catalog_warm_read_does_not_rewrite_anything`、
+arca 护栏 `ReadOnlyViewTests` 都钉这一点）。`save_space` 自己维护目录（写路径本来就落盘）。
+
+目录格式 `wiki-catalog/v1`：`{path, size, mtime_ns, sha256, verified_at}` 逐文件 + schema 注释。
+放在 `.wiki/` 下（`scan_page_dirs` 跳过 `.wiki/`，不会被当页面目录），并加进 Space 默认
+`.gitignore` 模板（含本机 mtime_ns，跨机器无意义；既有 Space 的 `.gitignore` 不覆盖）。
+
+### D-83 stat 缓存**不是无损证明**：口径标签与已知缺口
+
+- 命中 = `(size, mtime_ns)` 与目录一致 → 信任目录记的 sha256，**不是**「刚刚验证过」。
+  回执 `file_verify` 给 `mode`（`catalog`/`full`/`skipped`）、`hits`、`hashed`、`hash_at`
+  （命中项真实算哈希的最旧/最新时间，UTC）与一句「mtime 可伪造」的说明。
+- 一致性等级不变（仍是 `mixed`，本批不升级任何等级）。
+- **已知缺口（如实登记）**：同长度改写 + 把 mtime 改回去的篡改，默认 `check`/`list`
+  看不见（只核 stat）。逃生门：`project check --deep`、`project list --deep`、
+  环境变量 `SA_DEEP_VERIFY=1` 强制全量重哈希。护栏
+  `test_deep_catches_tamper_with_mtime_restored`（wiki）钉「浅看漏、深查必中」。
+- 普通手改（编辑器保存 → mtime/大小变）一定重算，`file_hash_mismatch` 照旧报。
+
+### D-84 任务书写「doctor 加 `--deep`」，实际落在 `project check --deep`
+
+`sa doctor` 是**环境体检**（Python/依赖/console 入口/资源/skill 漂移），根本不加载 Space——
+给它加一个不接任何逻辑的 `--deep` 是假能力。因此把逃生门放在真正做全量校验的命令上：
+`project check --deep`、`project list --deep`，以及进程级 `SA_DEEP_VERIFY=1`（任何走
+`_substrate` 的 load 都生效）。若将来 doctor 增加 Space 体检项，再把 `--deep` 透传即可。
+
+### D-85 增量写改变了 `published` 的口径（新增 `skipped`），并调整 8 处既有测试
+
+- `save_space(force=False)`（默认）只暂存/发布/回读**字节变了**的产物；`SaveResult.published`
+  = 真正发布的路径，新增 `SaveResult.skipped` = 判定为「磁盘已是目标字节」的路径。
+  `prune` / `stale` 判定仍以**模型全量产物**为基准（跳过项不会被当成多余）。
+  契约 §12.2「最后校验整组后像」的前提写进了 `save_space` docstring：发布过的逐项回读；
+  跳过项依赖「目录 stat+sha 命中」或「逐字节比较相同」（`file_verify` 如实给出）。
+  前提不成立的调用方用 `force=True`（新增；修复/排障逃生门，等价旧的全量重写）。
+- `project view`/`project index` 的 JSON 增加 `write_verify`（本轮写入口径）。
+- **测试调整**（语义变了，不是为了让测试变绿）：
+  - wiki `test_backend` 的 5 处失败注入/发布顺序测试改用 `force=True`：标准夹具树本身就是
+    规范字节，增量写下它们是 no-op，`force=True` 才保留「全量发布中途失败」的原意；
+  - wiki `test_conditional_write::test_fs_save_space_rejects_stale_expected_sha`：正确前像
+    的覆盖测试先制造一次外部改动（否则无可写），并新增「再次调用 = 0 发布」断言；
+  - arca `test_entity_check_reuse::test_check_project_loads_space_once`：`check_project`
+    改用 `load_space_result`（要拿 `file_verify` 口径），spy 目标随之改名，断言仍是「只加载一次」；
+  - wiki `test_adapter_architecture`：adapter 依赖白名单补 `datetime`（`verified_at` 需要
+    UTC 时间戳；仍只允许 stdlib + core）。
+- **缺字节自愈保留**：磁盘上不存在 → 无条件重写（自愈语义不变，护栏 `test_save_missing_file_is_rewritten`）。
+- **失败封闭性不降**：要写的 File 仍与声明的 sha256/size 逐一校验，不符即 `invalid_tree`
+  （护栏 `test_save_still_refuses_tampered_blob`）。
+
+### D-86 `write_page_text` 复用已加载模型（D-78 的可选前置转为默认）
+
+派生视图（`project view` / `project index`）本来已经加载过 Space，写入面又做了一次全量
+严格 load。P7.3 起 `write_page_text(..., model=..., page_paths=...)` 允许复用：**安全性由
+`save_space` 的增量判定承担**——跳过项只信「目录 stat+sha 命中」或「逐字节比较相同」，
+要写的字节写前照旧按声明校验。实测 `project view` 10.7s→1.27s（P7.1 未竟的 <1.5s 达成）。
+
+### D-87 `.wiki/space.json` 无 revision 字段 → no-op 不会脏（自查结论）
+
+任务书要求自查「若 revision 每次自增导致 space.json 永远 dirty 是否该修」。核实结论：
+**不存在该问题**——`space.json` 只含 `schema/space_id/root_page_id/default_content_profile`，
+模型 `revision` 是 load 时由内容派生、不落盘（D-P13-4/P19-4）。因此 no-op save 的
+`space.json` 与磁盘逐字节相同 → 被增量判定跳过（护栏 `test_save_noop_publishes_and_touches_nothing`）。
