@@ -23,7 +23,7 @@ from typing import Any
 
 from .. import refs
 from .alias import AliasError, AliasTable
-from .fold import FoldError, ledger_entries_by_label, ledger_folded_file_ids
+from .fold import FoldError, load_fold_ledger
 from .report import validate_report
 
 VERIFY_SCHEMA = "study_arca.migration-verify/1"
@@ -104,6 +104,111 @@ def _file_index(project_root: Path) -> dict[str, tuple[Path, str]]:
             if isinstance(entry, dict) and entry.get("file_id") and entry.get("path"):
                 index[entry["file_id"]] = (page_dir, entry["path"])
     return index
+
+
+def _find_file(project_root: Path, filename: str) -> Path | None:
+    """按文件名在项目内定位受管文件（``--restore`` 会重新 mint file_id，需按名兜底）。"""
+
+    for candidate in project_root.rglob(filename):
+        if candidate.is_file() and candidate.parent.name == "files":
+            return candidate
+    return None
+
+
+def _resolve_fixture_project(fixture_root: Path, *candidates: Any) -> str | None:
+    """在 fixtures 根里解析 fixture 项目目录名（候选按序取第一个真实存在的目录）。
+
+    折叠登记历史上可能写的是 Space ``project_id``（``p-…``）而 fixtures 目录名是 v0
+    项目 id（报告 ``v0_project_id``，如 ``MetaEngine-checkpoint-report-20261103``）。
+    这里不再假设单一口径，而是按「目录真实存在」解析，兼容两种历史写法。
+    """
+
+    seen: set[str] = set()
+    for candidate in candidates:
+        if not isinstance(candidate, str) or not candidate or candidate in seen:
+            continue
+        seen.add(candidate)
+        if (fixture_root / candidate).is_dir():
+            return candidate
+    return None
+
+
+def _verify_preserved_bytes(
+    row: dict,
+    *,
+    project_root: Path,
+    file_index: dict[str, tuple[Path, str]],
+    fixture: Path | None,
+    v0_id: str,
+    sample: int,
+    check_report_sha: bool = True,
+) -> tuple[list[str], int, int]:
+    """按报告行验 preserved zip/manifest 字节（未折叠态）。
+
+    返回 ``(问题列表, 抽检条数, 跳过条数)``。``file_id`` 定位失败时按 ``archive``
+    文件名兜底（``sa migrate fold --restore`` 重新 mint file_id、但保留同名 zip/manifest）。
+    未折叠 Space 的正常路径仍走 ``file_id``（与 1.0.2 语义一字不差，兜底只在失败时触发）。
+
+    ``check_report_sha``：报告行曾标注 folded（已从折叠态回填）时为 ``False``——此时
+    字节是按重建路径再来的一份，报告 sha 是「折叠前原字节」的时点值，逐值相等在语义上
+    不该成立；改验「回填树自洽」（zip 存在 + manifest 可读 + manifest.sha == zip digest），
+    而不是拿回归字节去比原 sha。未折叠 Space 的正常路径保持 ``True``（严格逐值比对）。
+    """
+
+    bad: list[str] = []
+    checked = 0
+    skipped = 0
+    label = row.get("label")
+    archive = row.get("archive")
+    located = file_index.get(row.get("file_id"))
+    if located is None and archive:
+        found = _find_file(project_root, str(archive))
+        if found is not None:
+            located = (found.parent.parent, found.name)
+    if located is None:
+        bad.append(f"{label}:zip-missing")
+        return bad, checked, skipped
+    page_dir, relative = located
+    zip_path = page_dir / "files" / relative
+    if not zip_path.is_file():
+        bad.append(f"{label}:zip-path-missing")
+        return bad, checked, skipped
+    digest = _sha256_file(zip_path)
+    if check_report_sha and digest != row.get("sha256"):
+        bad.append(f"{label}:zip-sha")
+    manifest_located = file_index.get(row.get("manifest_file_id"))
+    if manifest_located is None and isinstance(archive, str) and archive.endswith(".zip"):
+        found = _find_file(project_root, archive[: -len(".zip")] + ".manifest.json")
+        if found is not None:
+            manifest_located = (found.parent.parent, found.name)
+    if manifest_located is None:
+        bad.append(f"{label}:manifest-missing")
+        return bad, checked, skipped
+    manifest_path = manifest_located[0] / "files" / manifest_located[1]
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        bad.append(f"{label}:manifest-unreadable")
+        return bad, checked, skipped
+    if manifest.get("sha256") != digest:
+        bad.append(f"{label}:manifest-zip-sha")
+    entries = manifest.get("entries") or []
+    source_root = Path(str(manifest.get("source_root") or ""))
+    if not source_root.is_dir():
+        if fixture is not None:
+            source_root = fixture / str(v0_id)
+        else:
+            return bad, checked, len(entries)
+    step = max(1, len(entries) // max(1, sample))
+    for entry in entries[::step][: max(1, sample)]:
+        source = source_root / str(manifest.get("source_dir") or "") / entry["path"]
+        checked += 1
+        if not source.is_file():
+            skipped += 1
+            continue
+        if _sha256_file(source) != entry.get("sha256"):
+            bad.append(f"{label}:entry-sha:{entry.get('path')}")
+    return bad, checked, skipped
 
 
 def verify_report(
@@ -187,11 +292,32 @@ def verify_report(
         entity_paths = _entity_paths(project_root)
         file_index = _file_index(project_root)
         try:
-            folded_entries = ledger_entries_by_label(project_root)
-            folded_ids = ledger_folded_file_ids(project_root)
+            fold_ledger = load_fold_ledger(project_root)
+            folded_entries = {
+                str(entry.get("label")): entry
+                for entry in (fold_ledger or {}).get("entries") or ()
+                if isinstance(entry, dict) and entry.get("label")
+            }
+            folded_ids = {
+                str(entry.get("file_id"))
+                for entry in folded_entries.values()
+                if entry.get("file_id")
+            }
+            folded_archives = {
+                str(entry.get("archive"))
+                for entry in folded_entries.values()
+                if entry.get("archive")
+            }
+            folded_shas = {
+                str(entry.get("sha256"))
+                for entry in folded_entries.values()
+                if entry.get("sha256")
+            }
             fold_error = None
         except FoldError as exc:
+            fold_ledger = None
             folded_entries, folded_ids = {}, set()
+            folded_archives, folded_shas = set(), set()
             fold_error = str(exc)
         reconciliation = project.get("reconciliation") or {}
         project_legacy = project.get("project_legacy") or {}
@@ -236,16 +362,35 @@ def verify_report(
                     f"{len(keys)} 条，唯一键 {len(set(keys))}",
                 )
             )
+            # 折叠/回填兜底用口径：报告里「原 file_id → 归档名」与物理树里现存的文件名。
+            report_archives = {
+                str(row["file_id"]): str(row["archive"])
+                for row in (project.get("preserved") or [])
+                if row.get("file_id") and row.get("archive")
+            }
+            file_names = {Path(rel).name for _page_dir, rel in file_index.values()}
             bad: list[str] = []
+            folded_alias = 0
             for entry in table.entries:
                 ref = entry.get("new_ref")
                 if entry.get("kind") == "project":
                     ok = ref == project_id
-                elif entry.get("kind") == "preserved" and (
-                    entry.get("folded") or ref in folded_ids
-                ):
-                    # 1.0.2：preserved 字节已折叠外置 → 解析目标是 folded 登记里的原 FileId
-                    ok = ref in folded_ids
+                elif entry.get("kind") == "preserved":
+                    # preserved 字节的解析目标：字节仍在（file_index）、或已折叠外置
+                    # （登记 file_id / 同 archive / 同 sha）、或 restore 回填后同名 zip 已重建
+                    # （file_id 已重 mint，按报告「原 file_id → 归档名」映射到现存文件）。
+                    is_folded = bool(entry.get("folded") or ref in folded_ids)
+                    ok = ref in file_index or ref in folded_ids
+                    if not ok and is_folded:
+                        ok = bool(
+                            (entry.get("archive") and entry.get("archive") in folded_archives)
+                            or (entry.get("sha256") and entry.get("sha256") in folded_shas)
+                        )
+                    if not ok:
+                        archive = report_archives.get(str(ref))
+                        ok = bool(archive and archive in file_names)
+                    if ok and is_folded:
+                        folded_alias += 1
                 elif isinstance(ref, str) and ref.startswith(_ENTITY_PREFIXES):
                     ok = ref in entity_paths
                 else:
@@ -257,7 +402,12 @@ def verify_report(
                     "L1",
                     f"alias_resolve:{v0_id}",
                     "ok" if not bad else "fail",
-                    f"{len(table)} 条全部可解析" if not bad else f"{len(bad)} 条不可解析：{bad[:5]}",
+                    (
+                        f"{len(table)} 条全部可解析"
+                        + (f"（{folded_alias} 条 folded 走登记）" if folded_alias else "")
+                        if not bad
+                        else f"{len(bad)} 条不可解析：{bad[:5]}"
+                    ),
                 )
             )
 
@@ -378,24 +528,67 @@ def verify_report(
         skipped_entries = 0
         checked_entries = 0
         folded_count = 0
-        for row in preserved:
-            label = row.get("label")
-            file_id = row.get("file_id")
-            ledger_entry = folded_entries.get(str(label))
-            if row.get("folded") or ledger_entry is not None:
-                # 1.0.2 折叠态：字节已外置，不验 zip；验登记存在性 + fixtures 锚点引用。
-                folded_count += 1
+        remint: list[str] = []
+        ledger_present = fold_ledger is not None
+        if ledger_present:
+            # ---- 折叠态：验「登记内部一致性 + fixtures 锚点 + 树清单不吞树」。
+            # 不再拿报告 file_id/sha 与登记逐值比对——restore 会重新 mint file_id、
+            # 且 include 子集树重建后 sha 会变（时点错位），这两类差异只作信息记录。
+            ledger_labels = set(folded_entries)
+            for row in preserved:
+                label = str(row.get("label"))
+                if label not in ledger_labels:
+                    # 防折叠吞树：报告里的每棵树都必须在折叠登记里有对应条目。
+                    preserved_bad.append(f"{label}:fold-tree-missing")
+            for row in preserved:
+                label = str(row.get("label"))
+                ledger_entry = folded_entries.get(label)
                 if ledger_entry is None:
-                    preserved_bad.append(f"{label}:fold-registration-missing")
+                    if row.get("folded"):
+                        preserved_bad.append(f"{label}:fold-registration-missing")
+                    else:
+                        # 部分折叠（该树未折叠、字节仍在）→ 回落到字节核验。
+                        bad, checked, skipped = _verify_preserved_bytes(
+                            row,
+                            project_root=project_root,
+                            file_index=file_index,
+                            fixture=fixture,
+                            v0_id=v0_id,
+                            sample=sample,
+                        )
+                        preserved_bad.extend(bad)
+                        checked_entries += checked
+                        skipped_entries += skipped
                     continue
+                folded_count += 1
+                missing_fields = [
+                    field
+                    for field in ("archive", "sha256", "size", "file_count", "reconstruct")
+                    if ledger_entry.get(field) in (None, "")
+                ]
+                if missing_fields:
+                    preserved_bad.append(
+                        f"{label}:fold-registration-incomplete:{'+'.join(missing_fields)}"
+                    )
                 if row.get("file_id") and ledger_entry.get("file_id") != row.get("file_id"):
-                    preserved_bad.append(f"{label}:fold-file-id")
-                if row.get("sha256") and ledger_entry.get("sha256") != row.get("sha256"):
-                    preserved_bad.append(f"{label}:fold-sha")
+                    remint.append(label)
+                elif row.get("sha256") and ledger_entry.get("sha256") != row.get("sha256"):
+                    remint.append(label)
                 if fixture is not None:
-                    fixture_project = ledger_entry.get("fixture_project") or v0_id
-                    if not (fixture / str(fixture_project)).is_dir():
+                    fixture_project = _resolve_fixture_project(
+                        fixture,
+                        ledger_entry.get("fixture_project"),
+                        v0_id,
+                        project_id,
+                    )
+                    if fixture_project is None:
                         anchor_bad.append(f"{label}:fixture-project-missing")
+                    else:
+                        source_dir = ledger_entry.get("source_dir")
+                        if source_dir and not (
+                            fixture / fixture_project / str(source_dir)
+                        ).is_dir():
+                            anchor_bad.append(f"{label}:fixture-source-missing")
                     anchor = ledger_entry.get("fixtures_anchor") or {}
                     manifest_file = anchor.get("manifest_file")
                     manifest_sha = anchor.get("manifest_sha256")
@@ -406,47 +599,28 @@ def verify_report(
                         elif _sha256_file(manifest_path) != manifest_sha:
                             anchor_bad.append(f"{label}:fixtures-manifest-sha")
                 continue
-            located = file_index.get(file_id)
-            if located is None:
-                preserved_bad.append(f"{label}:zip-missing")
-                continue
-            page_dir, relative = located
-            zip_path = page_dir / "files" / relative
-            if not zip_path.is_file():
-                preserved_bad.append(f"{label}:zip-path-missing")
-                continue
-            digest = _sha256_file(zip_path)
-            if digest != row.get("sha256"):
-                preserved_bad.append(f"{label}:zip-sha")
-            manifest_located = file_index.get(row.get("manifest_file_id"))
-            if manifest_located is None:
-                preserved_bad.append(f"{label}:manifest-missing")
-                continue
-            manifest_path = manifest_located[0] / "files" / manifest_located[1]
-            try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-                preserved_bad.append(f"{label}:manifest-unreadable")
-                continue
-            if manifest.get("sha256") != digest:
-                preserved_bad.append(f"{label}:manifest-zip-sha")
-            entries = manifest.get("entries") or []
-            source_root = Path(str(manifest.get("source_root") or ""))
-            if not source_root.is_dir():
-                if fixture is not None:
-                    source_root = fixture / str(v0_id)
-                else:
-                    skipped_entries += len(entries)
-                    continue
-            step = max(1, len(entries) // max(1, sample))
-            for entry in entries[::step][: max(1, sample)]:
-                source = source_root / str(manifest.get("source_dir") or "") / entry["path"]
-                checked_entries += 1
-                if not source.is_file():
-                    skipped_entries += 1
-                    continue
-                if _sha256_file(source) != entry.get("sha256"):
-                    preserved_bad.append(f"{label}:entry-sha:{entry.get('path')}")
+        else:
+            # ---- 未折叠 / 已回填态：按报告验字节（与 1.0.2 一字不差；file_id 定位失败
+            # 时按 archive 名兜底，覆盖「fold→restore 后重 mint file_id」的时点错位）。
+            for row in preserved:
+                label = str(row.get("label"))
+                stale_folded = bool(row.get("folded"))
+                bad, checked, skipped = _verify_preserved_bytes(
+                    row,
+                    project_root=project_root,
+                    file_index=file_index,
+                    fixture=fixture,
+                    v0_id=v0_id,
+                    sample=sample,
+                    check_report_sha=not stale_folded,
+                )
+                # 报告标注 folded 但登记已清（restore 后）且字节也没找到 → 才是真缺口；
+                # 字节找到时按「回填树自洽」判（不再拿回归字节比折叠前原 sha）。
+                if stale_folded and any(item.endswith(":zip-missing") for item in bad):
+                    bad = [f"{label}:fold-registration-missing"]
+                preserved_bad.extend(bad)
+                checked_entries += checked
+                skipped_entries += skipped
         layers["L3"].append(
             _item(
                 "L3",
@@ -455,7 +629,8 @@ def verify_report(
                 if preserved_bad
                 else ("warn" if skipped_entries or anchor_bad else "ok"),
                 f"{len(preserved)} 棵树；抽检 {checked_entries} 条"
-                + (f"；已折叠 {folded_count} 棵（验登记+fixtures 锚点）" if folded_count else "")
+                + (f"；已折叠 {folded_count} 棵（验登记自洽+fixtures 锚点+树清单）" if folded_count else "")
+                + (f"；{len(remint)} 棵 file_id/sha 已在 restore 后重 mint（信息性）" if remint else "")
                 + (f"；跳过 {skipped_entries}" if skipped_entries else "")
                 + (f"；{len(preserved_bad)} 个不符" if preserved_bad else "")
                 + (f"；{len(anchor_bad)} 个锚点异常" if anchor_bad else "")
@@ -464,6 +639,7 @@ def verify_report(
                 anchor_bad=anchor_bad[:5],
                 folded=folded_count,
                 skipped_entries=skipped_entries,
+                reminted=remint[:5],
             )
         )
 

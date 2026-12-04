@@ -195,6 +195,118 @@ class PreservedFoldTests(SessionWorkspaceTest):
         ]
         assert any("fold-registration-missing" in entry for entry in bad)
 
+    def _write_ledger(self, ledger: dict) -> None:
+        path = self.project_root / "files" / FOLD_FILENAME
+        path.write_text(json.dumps(ledger, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def test_verify_ok_on_folded_space_with_unannotated_old_report(self):
+        # 场景 A：fold 后直接用旧报告（未标注 folded）verify → 折叠登记存在即走登记校验。
+        fold_preserved(self.project.space_ref)
+        assert load_fold_ledger(self.project_root) is not None
+
+        verified = verify_report(self._report(), fixture_root=self.fixtures)
+        assert verified["status"] == "ok", json.dumps(verified["layers"], ensure_ascii=False)
+        l3 = next(layer for layer in verified["layers"] if layer["id"] == "L3")
+        preserved_item = next(
+            item for item in l3["checks"] if item["name"].startswith("preserved_bytes:")
+        )
+        assert preserved_item["folded"] == 1
+
+    def test_verify_ok_after_restore_with_stale_folded_report(self):
+        # 场景 B：fold → restore → 旧报告（仍标注 folded、file_id 是 fold 前）verify → ok。
+        report_path = self.root / "migration-report.json"
+        report_path.write_text(
+            json.dumps(self._report(), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        fold_preserved(self.project.space_ref, report=report_path)
+        annotated = json.loads(report_path.read_text(encoding="utf-8"))
+        assert annotated["projects"][0]["preserved"][0]["folded"] is True
+        stale_file_id = annotated["projects"][0]["preserved"][0]["file_id"]
+
+        restored = restore_preserved(self.project.space_ref, fixture_root=self.fixtures)
+        assert restored["status"] == "restored", restored
+        assert load_fold_ledger(self.project_root) is None
+        # restore 重新 mint file_id：回填之后 file_id 与报告里的旧 id 不同
+        from study_arca.migrate.alias import AliasTable
+
+        current = AliasTable.load(self.project).get(
+            "outputs-legacy", "o-x", kind="preserved"
+        )
+        assert current is not None
+
+        verified = verify_report(annotated, fixture_root=self.fixtures)
+        assert verified["status"] == "ok", json.dumps(verified["layers"], ensure_ascii=False)
+        # 旧 file_id 已不在物理树，但同 zip/sha 的字节已回填 → 仍判 ok（时点错位不误伤）
+        assert stale_file_id == self.preserved["file_id"]
+
+    def test_verify_rejects_dropped_ledger_tree(self):
+        # 场景 D：折叠登记被删掉一棵树 → verify 必须 fail（防折叠吞树护栏）。
+        fold_preserved(self.project.space_ref)
+        ledger = load_fold_ledger(self.project_root)
+        assert ledger is not None and len(ledger["entries"]) == 1
+        ledger["entries"] = []
+        self._write_ledger(ledger)
+
+        missing = verify_report(self._report(), fixture_root=self.fixtures)
+        assert missing["status"] == "fail"
+        bad = [
+            entry
+            for layer in missing["layers"]
+            for item in layer["checks"]
+            for entry in (item.get("bad") or [])
+        ]
+        assert any("fold-tree-missing" in entry for entry in bad)
+
+    def test_folded_alias_resolves_via_archive_after_refile(self):
+        # 场景 ①：restore 重新 mint 后别名 new_ref 与登记 file_id 不同，但 archive 一致 → 可解析。
+        fold_preserved(self.project.space_ref)
+        ledger = load_fold_ledger(self.project_root)
+        assert ledger is not None
+        entry = ledger["entries"][0]
+        entry["file_id"] = "file_00000000000000000000000000"
+        entry["sha256"] = "0" * 64
+        self._write_ledger(ledger)
+
+        verified = verify_report(self._report(), fixture_root=self.fixtures)
+        assert verified["status"] == "ok", json.dumps(verified["layers"], ensure_ascii=False)
+        l1 = next(layer for layer in verified["layers"] if layer["id"] == "L1")
+        alias_item = next(
+            item for item in l1["checks"] if item["name"].startswith("alias_resolve:")
+        )
+        assert alias_item["status"] == "ok"
+        assert "folded 走登记" in alias_item["detail"]
+
+    def test_fold_registers_real_fixtures_dir_name_and_verify_resolves(self):
+        # 场景 ③：fixture 项目目录名 = 报告 v0_project_id（≠ Space project_id）时登记须写真实目录名。
+        fixtures = self.root / "fixtures-v0"
+        fixture_project = fixtures / "v0-custom-name"
+        source = fixture_project / "src"
+        (source / "sub").mkdir(parents=True)
+        (source / "top.md").write_text("custom\n", encoding="utf-8")
+        (source / "sub" / "data.json").write_text('{"b": 2}', encoding="utf-8")
+        preserve_tree(
+            self.project, "src", label="v0-report", source_root=fixture_project
+        )
+
+        report = self._report()
+        report["projects"][0]["v0_project_id"] = "v0-custom-name"
+        report_path = self.root / "migration-report.json"
+        report_path.write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        fold_preserved(
+            self.project.space_ref, report=report_path, fixture_root=fixtures
+        )
+        ledger = load_fold_ledger(self.project_root)
+        assert ledger is not None
+        assert ledger["entries"][0]["fixture_project"] == "v0-custom-name"
+
+        # 即便登记写成 Space project_id 的旧口径，verify 也能按 v0 目录名解析到真实锚点。
+        ledger["entries"][0]["fixture_project"] = self.project.project_id
+        self._write_ledger(ledger)
+        verified = verify_report(report, fixture_root=fixtures)
+        assert verified["status"] == "ok", json.dumps(verified["layers"], ensure_ascii=False)
+
     def test_restore_rebuilds_from_fixtures_and_clears_registration(self):
         fold_preserved(self.project.space_ref)
         assert not self.archive.exists()

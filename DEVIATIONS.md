@@ -1756,3 +1756,46 @@ check` fail 0 / warn 0（`preserved_fold` 记 skipped）。见 `tests/test_migra
 - `federation.json` 的 `provides.version`（arca）与 pin 由经理在提交后更新（本批按交付协
   议不跑任何 git 命令）。
 
+
+
+## 1.0.3 维护批（2026-12-05，deepseek 乘员）
+
+### D-96 folded alias 解析扩成四路兜底
+
+- `verify.alias_resolve` 对 preserved 条目：file_id 在折叠登记 / 字节仍在本体 / 同 archive 在登记 /
+  同 sha 在登记 / restore 后同名 zip 已重建（按报告「原 file_id → 归档名」映射现存文件）任一成立即
+  可解析，标注 folded。原因：restore 会重新 mint file_id，旧报告与登记/物理树的 file_id 不再一一相等。
+- 未折叠 alias 走原语义，行为不变（`test_migrate_material_guard` / `test_migrate_real` 全绿覆盖）。
+
+### D-97 L3 folded 比对改为「登记内部一致性 + 锚点 + 树清单」
+
+- 去掉「报告 file_id/sha == 登记 file_id/sha」逐值比对（时点错位语义下不该成立）；改为登记字段自洽
+  （archive/sha256/size/file_count/reconstruct）+ `_fixtures/<fixture_project>/<source_dir>` 可解析
+  + 报告树清单 ⊆ 登记树清单（防折叠吞树）。file_id/sha 差异只在 detail 记信息性重 mint。
+
+### D-98 回填态（报告标 folded、登记已清）改验「回填树自洽」
+
+- 报告行标 folded 但折叠登记不存在、且字节已在 Space：验 zip 存在 + manifest 可读 +
+  manifest.sha == zip digest，不拿回归字节比折叠前原 sha；字节也没找到才判 `fold-registration-missing`。
+- 未折叠 Space（报告行未标 folded）保持 1.0.2 严格逐值比 zip sha，行为不变。
+
+### D-99 fixture_project 口径统一
+
+- `fold` 写登记时按候选（报告 v0_project_id → Space project_id）取 fixtures 根下**真实存在**的目录名，
+  解析不到留空（不伪造）；`verify` / `restore` 读取侧同样按目录存在性解析候选，兼容写成 project_id 的
+  旧登记（MetaEngine 旧登记即为 project_id，verify 现可按报告 v0_project_id 解析到真实锚点）。
+
+### D-100 1.0.3 版本与发布链同步
+
+- 三包 `pyproject version` / `__version__` → `1.0.3`；`federation.json` provides.version（arca）→ 1.0.3；
+  wiki SKILL 徽标重渲染（`tool_version` 1.0.3）；wiki/forge 版本字面量测试同步。
+- `python build.py release --version 1.0.3` → 17/17 PASS；产物 `.tmp/release/1.0.3/`（不传 PyPI）。
+- pin 由经理提交后刷新（本批未运行任何手动 git 命令）。
+
+### 观察（未修，交经理裁定）
+
+- **restore 对 include 子集树非逐字节保真**：折叠登记未记录 `include`，`--restore` 走全树重建，
+  子集树（cycle-records / findings-records / outputs-registry / ledger-records / outputs-legacy /
+  work-model-records 等）重建字节 ≠ 迁移时原字节（报告 sha=子集 zip，登记 sha=全树 zip）。
+  本批 verify 按「时点错位」语义不误伤，但不代表这些子集树可从 fixtures 逐字节恢复；如需真保真，
+  须在折叠登记补记 include/文件清单并让 restore 按之重建（另开工单）。

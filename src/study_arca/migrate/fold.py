@@ -169,6 +169,31 @@ def _load_report(report: str | Path | None) -> tuple[dict[str, Any] | None, dict
     return data, index
 
 
+def _resolve_fixture_project(
+    fixture_root: Path | None, candidates: Iterable[str]
+) -> str:
+    """把候选 fixture 项目名收敛成「fixtures 根下真实存在」的目录名；无法解析返回空串。
+
+    Space ``project_id``（``p-…``）与 fixtures 目录名（报告 ``v0_project_id``，如
+    ``MetaEngine-checkpoint-report-20261103``）不是同一口径；登记必须写真实目录名，
+    否则 verify/restore 按名去 fixtures 根下找会落空。给了 fixtures 根就按目录存在性
+    校验（解析不到留空，由 verify 给 warn）；没给根就取首选候选（无从校验，保留最佳猜测）。
+    """
+
+    ordered: list[str] = []
+    for candidate in candidates:
+        if isinstance(candidate, str) and candidate and candidate not in ordered:
+            ordered.append(candidate)
+    if not ordered:
+        return ""
+    if fixture_root is None:
+        return ordered[0]
+    for candidate in ordered:
+        if (fixture_root / candidate).is_dir():
+            return candidate
+    return ""
+
+
 def _fixtures_anchor(fixture_root: Path | None, fixture_project: str) -> dict[str, Any] | None:
     """从 fixtures.json 取一个可核对的锚点（manifest 文件名 + sha256）。
 
@@ -485,11 +510,11 @@ def fold_preserved(
                 continue
 
             label = str(manifest.get("label") or label)
-            fixture_project = (
-                str(report_project.get("v0_project_id"))
-                if isinstance(report_project, dict) and report_project.get("v0_project_id")
-                else project.project_id
-            )
+            fixture_candidates = []
+            if isinstance(report_project, dict) and report_project.get("v0_project_id"):
+                fixture_candidates.append(str(report_project["v0_project_id"]))
+            fixture_candidates.append(project.project_id)
+            fixture_project = _resolve_fixture_project(fixture, fixture_candidates)
             previous = existing_entries.get(label)
             same = bool(
                 previous
@@ -790,7 +815,9 @@ def restore_preserved(
         all_ok = True
         for entry in ledger.get("entries") or ():
             label = entry.get("label")
-            fixture_project = entry.get("fixture_project") or project.project_id
+            fixture_project = _resolve_fixture_project(
+                fixture, (entry.get("fixture_project"), project.project_id)
+            ) or str(entry.get("fixture_project") or project.project_id)
             source_dir = entry.get("source_dir")
             if not label or not isinstance(source_dir, str):
                 actions.append(
