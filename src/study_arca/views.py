@@ -29,6 +29,14 @@
    正文权威；下一次 `project index` / `project view` 受管重刷即覆盖生成块。
 3. **幂等**：同一状态两次生成，字节一致（无时间戳、无随机、一切列表排序）；这是
    P1.5「投影永不手写」的确定性精神（视图 = 状态的纯函数）。
+
+**读侧降档（P7.1）**：`project index` / `project view` / `project view --space` 的**读取**
+用 `load_model_lenient(..., verify_files=False)` / `list_projects(..., verify_files=False)`
+——跳过逐文件回读哈希（829MB Space 实测 2.2s → 1.0s），输出如实标注
+`file_verify: "skipped"`。只读视图本就不承诺无损证明（一致性等级本就是 `mixed`），
+降档不削弱既有承诺；`project index`/`project view` 的**写入**仍由 `save_space` 在落盘前
+回读每个 File 字节比对声明（`_resolve_blobs`），不一致照样拒绝——失败封闭性不变。
+`check` / `doctor` / `migrate verify` 不降档：它们的意义就是全量校验。
 """
 
 from __future__ import annotations
@@ -261,7 +269,7 @@ def space_index(
         if isinstance(space_ref, SpaceRef)
         else refs.resolve_space(space_ref, start=start, cache_path=cache_path)
     )
-    listing = arca_ops.list_projects(space)
+    listing = arca_ops.list_projects(space, verify_files=False)
     projects: list[dict[str, Any]] = [
         {
             "project_id": row["project_id"],
@@ -276,7 +284,9 @@ def space_index(
     ]
 
     body = project_index_body(projects)
-    model, page_paths, errors, _notices = _substrate.load_model_lenient(space)
+    model, page_paths, errors, _notices = _substrate.load_model_lenient(
+        space, verify_files=False
+    )
     if model is None:
         detail = "; ".join(f"{item.code}: {item.message}" for item in errors[:3])
         raise SessionError(f"Space 物理树不可用，无法刷新根页索引（{space.root}）：{detail}")
@@ -288,6 +298,8 @@ def space_index(
     return {
         "status": "committed",
         "command": "project index",
+        # P7.1 读侧降档：本次 load 跳过逐文件哈希回读；写入由 save_space 逐字节复核兜底
+        "file_verify": "skipped",
         "space_ref": str(space.root),
         "space_id": space.space_id,
         "root_page_id": root_page_id,
@@ -321,7 +333,7 @@ def space_view(
         if isinstance(space_ref, SpaceRef)
         else refs.resolve_space(space_ref, start=start, cache_path=cache_path)
     )
-    listing = arca_ops.list_projects(space)
+    listing = arca_ops.list_projects(space, verify_files=False)
     problems = [
         f"{item['code']}: {item['message']}"
         for item in listing.get("structure_errors") or []
@@ -355,6 +367,7 @@ def space_view(
         "status": "ok",
         "command": "project view",
         "scope": "space",
+        "file_verify": "skipped",
         "space_id": space.space_id,
         "space_ref": str(space.root),
         "project_count": len(projects),
@@ -381,6 +394,8 @@ def space_view_lines(report: dict[str, Any]) -> list[str]:
     lines.append(f"  [合计] {_project_status_line(report['totals'])}")
     if report["problems"]:
         lines.append(f"  [WARN] {len(report['problems'])} 项读取问题：{report['problems'][:3]}")
+    if report.get("file_verify") == "skipped":
+        lines.append("  [INFO] 只读视图：本次 load 跳过逐文件哈希校验（file_verify=skipped）")
     return lines
 
 
@@ -472,7 +487,9 @@ def project_view(project: ProjectRef) -> dict[str, Any]:
 
     record = refs.read_project_record(project.root)
     root_page_id = record.get("root_page_id")
-    model, _page_paths, errors, _notices = _substrate.load_model_lenient(project.space_ref)
+    model, _page_paths, errors, _notices = _substrate.load_model_lenient(
+        project.space_ref, verify_files=False
+    )
     if model is None or not isinstance(root_page_id, str) or root_page_id not in model.pages:
         detail = "; ".join(f"{item.code}: {item.message}" for item in errors[:3])
         raise SessionError(
@@ -487,6 +504,7 @@ def project_view(project: ProjectRef) -> dict[str, Any]:
     return {
         "status": "committed",
         "command": "project view",
+        "file_verify": "skipped",
         "project_id": project.project_id,
         "project_ref": str(project.root),
         "root_page_id": root_page_id,

@@ -491,8 +491,12 @@ def list_projects(
     *,
     start: Path | None = None,
     cache_path: Path | None = None,
+    verify_files: bool = True,
 ) -> dict[str, Any]:
     """列出 Space 内带 `record.json` 的项目（只读；按 project_id 排序）。
+
+    ``verify_files=False``：纯只读清单（`project list` / 视图）跳过逐文件哈希回读
+    （P7.1 读侧降档）；结构错误、sidecar 统计不受影响。写路径与体检保持默认 True。
 
     侧车约定（P2.4 承接 P2.1 初审 D4，白名单口径）：
 
@@ -519,7 +523,7 @@ def list_projects(
     structure_errors: list[dict[str, str]] = []
     model = None
     if space.root.is_dir():
-        loaded = wiki_backend.load_space(str(space.root))
+        loaded = wiki_backend.load_space(str(space.root), verify_files=verify_files)
         model = loaded.model
         for notice in loaded.notices:
             row = {"code": notice.code, "subject": notice.subject, "message": notice.message}
@@ -617,6 +621,7 @@ def list_projects(
             "unexpected": unexpected_notices,
         },
         "structure_errors": structure_errors,
+        "file_verify": "skipped" if not verify_files else "verified",
     }
 
 

@@ -45,27 +45,40 @@ def require_space(space: Any) -> SpaceRef:
     return space
 
 
-def load_model(space: SpaceRef) -> tuple[Any, dict[str, str]]:
-    """加载 Space 模型 + 物理页目录映射；不可用即拒（不拿半套模型做业务写入）。"""
+def load_model(
+    space: SpaceRef, *, verify_files: bool = True
+) -> tuple[Any, dict[str, str]]:
+    """加载 Space 模型 + 物理页目录映射；不可用即拒（不拿半套模型做业务写入）。
+
+    ``verify_files=False`` 只给**只读查询**用（P7.1 读侧降档）：跳过逐文件回读校验，
+    File 的 `sha256/size` 取 manifest 声明值。写路径保持默认 True——写入前的
+    `save_space` 会再从物理位置回读字节并比对声明（`_resolve_blobs`），任何不一致
+    都在落盘前拒绝，所以读侧降档不改变写入的失败封闭性。
+    """
 
     space = require_space(space)
-    result = wiki_backend.load_space(str(space.root))
+    result = wiki_backend.load_space(str(space.root), verify_files=verify_files)
     if result.model is None or result.errors:
         detail = "; ".join(f"{item.code}: {item.message}" for item in result.errors[:5])
         raise SessionError(f"Space 物理树不可用（{space.root}）：{detail}")
     return result.model, dict(result.page_paths)
 
 
-def load_model_lenient(space: SpaceRef) -> tuple[Any, dict[str, str], list[Any], list[Any]]:
+def load_model_lenient(
+    space: SpaceRef, *, verify_files: bool = True
+) -> tuple[Any, dict[str, str], list[Any], list[Any]]:
     """**不抛异常**地加载（体检/只读视图用）：返回 `(model|None, page_paths, errors, notices)`。
 
     为什么需要：`check` 要在「物理树已经坏了」的时候如实报告坏在哪（手改卡触发
     `file_hash_mismatch` 时 `load_model` 直接抛），而不是把体检变成一次崩溃。
     结构错误严重到产不出模型时 `model is None`，调用方据此降级。
+
+    ``verify_files=False`` 仅限**只读视图**（P7.1 读侧降档）；`check` 必须保持默认
+    True——它存在的意义就是全量校验（含逐文件哈希）。
     """
 
     space = require_space(space)
-    result = wiki_backend.load_space(str(space.root))
+    result = wiki_backend.load_space(str(space.root), verify_files=verify_files)
     return (
         result.model,
         dict(result.page_paths),

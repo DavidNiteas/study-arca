@@ -1483,4 +1483,86 @@ forge/wiki 未登记；`build.py verify` 不校验该字段（成员版本另从
 若要公开 PyPI 页面，建议上传前裁剪，属内容决策，留经理裁定）。
 `license` 元数据（arca 为 MIT，forge/wiki 未声明）同样留待裁定，本批不代填。
 
+## P7.1 · 读侧降档 + 开发者回路（2026-12-04，dsf-deepseek 干事）
+
+### D-77 读侧降档只覆盖「只读查询」，且降档必须自报 `file_verify=skipped`
+
+任务书写「只读视图 load 改 `verify_files=False`」，实施时的**语义边界**比字面更窄，登记如下：
+
+- **降档集合**（全部是纯读）：`project view --space`、`project coverage`（本就不加载 Space）、
+  `project list`、`project index` 与 `project view` 的**读取半**（拿根页现有正文与 root_page_id）、
+  `session show` 与叙事 `section|chapter|book show`（`query.show_entity`）。
+- **不降档**：`project check`、`session show` 之外的 check 族、`doctor`、`migrate verify`、`lint`
+  ——它们存在的意义就是全量校验；`load_model`/`load_model_lenient` 的默认值仍是
+  `verify_files=True`，降档由调用点显式传参，默认值被改反不会被静默继承。
+- **写入仍失败封闭**：`project index`/`project view` 读完要写回根页，写入走 `save_space`，
+  其 `_resolve_blobs` 会**逐个 File 从物理位置回读字节并与声明的 sha256/size 比对**，
+  不一致（含外部手改）在落盘前以 `invalid_tree` 拒绝。因此读侧跳过哈希不改变写入的
+  失败封闭性：读到的声明 sha 与真实字节不符时，写一定失败，不会写坏。
+- **自报**：上述命令的 JSON 输出带 `file_verify: "skipped"`（`list_projects` 按实际传参输出
+  `skipped`/`verified`）；`project view --space` 的 stderr 摘要多一行
+  `[INFO] 只读视图：本次 load 跳过逐文件哈希校验（file_verify=skipped）`。
+- **既有承诺不削弱**：这些视图从来没有「无损证明」承诺（829MB Space 的一致性等级本就是
+  `mixed`，且 `project view` 会改变语义哈希），降档只去掉一次可省的逐文件回读。
+
+锚点：`tests/test_entity_check_reuse.py::ReadSideDowngradeTests`（手改卡字节后 `check` 仍报
+`file_hash_mismatch`，只读视图仍可用且标注 `skipped`）。
+
+### D-78 `project view/index` 未达 P7.1 的 `<1.5s` 目标（余量在 P7.3）
+
+同机同 Space（`.tmp/p43/audit2/space-v3`，829MB / 726 files）实测：`project view`
+11.6s→10.7s、`project index` 14.0s→11.9s，**未达** 02 路线图 P7.1 行写的「view 11s→<1.5s」。
+原因已定位（cProfile）：这两个命令是**派生写入**，耗时由三段构成——①读侧 load（降档后
+~1.0s/次）②`write_page_text` 内部的**校验型重载**（~2.5s）③`save_space` **全量物化**
+（~6.5s：726 个 File 逐个 read_guarded + 暂存 + 发布 + 后像回读）。②③属写路径，读侧降档
+动不到；③正是 P7.3「增量写」要解决的。本批**不做**「把已加载 model 传进 `write_page_text`
+以省掉重载」——那会改动写入口语义、超出本批任务书，登记为 P7.3 的可选前置。
+纯读视图已接近目标区间：`project view --space` ≈1.41s（192 实体 / 2 项目；P7.1 目标 <1.5s）、
+`project coverage` 0.37s。
+
+### D-79 `build.py` 三成员并发 + `PYTEST_ADDOPTS --basetemp` 隔离（根仓文件，经理复核）
+
+`command_test` 改为 `ThreadPoolExecutor` 并发调度三个成员的测试（各自 venv/cwd，互不共享
+状态），成员输出先缓冲、再按成员顺序打印（避免多进程日志交错）；失败聚合与退出码语义不变。
+并发暴露三个环境级坑，一并处理：
+
+1. **共用 `--basetemp` 会互相踩**：`PYTEST_ADDOPTS` 是进程级全局，三成员并发时多个 pytest
+   同时对同一 `--basetemp` 目录 `rm_rf`+`mkdir`，实测 `FileExistsError` → pytest
+   `INTERNALERROR`。`build.py` 现在只在该选项存在时把路径改写为 `<原路径>-<成员名>`
+   （父目录不变），并在该成员输出首行打印生效值。
+2. **`PYTEST_ADDOPTS` 的反斜杠被 shlex 吃掉**：`--basetemp=C:\Users\…` 会被解析成
+   `C:Users…`（落到盘符根）。改写时统一成正斜杠。
+3. 另加 `_configure_stdio()`（`errors="replace"`）：并发汇总输出一次性打印，遇到控制台码页
+   表示不了的字符不再抛 `UnicodeEncodeError`。
+
+`run_member_tests(member)` 保留（单成员串行入口，内部复用同一实现）。属根仓实现，交经理复核。
+
+### D-80 arca 测试切 `pytest -n auto`：收集数对账、xdist 汇总口径与低频 flake
+
+- **收集数对账**：`unittest discover` = **907**；`pytest --collect-only` = **907**
+  （`unittest.TestCase` 全兼容收集；仓根 `conftest.py` 已注入 `src/`；`pyproject` 的
+  `testpaths=["tests"]` 生效）。本批新增 2 项护栏测试后两侧同为 **909**。
+- **xdist 汇总口径差异（如实登记）**：`pytest -n auto` 末行是
+  `905 passed, 5 skipped, 242 subtests passed`（未新增测试前），`-rA` 也只列 905 条；但
+  `--junitxml` 的 `testcase` 恰为 **907**、`failure/error = 0`，且与 `--collect-only` 的
+  nodeid 集合完全一致。差异来自 `unittest.skipTest` 的运行期跳过在 xdist 汇总里重复计数，
+  **不影响通过/失败判定**；验收以 junit 的 testcase 计数为准。
+- **低频 flake（观测 1 次）**：`-n 16` 三轮里有一轮出现 2 例 `ERROR at setup`
+  （`tests/test_migrate_apply.py::ApplyIdempotencyTests`，报 `bytes_unavailable` /
+  `page_parent_not_page` / `root_multiple` 的混合态），同参数重跑即恢复；`-n auto`(32) 与
+  `-n 8` 各跑均全绿。未能在本批定位根因（怀疑与高并行下的临时树竞态有关，未见本批改动
+  引入语义变化），登记为后续观察项；若追求稳定可把并行度固定为 `-n 8`（实测 87s）。
+- **并行争用**：`-n auto`(32) 与 forge/wiki 并发时 wiki 从 30s 涨到 66s，临界路径仍是 arca；
+  总 `build.py test` **98s**（基线 323s）。并行度越高 arca 越快（n=8 87s / n=16 75s），
+  但争用与 flake 风险同向上升，取值留经理裁定。
+
+### D-81 本地装 `pytest` + `pytest-xdist`（不入仓，pyproject 未加 dev extra）
+
+`study-arca/.venv` 原本只有 unittest（无 pytest），已本地安装 `pytest 9.2.0` +
+`pytest-xdist 3.8.0`。**没有**往 `pyproject.toml` 加 `dev` 可选依赖组——任务书只要求 argv
+切换，是否把测试依赖入仓（以及 `[project.optional-dependencies].dev` 的命名）属产品决策，
+留给经理。注意：`federation.json` 的 `test.argv` 切 `pytest -n auto` 后，缺这两个包的
+环境会直接失败，故**安装前置**必须与 argv 切换同批生效。
+
+
 

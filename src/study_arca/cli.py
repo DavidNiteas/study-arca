@@ -280,7 +280,8 @@ def cmd_project(args) -> int:
                 raise ProjectError("project new 需要 --title")
             payload = arca_ops.new_project(args.space_ref, title=args.title, slug=args.slug)
         elif args.action == "list":
-            payload = arca_ops.list_projects(args.space_ref)
+            # P7.1 读侧降档：只读清单不逐文件回读哈希
+            payload = arca_ops.list_projects(args.space_ref, verify_files=False)
         elif args.action == "index":
             payload = views_mod.space_index(args.space_ref)
         elif args.action == "view":

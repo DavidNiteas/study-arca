@@ -151,7 +151,10 @@ def show_entity(entity: Any, kind: EntityKind | None = None) -> dict[str, Any]:
     page_titles: dict[str, str] = {}
     model_loaded = False
     if getattr(entity, "project_ref", None) is not None:
-        model, page_paths = _substrate.load_model(entity.project_ref.space_ref)
+        # P7.1 读侧降档：show 是只读查询，跳过逐文件哈希回读（结构错误仍照报）
+        model, page_paths = _substrate.load_model(
+            entity.project_ref.space_ref, verify_files=False
+        )
         page_titles = {page_id: record.title for page_id, record in model.pages.items()}
         model_loaded = True
 
@@ -193,6 +196,7 @@ def show_entity(entity: Any, kind: EntityKind | None = None) -> dict[str, Any]:
         "archive": card["archive"],
         "parts": parts,
         "card": card,
+        "file_verify": "skipped",
     }
     if kind_spec.supports_parent:
         payload["parent"] = card["parent"]
