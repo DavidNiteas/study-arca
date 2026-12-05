@@ -22,6 +22,7 @@ description: 在 Study Arca 项目中执行专业调研循环，接手进行中�
 - 读 `arca.json` 的 `members`（或从当前目录向上找最近的 `arca.json`）；不要扫描任意目录。
 - 在 Space 根页 / `index.md` 找 Project（`p-YYYYMMDD-slug/`），读 `record.json` 与 `index.md`。
 - `sa project view <project>`：业务 session 清单、section 与覆盖矩阵；`sa project list <space>` 可列出项目。
+- `sa project view` 是**受管写**：会刷新根页实体清单并改变语义哈希——只读理解时读 `record.json` / 首页磁盘态，不要对只读 fixture 跑它。`sa project view --space` 是只读汇总。
 
 ### 1.2 读在手状态（按 ID，不按目录名猜）
 
@@ -99,6 +100,7 @@ sa session cite <新 session> --from <源 session> --version vN [--node n-…]
 sa session suspend|resume <session> --note "…"
 ```
 
+- **`new → network init → cite` 三步链**：视图或任一网络 session 新建后网络还不存在，直接 `sa session cite` 会以退出码 2 报「网络不存在」；这不是权限或路径问题，先 `sa network init <session>` 再 `cite`。视图最短链：`sa session new <project> --template vtl-view …` → `sa network init <view>` → `sa session cite <view> --from <上游 session> --version vN` → `sa session write-body <view> --file … --body-part view-definition`（输出格式另写 `view-outputs`）→ `sa session archive <view>`。
 - 模板必须先注册（`sa template register`）；组合入口 `stp-task-survey-material`（任务⊕调查⊕材料）、`stp-topic` / `stp-topic-interactive` / `stp-topic-survey`；材料库用 `sa session add-component --template cmp-materials`。
 - 一切写走 CLI：不手改卡、`network.json`、切片与正文之外的 JSON。
 - v0 存量项目分支：`project.json` + `research/cycle.json` 用 `sa cycle capture|apply|status|lint`；总结型工作区（`project.json`）用 `sa synthesis apply|alignment|snapshot|decision|build`。

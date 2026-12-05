@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "study-arca"
-version = "1.1.0"
+version = "1.1.1"
 description = "Study Arca research workspace product: sessions, templates, evidence, narrative and migration CLI"
 readme = "README.md"
 license = { text = "MIT" }

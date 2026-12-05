@@ -1996,6 +1996,46 @@ check` fail 0 / warn 0（`preserved_fold` 记 skipped）。见 `tests/test_migra
 仓储状态，但违反「不运行任何 git 命令」的交付协议。之后未再运行任何 git 命令；全量校验
 用 `python build.py all`（其内部只读历史属规定验证链）。如实登记，供经理判读。
 
+## 1.1.1 维护批 —— B5 复跑改进落实（2026-12-05，deepseek 乘员）
+
+B5 两轮可写复跑的验收记录（`_dev/ark-refoundation/acceptance/b5-takeover-report.md`、
+`b5-retest-report.md`）提出的 SKILL 与文档改进项落地；无业务代码行为改动。
+
+### D-110 三包版本同步 1.1.1（forge/wiki 从 1.0.6 直接跨版）
+
+- **偏离**：`study-arca-forge` / `study-arca-wiki` 本批无代码改动，仍按经理「三包同步 1.1.1」
+  指令把 `pyproject version` / `__version__` 从 1.0.6 直接改为 1.1.1（iki 不经过 1.1.0）。
+- **同步点**：forge `tests/test_protocol.py`、wiki `tests/test_cli.py` / `test_scaffold.py`
+  的版本字面量，wiki `resources/skills/arca-wiki/SKILL.md` 的 `tool_version` 一并改；
+  `federation.json` `provides.version`（arca）→ 1.1.1。
+- 依据：版本号是发布口径而非功能等级，三包同版便于 pin 与依赖声明；依赖区间
+  `>=1.0,<2` 不受影响。
+
+### D-111 release 资源基线模板计数 77 → 78（校正，非新功能）
+
+- **现象**：P8.1 新增 `vtl-view.1.json` 后，`install.py` 的 `RESOURCE_BASELINE` 与
+  `tests/test_resources.py` 已按 78 更新，但 `build.py` 的 `EXPECTED_ARCA_RESOURCES`
+  仍为 77；本批首次跑 `build.py release` 会在「arca 资源计数基线」一项 FAIL。
+- **处理**：`build.py` 基线改为 `templates: 78`（注释同步为 P8.1 口径）。`release` 复跑
+  17/17 PASS，实计 docs=47 / skills=19 / templates=78 / total=144。仅校正发布闸门基线，
+  不改产品行为。
+
+### D-112 SKILL 改动触发注入目标漂移，已重注入
+
+- `research-cycle/SKILL.md` 增三条改进（`new→network init→cite` 链、`project view` 受管写
+  提醒、视图最短链），`content_sha256` 由 `18aac994…` → `44ab6fac0c9a134a`（预期变化）。
+- 既有 B5 试验注入目标 `.tmp/b5-retest/.agents/skills/research-cycle` 原为旧哈希，
+  `sa skill inject` 报 DRIFT（退出 2，不覆盖）；按漂移口径加 `--force` 重注入，现三方
+  哈希一致（source = forge = wheel = `44ab6fac0c9a…`）。只动临时试验目标，未改用户工作区。
+
+### D-113 docs/00 安装方式改为 Git 源（非 PyPI）
+
+- 按用户裁定「不走 PyPI」，`docs/00` §3.1 与 `en/00` 的安装示例改为
+  `pip install "study-arca[extras] @ git+https://github.com/DavidNiteas/study-arca.git"`
+  与 `pipx install …`，并注明先跑 `sa doctor`。
+- 同族依赖 `study-arca-forge` / `study-arca-wiki` 仍需可解析（同一渠道或已安装），文档
+  已写明；未在本批验证真实联网安装（不联网、不传 PyPI）。
+
 
 
 

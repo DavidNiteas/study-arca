@@ -61,6 +61,7 @@ Skills carry the recommend-style conventions that schemas cannot formalise (the 
 | Prefix | Role | Use |
 |---|---|---|
 | `stp-` | entry | compositional entry for topic / task |
+| `vtl-` | entry | entry template for view sessions (`view-`), declaring `view-definition` / `view-outputs` |
 | `tst-` / `ftl-` | feature | task three-part, interactive, survey, material |
 | `cmp-` | component | materials library and other component sessions |
 | `stl-` / `ntl-` | legacy | retired or mechanism-only templates |

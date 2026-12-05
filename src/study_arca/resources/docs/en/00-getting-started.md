@@ -31,7 +31,10 @@ Identity is no longer a `workspace_type`: differences come from templates and fe
 ## First use
 
 ```powershell
-python -m pip install "study-arca[docx,pptx,preview]"   # choose extras as needed
+# not distributed via PyPI: install from the Git source (extras as needed)
+python -m pip install "study-arca[docx,pptx,preview] @ git+https://github.com/DavidNiteas/study-arca.git"
+# or install the CLI in isolation without touching the current environment
+pipx install "study-arca[preview] @ git+https://github.com/DavidNiteas/study-arca.git"
 sa doctor                                               # Python / deps / entry / resources / skill drift
 
 sa arca init my-arca --name my-research
@@ -46,7 +49,7 @@ sa network init <session>
 sa session check <session>
 ```
 
-`sa` and `study-arca` are the same entry; `python -m study_arca` is equivalent. `sa docs export`, `sa agent init`, and `sa skill inject` handle documentation export and skill injection. Archive with `sa session archive --part conclusions`; cite with `sa session cite --version vN`.
+`sa` and `study-arca` are the same entry; `python -m study_arca` is equivalent. After install, run `sa doctor` first: no FAIL means the core is ready; missing extras only warn for their formats. `study-arca` depends on the sibling distributions `study-arca-forge` / `study-arca-wiki`, which must be resolvable from the same channel (or already installed) when installing from source. `sa docs export`, `sa agent init`, and `sa skill inject` handle documentation export and skill injection. Archive with `sa session archive --part conclusions`; cite with `sa session cite --version vN`.
 
 ## Reports and presentations
 

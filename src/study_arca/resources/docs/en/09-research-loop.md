@@ -81,6 +81,16 @@ sa session cite <target> --from <source> --version v1 --node n-c-01
 - Minimum for closing a round: every question has an answer degree with limitations; discussions have dispositions; follow-ups have outcomes or explicit deferral; unresolved items are `gap` nodes.
 - `cite` reads the frozen slice (later source changes do not affect the citation); `network fork` reads the source's current network.
 
+### 4.1 Reading three layers of state on takeover
+
+The project card, session count, and latest round often give contradictory signals. Always read from the highest layer down, never infer from the number of sessions:
+
+1. **Read the project card** (`record.json` `lifecycle` / `legacy_status`): is the project closed? `lifecycle=archived` + `legacy_status=delivered` means delivered.
+2. **Read the latest round's `round_close`** (the `{#progress}` part of that round's `index.md`, or the `{vN}` archive): was the last round finished, and what unresolved items does it list?
+3. **Then look at session state**: `sa project view` `by_lifecycle` often shows many `active` sessions — these are historical carriers, not a to-do list.
+
+Real case: `p-20261020-ag-fungicide` has `lifecycle=archived` / `legacy_status=delivered` yet `active=61`; the latest round `task-20261101-cycle-round-r-user-pdf-cases-v1` already records `round_close rc-user-pdf-cases`. The project is closed and the 61 `active` sessions are historical; takeover means interpreting "done / unresolved" and waiting for the lead researcher's authorisation, not opening a round or choosing a loop exit on your own. See the agent handover protocol in [10](../10-代理工作协议.md).
+
 ## 5. Operating protocol
 
 ```powershell
