@@ -191,7 +191,7 @@ class TemplateRegistry:
         """按近优先找**原始**模板文件（未合并继承）。"""
 
         if not isinstance(template_id, str) or not refs.TEMPLATE_ID_RE.match(template_id):
-            raise TemplateError(f"模板 id 形态非法：{template_id!r}（应为 stl-/ntl-<slug>）")
+            raise TemplateError(f"模板 id 形态非法：{template_id!r}（应为 stp-/vtl-/tst-/ftl-/cmp-/ntl-<slug>）")
         if version is not None and not VERSION_RE.match(str(version)):
             raise TemplateError(f"模板 version 形态非法：{version!r}")
 

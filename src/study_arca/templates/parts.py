@@ -10,10 +10,12 @@ from __future__ import annotations
 import re
 
 #: part 名形态：骨架部分 + 归档 + 特征段落契约的锚点（goal/progress/conclusions/
-#: participants/survey/materials，P3.1R）+ `body.*`/`extra.*` 扩展命名空间。
+#: participants/survey/materials，P3.1R；view-definition/view-outputs，P8.1 视图谱系）
+#: + `body.*`/`extra.*` 扩展命名空间。
 PART_RE = re.compile(
     r"^(abstract|archive|body|"
     r"goal|progress|conclusions|participants|survey|materials|"
+    r"view-definition|view-outputs|"
     r"body\.[a-z0-9][a-z0-9._-]*|extra\.[a-z0-9][a-z0-9._-]*)$"
 )
 

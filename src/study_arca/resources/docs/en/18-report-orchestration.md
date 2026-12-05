@@ -234,10 +234,14 @@ Basis-chain landing points in v1 orchestration:
   `refs`, `forks`; "structurally cited" and "actually used in content" stay separate and are never
   merged into a score.
 
-**Implementation boundary (P6.2b)**: the `view-` prefix and a view entry template are not yet in
-the builtin template set (continuation of D-55). Reports currently take archive / session /
-material sources directly; once views land, their `cites`/`forks` feed the same source mechanism,
-so no second source model is needed.
+**Implementation boundary (P8.1 / 1.1.0)**: the `view-` prefix and the `vtl-view` entry
+template are now in the builtin set (view definition + IR body + output tag family + versioned
+materials-library guidance); card-level `cites[]` from sectional entities to a view is legal.
+Physically mounting a view directory under a section/chapter/book is still not provided (carrier
+boundary in [07](07-delivery-and-ppt.md) §2, D-108). The report projection spec still belongs to
+a later P6.2 batch — **a view template is not a report template**. Reports currently take
+archive / session / material sources directly; a view's `cites`/`forks` feed the same source
+mechanism, so no second source model is needed.
 
 ## 12. Legacy v0 chain
 
@@ -283,8 +287,8 @@ impersonate each other.
 - An unspecified audience or disclosure field does not license arbitrary disclosure; report
   nature, organisational authorisation and the principal researcher still govern.
 - Documentation never runs ahead of implementation (D-54): every command and field here has code
-  and behaviour tests; unimplemented capabilities such as `view-` are stated as boundaries, not
-  as existing commands.
+  and behaviour tests; landed `view-` capabilities are documented as existing commands, while
+  unimplemented parts (such as physical mounting) are stated as boundaries in §11.
 - External material follows the neutrality rules of [01](01-research-principles.md): no decisions
   for the client, symmetric options with conditions.
 

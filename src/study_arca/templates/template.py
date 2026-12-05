@@ -94,6 +94,9 @@ DEFAULT_TITLES = {
     "participants": "参与方",
     "survey": "调查与来源",
     "materials": "材料",
+    # P8.1 视图谱系（view-）的规范化段落
+    "view-definition": "视图定义",
+    "view-outputs": "输出与格式",
     # 旧 sheet 名（body.* 已不是骨架保留字，但仍是合法 section 名；保留默认展示名
     # 让历史模板/测试数据读起来不失真——纯展示，无校验含义）
     "body.goal": "目标与意图",
@@ -316,7 +319,7 @@ def _parse_section(index: int, data: Any) -> Section:
     if sub_template is not None:
         if not TEMPLATE_ID_RE.match(sub_template):
             raise TemplateError(
-                f"sections[{index}].sub_template 形态非法：{sub_template!r}（应为 stl-/ntl-<slug>）"
+                f"sections[{index}].sub_template 形态非法：{sub_template!r}（应为 stp-/vtl-/tst-/ftl-/cmp-/ntl-<slug>）"
             )
         if policy != "sub-pages":
             raise TemplateError(
@@ -361,7 +364,7 @@ def parse_template(data: Any) -> Template:
         raise TemplateError(
             f"entity_kind 非法：{entity_kind!r}（应为 {'/'.join(KINDS)}）"
         )
-    if template_id.startswith(("stl-", "stp-", "tst-", "ftl-", "cmp-")) and entity_kind != SESSION.name:
+    if template_id.startswith(("stl-", "stp-", "vtl-", "tst-", "ftl-", "cmp-")) and entity_kind != SESSION.name:
         raise TemplateError(
             f"{template_id.split('-', 1)[0]}- 模板只能是 session 级：{template_id!r} "
             f"声明 entity_kind={entity_kind!r}（叙事级模板请用 ntl- 前缀）"
@@ -372,7 +375,7 @@ def parse_template(data: Any) -> Template:
         raise TemplateError(
             f"ntl- 模板必须声明叙事级 entity_kind（section/chapter/book）："
             f"{template_id!r} 声明 {entity_kind!r}"
-            "（session 级模板请用 stp-/tst-/ftl-/cmp- 前缀）"
+            "（session 级模板请用 stp-/vtl-/tst-/ftl-/cmp- 前缀）"
         )
 
     component_flag = data.get("component", False)
@@ -442,10 +445,10 @@ def parse_template(data: Any) -> Template:
             raise TemplateError(
                 f"skills 元素形态非法：{item!r}（应为小写短名，如 interactive-writing）"
             )
-        name = item.strip()
-        if name in skills:
-            raise TemplateError(f"skills 重复：{name}")
-        skills.append(name)
+        skill_name = item.strip()
+        if skill_name in skills:
+            raise TemplateError(f"skills 重复：{skill_name}")
+        skills.append(skill_name)
 
     raw_sections = _require_sequence(data.get("sections"), "sections")
     if not raw_sections:
@@ -488,6 +491,7 @@ def _check_prefix_role(template_id: str, role: str, *, component: bool) -> None:
     prefix = template_id.split("-", 1)[0]
     expected = {
         "stp": "entry",
+        "vtl": "entry",
         "stl": "entry",
         "ntl": "entry",
         "tst": "feature",

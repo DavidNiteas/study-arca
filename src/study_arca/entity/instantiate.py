@@ -39,6 +39,7 @@ from .errors import NarrativeError
 from .features import (
     FEATURE_SECTION_GUIDANCE,
     FEATURE_SECTION_TITLES,
+    anchored_parts,
     contracted_sections,
     lineage_prefix,
     order_tags,
@@ -48,11 +49,7 @@ from .kinds import ABSTRACT_PART, BODY_PART, SESSION, EntityKind
 #: 卡作为 File 落在实体根页的 `files/` 下
 CARD_MEDIA_TYPE = "application/json"
 #: 需要写约定锚点的段落（标签的形式后果；锚点字面量 `{#part}`，与标题解耦）
-ANCHOR_PARTS = frozenset(
-    part
-    for label in ("task", "interactive", "survey", "material")
-    for part in contracted_sections([label])
-)
+ANCHOR_PARTS = frozenset(anchored_parts())
 
 
 def _now() -> datetime:

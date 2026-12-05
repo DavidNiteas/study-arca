@@ -13,12 +13,13 @@
 | 前缀 | 角色 | 用途 |
 |---|---|---|
 | `stp-` | entry（话题谱系入口） | 话题 session（`ses-`），骨架三件全 inline |
+| `vtl-` | entry（视图谱系入口） | 视图 session（`view-`），视图定义 + IR 正文 + 输出格式标签（P8.1） |
 | `tst-` | feature（任务谱系根标签） | 任务三段（goal/progress/conclusions），组合进 entry |
 | `ftl-` | feature（特征标签） | 互动 / 调查 / 材料（各自规范化段落） |
 | `cmp-` | component（组件 session） | 材料库等；`component:true`，随宿主 |
 | `stl-` / `ntl-` | 旧范式前缀 | **已退役**，只留形态兼容以便 `templates/archive/` 存证解析 |
 
-注册规则把前缀与角色互锁（`stp-`→entry、`tst-/ftl-`→feature、`cmp-`→component），
+注册规则把前缀与角色互锁（`stp-`/`vtl-`→entry、`tst-/ftl-`→feature、`cmp-`→component），
 防止「换个前缀就绕开入口/组件限制」。
 
 ## 清单
@@ -26,6 +27,7 @@
 | 文件 | id | 角色 / 标签 | 段落契约 | 说明 |
 |---|---|---|---|---|
 | `stp-topic.1.json` | `stp-topic` | entry / topic | 骨架 abstract+body（archive 可选） | 话题：一次疑问及其定论的实录；全 inline 单页、零 extra |
+| `vtl-view.1.json` | `vtl-view` | entry / view | + `view-definition` / `view-outputs` | 视图：面向受众的知识重组（P8.1 第三谱系；输出标签族 PPT/HTML/Word） |
 | `stp-topic-interactive.1.json` | `stp-topic-interactive` | entry / topic | + `participants` | 话题 ⊕ 互动（P3.3 W5 常用组合入口） |
 | `stp-topic-survey.1.json` | `stp-topic-survey` | entry / topic | + `survey` | 话题 ⊕ 调查（P3.3 W5；v0 调研轮次可直接落） |
 | `stp-task-survey-material.1.json` | `stp-task-survey-material` | entry / task | + `goal`/`progress`/`conclusions`/`survey`/`materials` | 任务 ⊕ 调查 ⊕ 材料（P3.3 W5；P4.2 迁移主力） |
@@ -37,8 +39,9 @@
 
 > 三件组合入口（`stp-topic-interactive` / `stp-topic-survey` / `stp-task-survey-material`）
 > 是 **entry 角色**，前缀互锁只看角色（`stp-` → entry）；实例 id 前缀由根标签派生
-> （`tag: topic` → `ses-`，`tag: task` → `task-`）。模板可选 `skills[]` 字段声明机器可读的
-> skill 钩子（与 description 里的 `skill:<name>` 字符串双写过渡，P3.3 W10）。
+> （`tag: topic` → `ses-`，`tag: task` → `task-`，`tag: view` → `view-`）。模板可选
+> `skills[]` 字段声明机器可读的 skill 钩子（与 description 里的 `skill:<name>` 字符串
+> 双写过渡，P3.3 W10）。
 
 ## 组合索引（怎么用特征）
 
@@ -82,6 +85,7 @@ foreach ($f in @(
   "ftl-material.1.json",
   "tst-task.1.json",
   "stp-topic.1.json",
+  "vtl-view.1.json",
   "stp-topic-interactive.1.json",
   "stp-topic-survey.1.json",
   "stp-task-survey-material.1.json",
@@ -90,7 +94,7 @@ foreach ($f in @(
   sa template register $arca --file "$builtin/$f"
 }
 
-sa template list $arca          # count=9
+sa template list $arca          # count=10
 ```
 
 > 等价做法：把本目录 `*.json` 全部复制到 `<arca>/templates/`。但 `register` 会规范化重写
@@ -101,6 +105,10 @@ sa template list $arca          # count=9
 ```powershell
 # 话题
 sa session new $project --template stp-topic --title "话题：如何选底座" --slug "choose-base"
+# 视图（P8.1）：面向受众的重组交付（view- 前缀由根标签派生；输出格式见页内 view-outputs 段）
+sa session new $project --template vtl-view --title "视图：机制研究脉络（入门者）" --slug "mech-primer"
+# 版本化材料库：视图下挂组件（显式创建，不自动铺）
+sa session add-component <视图 session 目录> --template cmp-materials --title "版本化材料库" --slug "releases"
 # 组合索引：任务 ⊕ 调查 ⊕ 材料（P3.3 W5 内置组合入口，开箱即用）
 sa session new $project --template stp-task-survey-material --title "带料调研" --slug "survey-1"
 # 或：话题 ⊕ 互动 / 话题 ⊕ 调查（同样开箱即用）
@@ -111,8 +119,14 @@ sa session add-component <宿主 session 目录> --template cmp-materials --titl
 ```
 
 标签的形式后果（段落锚点 `{#participants}` / `{#survey}` / `{#materials}` /
-`{#goal}` / `{#progress}` / `{#conclusions}`）由 `sa session check` 按依赖序验证：
-打互动 → 先验话题，再查 participants 段；内容可空，标记缺席才 warn。
+`{#goal}` / `{#progress}` / `{#conclusions}` / `{#view-definition}` / `{#view-outputs}`）
+由 `sa session check` 按依赖序验证：打互动 → 先验话题，再查 participants 段；内容可空，
+标记缺席才 warn。
+
+> 输出格式标签族（PPT/HTML/Word）**不是** `features[]` 特征标签：特征标签的形式后果是
+> 页内规范化段落，而输出格式是「每次发布的产物类型」，由 `view-outputs` 段逐项声明、
+> 与 `output_registry.FORMATS`（pptx/html/docx）同源。视图的根标签只有 `view`（派生
+> `view-` 前缀），输出格式不改变实体谱系。
 
 ## 冒烟与防漂移
 

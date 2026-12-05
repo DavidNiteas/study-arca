@@ -216,14 +216,14 @@ class DoctorTests(unittest.TestCase):
         self.assertTrue({check.status for check in checks} <= {"PASS", "WARN"})
         self.assertFalse(any(check.status == "FAIL" for check in checks))
 
-    def test_resources_count_is_143(self):
+    def test_resources_count_is_144(self):
         checks = {check.name: check for check in doctor()}
         resources = checks["包内资源完整性"]
         self.assertEqual(resources.status, "PASS")
-        self.assertIn("templates 77", resources.detail)
+        self.assertIn("templates 78", resources.detail)
         self.assertIn("docs 47", resources.detail)
         self.assertIn("skills 19", resources.detail)
-        self.assertIn("合计 143", resources.detail)
+        self.assertIn("合计 144", resources.detail)
 
     def test_missing_optional_dependency_is_warn_with_install_hint(self):
         real = install_mod._module_available

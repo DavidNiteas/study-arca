@@ -28,13 +28,13 @@ arca (semantics: session / network / archive / template / migrate)
 ```text
 src/study_arca/resources/
 ├── docs/          # 47 Markdown files (including en/, legacy/, presentation/)
-├── templates/     # 77 files: builtin 9, archive 7, project/program/output/report/ppt/…
+├── templates/     # 78 files: builtin 10, archive 7, project/program/output/report/ppt/…
 └── skills/        # 19 files, 7 business skills
 ```
 
 - Read through `importlib.resources` (`study_arca.resources_io`), never through the current directory; the wheel contains only `src/study_arca`.
 - Repo-root `docs/`, `templates/`, `.agents/` copies were removed in P5.3; `resources/` is the single source.
-- `sa doctor` reconciles resource counts (templates 77, docs 47, skills 19, total 143).
+- `sa doctor` reconciles resource counts (templates 78, docs 47, skills 19, total 144).
 - After changing resources, re-check `sa docs export`, `sa doctor`, and `tests/test_resources.py`.
 
 ### Install-time commands

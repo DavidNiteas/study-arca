@@ -36,8 +36,19 @@ archive slice ──→ links the current release
 
 - Same audience iteration = one view session with multiple outputs; a changed audience or goal = a new view session.
 - Version cards record `previous` for explicit lineage; layout-only changes can be checked against unchanged content.
-- View sessions may be mounted under a project or any section / chapter / book.
-- **Status (P6.1)**: carrier primitives (session / component / version chain / archive / cites) are available; the view entry template and report projection spec land with P6.2 (the A19 report domain was retired). The currently runnable chain is below.
+- **Entry (1.1.0 / P8.1)**: `sa session new <project> --template vtl-view --title "…" --slug "…"`
+  creates a `view-` session (at the project root, or directly under `--parent <session>`).
+  `view-` is the third session lineage prefix, sharing the same metaclass as `ses-`/`task-`.
+- **Basis chain**: `sa session cite <view> --from <upstream session> --version vN` (node-level
+  fork); a narrative section / chapter / book may point at a view through card-level `cites[]`
+  (`section→view` is within the rank table).
+- **Mounting boundary**: physical carrier support for a view session is currently "project root /
+  under a parent session"; physically placing the view directory under a section / chapter / book
+  is not a CLI capability (not implemented in P8.1; see DEVIATIONS D-108). "A release section
+  holding all views" is expressed with `section.cites[]`, not physical nesting.
+- **Implementation boundary (P8.1)**: the view entry template, `view-` prefix and output-format
+  tag family have landed; the "report projection spec" still belongs to a later P6.2 batch —
+  **a view template is not a report template**. The runnable chain is below.
 
 ## Render chain (current implementation)
 

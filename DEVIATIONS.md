@@ -1934,5 +1934,68 @@ check` fail 0 / warn 0（`preserved_fold` 记 skipped）。见 `tests/test_migra
   报告、不可信树不用、folded 走自有通道、非 preserved 不碰、`v0-<domain>` 推断、项目目标 +
   CLI 单行 JSON、项目目录目标、非法目标报错。
 
+## P8.1 视图谱系落地（1.1.0，2026-12-05，autodl 乘员）
+
+### D-107 视图入口模板与输出格式标签族：view 是谱系根，输出格式不是 features[]
+
+- **落地**：`vtl-view.1.json`（entry / `tag: view`；`abstract` + `body`（IR 思路结构）+
+  `view-definition` + `view-outputs` + `materials`（可选指引）+ `archive`（versioned））。
+  模板 id 前缀 `vtl-` 与前缀互锁表新增 `vtl → entry`；实体 id 前缀新增 `view-`
+  （`SESSION_ID_PREFIXES` / `SESSION_ID_RE` / `ENTITY_ID_RE` / `TEMPLATE_ID_RE`）。
+- **受控词汇**：`FEATURE_ORDER` 增 `view`（第三支谱系根，无依赖）；
+  `FEATURE_SECTIONS["view"] = ("view-definition", "view-outputs")`——视图定义与输出标签是
+  视图的形式后果，`sa session check` 按段落锚点校验；`lineage_prefix("view") → "view"`。
+- **摩擦点（为什么不把 PPT/HTML/Word 做成 features[]）**：
+  1. 特征标签的形式后果 = 页内规范化段落；输出格式的形式后果 = 每次发布的产物类型。
+  2. `features[]` 是**模板级**声明、实例化时冻结；而视图的输出格式是**实例级、逐次发布**
+     的选择（同一 view session 可先出 PPT、后补 HTML）。
+  3. 把 `pptx/html/docx` 塞进 `FEATURE_ORDER` 会污染依赖图与 `check` 路由，并把「输出集合」
+     误表达成「实体谱系」。
+  最小侵入方案：输出格式词汇在模板 `constraints[]` + `view-outputs` 段 description 声明
+  （与 `study_arca.output_registry.FORMATS` 同源），实例在 `view-outputs` 段逐项记录；
+  新护栏 `test_output_format_labels_match_output_registry` 断言三个格式与 `FORMATS` 一致。
+- **rank 表**：不新增实体 kind。view 是 session，id 前缀解析为 `session`，因此
+  `section.allowed_cite_kinds = ("session",)` 已覆盖 `section→view`；新护栏
+  `test_section_can_cite_view_session` 真跑 `section new --cite session:<view>` 并断言
+  `cites` 检查 ok（验证而非新造）。
+- **锚点单源化（顺带修）**：`instantiate.ANCHOR_PARTS` 与 `page.ANCHOR_PARTS` 原本各维护
+  一份 frozenset；新增 `view-definition`/`view-outputs` 时暴露漂移风险。改为
+  `features.anchored_parts()` 单一事实源，两处同源引用，并加护栏断言相等。
+- **顺带修 `parse_template` 的 name 覆盖**：`skills[]` 解析循环用 `name` 作循环变量，
+  覆盖了模板 `name`——任何带 `skills[]` 的模板解析后名字都变成最后一个 skill 名
+  （既有 `stp-topic-interactive` 等同样中招，属存量缺陷）。改用 `skill_name`；新增
+  `test_names_match_source_documents` 逐个 builtin 断言 `template.name == data["name"]`。
+- **验收**：真实杀菌剂 Space（`.tmp/p43/audit2/space-v3`）建 view session → cite findings
+  归档 v2 两条机制结论 → attach 项目简报 → 部分归档 v1（view-definition，含自身骨架节点 +
+  basis 闭包）→ 改视图定义 → 整归档 v2；`session check` ok、`lifecycle=archived`、
+  `archive.current=v2`。脚本 `_dev/ark-refoundation/tools/p81_accept.py`，日志
+  `acceptance/p81-e2e.log`。
+- **验收数据落点（如实登记）**：真实 Space 新增 `view-20261205-fungicide-mech-primer`
+  （含 v1/v2 切片与 attached `project-brief.md`）；上游 `task-20191231-v0-findings` 新增
+  归档 v1（首次选择节点失败留下的市场口径单节点）与 v2（正式两条机制结论）。均为追加式，
+  不删改既有字节。
+
+### D-108 view 物理挂载到 section/chapter/book 仍未实现（P8.1 边界）
+
+§2.10.2/§2.10.5 写「view session 可挂 project 下/任意 section/chapter/book 下」。P8.1 只
+落地了 session 级承载：`sa session new --template vtl-view` 可建在项目根页或
+`--parent <session>` 下。**物理放进 section/chapter/book 目录不是 CLI 能力**：
+
+- `entity.instantiate` 的 `parent` 形参类型是 `SessionRef`；卡 `parent` schema 固定为
+  `{session_id, mode}`（`card._validate_parent` 校验 `SESSION_ID_RE`）。
+- 要让叙事级实体持有一个 session，需要改卡 schema（parent 增实体种类/id）、实例化落点、
+  `iter_entity_dirs`/query/check 的归属语义——属架构级变更（A/B 层），不在本批授权内。
+
+当前可用表达：「发布 section 收纳全部视图」用 `section.cards.cites[]` 指向各 view
+（rank 合法，已测），而非物理嵌套。docs/07 §2、docs/18 §11 与 en 版本已按此改写，不再宣称
+物理挂载已可用。是否补物理挂载留给经理裁定。
+
+### D-109 交付协议自报（read-only git 命令）
+
+施工开始摸底仓库状态时运行了 `git log --oneline -3` 与 `git status --short`；只读、未改变
+仓储状态，但违反「不运行任何 git 命令」的交付协议。之后未再运行任何 git 命令；全量校验
+用 `python build.py all`（其内部只读历史属规定验证链）。如实登记，供经理判读。
+
+
 
 

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import _substrate, card as card_mod
+from .features import anchored_parts
 from .kinds import BODY_PART
 from .errors import SessionError
 
@@ -45,9 +46,9 @@ MEDIA_TYPES = {
 }
 DEFAULT_MEDIA_TYPE = "application/octet-stream"
 
-#: 需要带 `{#part}` 锚点的约定段落（与 :data:`study_arca.entity.instantiate.ANCHOR_PARTS` 同口径；
-#: 这里本地声明是为了不把 page 原语绑到 instantiate 模块）
-ANCHOR_PARTS = frozenset({"goal", "progress", "conclusions", "participants", "survey", "materials"})
+#: 需要带 `{#part}` 锚点的约定段落（唯一事实源 = :func:`study_arca.entity.features.anchored_parts`；
+#: instantiate 的 ANCHOR_PARTS 同源，避免两处各维护一份集合漂移）
+ANCHOR_PARTS = frozenset(anchored_parts())
 
 
 def _entity_space(entity: Any) -> Any:

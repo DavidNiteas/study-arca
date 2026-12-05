@@ -47,8 +47,8 @@ SKILL_PACKAGE = "study_arca"
 AF_MODULE = "arca_forge.cli"
 #: agent skill 目标子目录（相对工作区根）
 AGENT_SKILLS_SUBDIR = (".agents", "skills")
-#: 资源完整性基线（P5.1 包数据化后的三区文件数；合计 143）
-RESOURCE_BASELINE = {"templates": 77, "docs": 47, "skills": 19}
+#: 资源完整性基线（P5.1 包数据化后的三区文件数；P8.1 增 vtl-view 后合计 144）
+RESOURCE_BASELINE = {"templates": 78, "docs": 47, "skills": 19}
 #: 安装期产物 schema
 SKILL_INJECT_SCHEMA = "sa.skill-inject/1"
 DOCTOR_SCHEMA = "sa.doctor/1"

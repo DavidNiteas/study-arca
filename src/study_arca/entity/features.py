@@ -17,35 +17,42 @@
   （check 为 warn 级）。
 - **准入判据**：有形式后果才是标签。删掉的伪标签「单口」不进本表（无形式后果，
   缺席即信息）。
+- **第三谱系根 `view`（P8.1）**：视图的骨架（视图定义 + 输出格式标签）也是段落契约；
+  但**输出格式（PPT/HTML/Word）不是标签**——它们是实例级、逐次发布的产物类型，声明在
+  模板 `constraints[]` 与 `view-outputs` 段，不进入 `FEATURE_ORDER`（不污染依赖图）。
 """
 
 from __future__ import annotations
 
 from typing import Iterable, Sequence
 
-#: 受控标签词汇（顺序 = 依赖图的展示序）：两支谱系根 + 三个特征标签
+#: 受控标签词汇（顺序 = 依赖图的展示序）：三支谱系根 + 三个特征标签
 FEATURE_ORDER: tuple[str, ...] = (
     "topic",
     "task",
+    "view",
     "interactive",
     "survey",
     "material",
 )
 
 #: 标签 → 段落契约（规范化段落的锚点 = part 名；空元组 = 无段落后果）
+#: `view` 是第三支谱系根：它的骨架（视图定义 + 输出格式标签）就是段落契约。
 FEATURE_SECTIONS: dict[str, tuple[str, ...]] = {
     "topic": (),
     "task": ("goal", "progress", "conclusions"),
+    "view": ("view-definition", "view-outputs"),
     "interactive": ("participants",),
     "survey": ("survey",),
     "material": ("materials",),
 }
 
 #: 标签 → 依赖组（组内任一满足即可；空 = 无依赖）
-#: 互动依赖话题；调查依赖话题或任务；材料依赖任意（无依赖）。两支谱系根无依赖。
+#: 互动依赖话题；调查依赖话题或任务；材料依赖任意（无依赖）。三支谱系根无依赖。
 FEATURE_DEPENDS: dict[str, tuple[tuple[str, ...], ...]] = {
     "topic": (),
     "task": (),
+    "view": (),
     "interactive": (("topic",),),
     "survey": (("topic", "task"),),
     "material": (),
@@ -56,6 +63,8 @@ FEATURE_SECTION_TITLES: dict[str, str] = {
     "goal": "目标",
     "progress": "进展",
     "conclusions": "结论",
+    "view-definition": "视图定义",
+    "view-outputs": "输出与格式",
     "participants": "参与方",
     "survey": "调查与来源",
     "materials": "材料",
@@ -66,6 +75,13 @@ FEATURE_SECTION_GUIDANCE: dict[str, str] = {
     "goal": "要做什么、为了什么；范围与非目标可随进展充实。",
     "progress": "已经做了什么、下一步做什么；大步骤可另起子任务。",
     "conclusions": "当前结论与产出；结论可有可无，未定论就如实留白。",
+    "view-definition": (
+        "目标 / 受众 / 传达 / 重点 / 节选范围：选择性是视图存在的理由，缺省不是全面。"
+    ),
+    "view-outputs": (
+        "输出格式标签族（PPT/HTML/Word，与 output_registry 的 pptx/html/docx 同源）："
+        "逐项声明已产出/计划产出的格式与落点；一个视图可多输出。"
+    ),
     "participants": "参与方逐条登记：姓名/称呼、角色、所属方（双方或多方）。",
     "survey": "来源逐条登记：来源标识、定位（路径或来源 id）、一句话摘要。",
     "materials": "材料逐条登记：材料标识/FileId、一句话摘要、为何相关。",
@@ -73,6 +89,19 @@ FEATURE_SECTION_GUIDANCE: dict[str, str] = {
 
 #: 留给宿主模板描述里指向 skill 的约定前缀（模板职责收窄：铺骨架 + 指向 skill）
 SKILL_HOOK_PREFIX = "skill:"
+
+#: 需要写页内锚点的标签（有段落后果的标签；话题根无段落后果，故不在内）
+ANCHOR_LABELS: tuple[str, ...] = ("task", "view", "interactive", "survey", "material")
+
+
+def anchored_parts() -> tuple[str, ...]:
+    """启用 ``ANCHOR_LABELS`` 时页内应带 `{#part}` 锚点的段落（单一事实源）。
+
+    `instantiate`（预铺占位块）与 `page.write_body`（段落改写）都从这里取——两处曾各
+    维护一份 frozenset，P8.1 新增 `view-definition`/`view-outputs` 时暴露了漂移风险。
+    """
+
+    return contracted_sections(ANCHOR_LABELS)
 
 
 def validate_tag(tag: object) -> str:
@@ -124,24 +153,33 @@ def dependency_issues(tags: Sequence[str] | set[str]) -> list[str]:
 
 
 def lineage_prefix(root_tag: str | None) -> str:
-    """实体 id 前缀由**入口模板的根标签**决定：`task` → `task-`，否则 `ses-`。
+    """实体 id 前缀由**入口模板的根标签**决定：`task` → `task-`、`view` → `view-`，否则 `ses-`。
 
     P3-2 收紧（终修轮裁定）：只有**根标签**（entry 模板的 `tag` 字段）参与前缀派生；
     `features[]` 里的特征标签**不参与**——组合里的 `tst-task` 只是段落契约，不把话题
     session 变成任务谱系。语义回顾（01 §2.10.2）：谱系由「核心动词」声明，根标签就是
     这个声明；特征标签描述「多了什么」，不描述「这是什么」。
+
+    1.1.0（P8.1）：第三支谱系 `view`（呈）的入口模板根标签派生 `view-`；输出格式
+    （PPT/HTML/Word）不是根标签——它们是视图内部的输出标签族，不改变实体谱系。
     """
 
-    return "task" if root_tag == "task" else "ses"
+    if root_tag == "task":
+        return "task"
+    if root_tag == "view":
+        return "view"
+    return "ses"
 
 
 __all__ = [
+    "ANCHOR_LABELS",
     "FEATURE_DEPENDS",
     "FEATURE_ORDER",
     "FEATURE_SECTION_GUIDANCE",
     "FEATURE_SECTION_TITLES",
     "FEATURE_SECTIONS",
     "SKILL_HOOK_PREFIX",
+    "anchored_parts",
     "contracted_sections",
     "dependency_issues",
     "lineage_prefix",

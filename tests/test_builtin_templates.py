@@ -4,7 +4,7 @@
 
 - 仓内定义源文件逐个 `parse_template` 通过（角色/标签/前缀互锁 + 段落契约）；
 - 文件名与内容身份一致（`<id>.<version>.json`）；
-- 九个模板按 arca 级注册无 warning；`features` 展开顺序 = 入口骨架在前、特征段落追加；
+- 十个模板按 arca 级注册无 warning；`features` 展开顺序 = 入口骨架在前、特征段落追加；
 - 话题模板实例化：`ses-` 前缀、全 inline 单页、`features=["topic"]`；
 - 组合索引（话题⊕调查⊕材料）实例化：卡 `features` 记展开标签、页内有 `{#survey}`/`{#materials}` 锚点；
 - 任务组合：id 前缀变 `task-`，`goal/progress/conclusions` 锚点在页；
@@ -42,6 +42,7 @@ REGISTER_ORDER = (
     "ftl-material",
     "tst-task",
     "stp-topic",
+    "vtl-view",
     "stp-topic-interactive",
     "stp-topic-survey",
     "stp-task-survey-material",
@@ -51,6 +52,7 @@ REGISTER_ORDER = (
 #: 模板声明的角色与标签
 EXPECTED_ROLE_TAG = {
     "stp-topic": ("entry", "topic"),
+    "vtl-view": ("entry", "view"),
     "stp-topic-interactive": ("entry", "topic"),
     "stp-topic-survey": ("entry", "topic"),
     "stp-task-survey-material": ("entry", "task"),
@@ -64,6 +66,14 @@ EXPECTED_ROLE_TAG = {
 #: 生效 sections（组合展开前，parse 后的**自身** sections）
 EXPECTED_SECTIONS = {
     "stp-topic": ["abstract", "body", "archive"],
+    "vtl-view": [
+        "abstract",
+        "body",
+        "view-definition",
+        "view-outputs",
+        "materials",
+        "archive",
+    ],
     "stp-topic-interactive": ["abstract", "body", "archive"],
     "stp-topic-survey": ["abstract", "body", "archive"],
     "stp-task-survey-material": ["abstract", "body", "archive"],
@@ -173,6 +183,15 @@ class BuiltinSourceTests(unittest.TestCase):
             parsed[template.template_id] = template
         self.assertEqual(set(parsed), set(REGISTER_ORDER))
 
+    def test_names_match_source_documents(self):
+        """P8.1 回归：`skills[]` 解析不得覆盖模板 name（旧实现用 `name` 作循环变量）。"""
+
+        for path in builtin_files():
+            data = builtin_payload(path)
+            template = template_mod.parse_template(data)
+            self.assertEqual(template.name, data["name"], path.name)
+            self.assertEqual(list(template.skills), data.get("skills") or [], path.name)
+
     def test_role_tag_and_prefix_are_locked(self):
         for template_id, template in builtin_templates().items():
             with self.subTest(template_id=template_id):
@@ -213,6 +232,9 @@ class BuiltinSourceTests(unittest.TestCase):
         bad_component = dict(COMBO_DATA, id="cmp-bad", role="entry")
         with self.assertRaises(template_mod.TemplateError):
             template_mod.parse_template(bad_component)
+        bad_view = dict(COMBO_DATA, id="vtl-bad", role="feature", tag="view")
+        with self.assertRaises(template_mod.TemplateError):
+            template_mod.parse_template(bad_view)
 
     def test_docs_list_every_template(self):
         sources = (BUILTIN_DIR / "SOURCES.md").read_text(encoding="utf-8")

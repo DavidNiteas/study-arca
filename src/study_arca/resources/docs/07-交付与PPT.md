@@ -37,8 +37,17 @@ view session（完整业务身份：视图定义 / 目标 / 受众 / 输出标�
 
 - 同受众迭代 = 同一 view session 的多次输出；目标 / 受众改变 = 新 view session。
 - 版本 session 卡记 `previous` 显式血缘；layout-only 演进时可校验 content 未变。
-- 挂载自由：view session 可挂 project 下或任意 section / chapter / book 下（如「发布 section」收纳全部视图）。
-- **实现边界（P6.1）**：承载原语（session / 组件 / 版本链 / 归档 / cites）已经可用；view 入口模板与「报告投影形式规范」随 P6.2 报告域重启落地（A19 report 域下线）。当前可运行的呈现链见 §3。
+- **入口（1.1.0 / P8.1）**：`sa session new <project> --template vtl-view --title "…" --slug "…"`
+  产出 `view-` session（项目根页，或 `--parent <session>` 直接持有）。`view-` 是 session 的
+  第三支谱系前缀，与 `ses-`/`task-` 同元类。
+- **依据链**：`sa session cite <view> --from <上游 session> --version vN`（节点级 fork）；
+  叙事级 section / chapter / book 的卡级 `cites[]` 可直接指向 view（`section→view` 在 rank 表内）。
+- **挂载边界**：view 作为业务 session 的物理承载目前只支持「项目根页 / 父 session 下」；
+  把 view 目录物理放进 section / chapter / book 目录不是 CLI 能力（P8.1 未实现，见
+  DEVIATIONS D-108）。「发布 section 收纳全部视图」用 `section.cites[]` 指向各 view 表达，
+  不靠物理嵌套。
+- **实现边界（P8.1）**：view 入口模板、`view-` 前缀、输出格式标签族已落地；「报告投影
+  形式规范」仍归 P6.2 后续——**view 模板 ≠ report 模板**。当前可运行的呈现链见 §3。
 
 ## 3. 呈现与渲染链（当前实现）
 

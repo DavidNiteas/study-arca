@@ -106,7 +106,7 @@ sa network init <task-round-2>
 sa session cite <task-round-2> --from <task-round-1> --version v1 --node n-c-01
 ```
 
-All writes go through the CLI (`write-body` / `attach` / `add-node` / `link` / `archive`). Do not hand-edit cards, networks or slices. Templates must be registered before instantiation; combined entries also need their `tst-*` / `ftl-*` features registered (register all nine builtins per `templates/builtin/README.md`).
+All writes go through the CLI (`write-body` / `attach` / `add-node` / `link` / `archive`). Do not hand-edit cards, networks or slices. Templates must be registered before instantiation; combined entries also need their `tst-*` / `ftl-*` features registered (register all ten builtins per `templates/builtin/README.md`).
 
 ## 6. Scope, approval and change
 

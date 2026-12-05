@@ -9,8 +9,9 @@
 
 - **§2.10.1 业务原子：话题**——一次疑问及其定论（问答弧）。话题 = session 一对一；
   主题必有、其余零承诺。→ `stp-topic` 骨架 abstract+body+archive，全 inline 单页、零 extra。
-- **§2.10.2 两支谱系**——话题（`ses-`，谈）/ 任务（`task-`，做）。
-  goal/progress/conclusions 从旧元类骨架**归位**为任务谱系的规范化段落 → `tst-task`。
+- **§2.10.2 三支谱系**——话题（`ses-`，谈）/ 任务（`task-`，做）/ 视图（`view-`，呈）。
+  goal/progress/conclusions 从旧元类骨架**归位**为任务谱系的规范化段落 → `tst-task`；
+  视图定义（目标/受众/传达/重点/节选）+ 输出格式标签族（PPT/HTML/Word）→ `vtl-view`。
 - **§2.10.3 特征组合式**——标签=模板、组合索引、段落契约（block_id 锚点、标题自定义、
   内容可空标记缺席才违规）、依赖图。→ 三个 `ftl-*` 特征模板 + 卡 `features` 字段。
 - **§2.10.4 组件 session**——身份即模板（`component:true`）、透明性、内部自治。
@@ -23,6 +24,7 @@
 | # | template_id | 角色 / 标签 | 段落 | 来源（一句话） |
 |---|---|---|---|---|
 | 1 | `stp-topic` | entry / topic | abstract、body、archive | §2.10.1 业务原子=话题；§2.10.8 话题模板 |
+| 2 | `vtl-view` | entry / view | abstract、body、view-definition、view-outputs、materials、archive | §2.10.2/§2.10.8 第三谱系：面向受众的知识重组 + 输出格式标签族（P8.1） |
 | 2 | `stp-topic-interactive` | entry / topic | + participants | P3.3 W5 常用组合入口（话题 ⊕ 互动；纪要/访谈开箱即用） |
 | 3 | `stp-topic-survey` | entry / topic | + survey | P3.3 W5 常用组合入口（话题 ⊕ 调查；P4.2 调研轮次落点） |
 | 4 | `stp-task-survey-material` | entry / task | + goal/progress/conclusions/survey/materials | P3.3 W5 常用组合入口（任务 ⊕ 调查 ⊕ 材料；P4.2 迁移主力） |
@@ -107,6 +109,35 @@
 - **启用判据（三条同时满足才用组件）**：量大到平铺不可读 + 需按内容逻辑分组 + 不配业务身份；
   少量材料用 `materials` 段落登记即可（§2.10.4）。
 - **不是标签**：组件不进 `features` 词汇；它由组件模板铺设，透明于业务视图。
+
+### 2.7 `vtl-view`（视图，entry，P8.1）
+
+**来源**：§2.10.2「视图谱系（view-）：呈」+ §2.10.4「版本化材料库」+ §2.10.8「视图入口模板：
+视图定义（目标/受众/传达/重点）+ IR 思路结构 + 输出格式标签族（PPT/HTML/Word）+ 版本化材料库」。
+
+| 来源结构 | 模板 section | page_policy | 说明 |
+|---|---|---|---|
+| 摘要（受众+重点+节选） | `abstract` | inline | 根页首屏 |
+| IR 思路结构 | `body` | inline | 叙事线/证据序/组织方式（可对调）；放思路骨架，不搬上游全文 |
+| 视图定义 | `view-definition` | inline | 目标/受众/传达/重点/节选范围（规范化段落，锚点 `{#view-definition}`） |
+| 输出格式标签族 | `view-outputs` | inline | PPT/HTML/Word 逐项声明（锚点 `{#view-outputs}`；与 output_registry 同源） |
+| 版本化材料库 | `materials` | inline | `required=false`：组件挂载指引，不强制 |
+| 归档（多输出多版本） | `archive` | inline | `required=false`，`versioned=true` |
+
+**取舍**：
+
+- **选择性是视图存在的理由**：`view-definition` 必须显式写节选/披露范围；缺省表示「未声明」，
+  不表示「全部可披露」。
+- **输出格式标签族不是 `features[]` 标签**：特征标签的形式后果是页内规范化段落（`FEATURE_SECTIONS`），
+  而输出格式是每次发布的产物类型（一个视图可多输出）。若把 pptx/html/docx 塞进受控标签词汇，
+  会污染依赖图并把「模板级声明」误当「实例级选择」。因此模板在 `view-outputs` 段 + `constraints[]`
+  声明受控词汇（与 `output_registry.FORMATS` 同源），实例在段内逐项记录；摩擦登记见 DEVIATIONS D-107。
+- **根标签只有 `view`**：`lineage_prefix("view") → view-`；输出格式不改变谱系（同一视图多输出）。
+- **版本化材料库不预建**：模板只铺 `materials` 指引段；组件用 `sa session add-component` 显式创建
+  （避免空容器漂移，同 `cmp-materials` 纪律）。
+- **依据链走既有原语**：view 是 session，卡无 `cites` 字段；上游依据用 `sa session cite <view>
+  --from <上游> --version vN`（节点级 `forked_from`）。叙事级 `section→view` 的卡级 `cites[]`
+  是合法的（view id 前缀解析为 session，落在 `section.allowed_cite_kinds` 内）。
 
 ## 3. 段落契约与依赖图（实现口径）
 
