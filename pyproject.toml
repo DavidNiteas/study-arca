@@ -15,6 +15,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# 测试开发依赖（P7.1 D-81：xdist 并行测试；新环境 pip install -e ".[dev]" 一次装齐）
+dev = ["pytest>=8", "pytest-xdist>=3.8"]
 # 安装期可选分组（P5.2）：pip install "study-arca[docx]"
 # 触发点见 src/study_arca/install.py 的 EXTRAS（分组名必须与此处一一对应）
 # 证据：docx_render.py import docx + PIL；deck.py / preview.py import pptx + PIL
