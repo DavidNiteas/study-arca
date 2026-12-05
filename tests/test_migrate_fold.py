@@ -17,6 +17,7 @@ from study_arca.migrate.alias import AliasTable, register_alias, resolve_entry
 from study_arca.migrate.fold import (
     FOLD_FILENAME,
     FOLD_SCHEMA,
+    _alias_payload_without_fold,
     fold_preserved,
     load_fold_ledger,
     restore_preserved,
@@ -327,9 +328,80 @@ class PreservedFoldTests(SessionWorkspaceTest):
         assert load_fold_ledger(self.project_root) is None
         entry = resolve_entry(self.project, "outputs-legacy", "o-x", kind="preserved")
         assert entry is not None and not entry.get("folded")
+        # 1.0.5：alias new_ref 更新为回填后重 mint 的新 file_id（alias=指向当前字节）
+        root_page = self.read_json(self.project_root / "record.json")["root_page_id"]
+        rebuilt = _substrate.page_file_record(
+            self.project.space_ref, page_id=root_page, filename=self.preserved["archive"]
+        )
+        assert rebuilt is not None
+        assert rebuilt.sha256 == self.preserved["sha256"]
+        assert entry["new_ref"] == rebuilt.file_id
+        assert entry["new_ref"] != self.preserved["file_id"]
 
         # 回填后 check 回到 ok（不再有 folded skipped 项）
         report = check_mod.check_project(self.project)
         assert report["status"] == "ok", check_mod.report_lines(report)
         names = {item["name"] for item in report["space_checks"]}
         assert "preserved_fold" not in names
+
+    def test_restore_alias_resolves_without_report_fallback(self):
+        # 1.0.5：回填后 alias new_ref 指向新 file_id，故 alias_resolve 不再依赖
+        # 报告的「旧 file_id→归档名」兜底。把报告 preserved file_id 改成兜底对不上
+        # 的陈旧值：修复后仍 ok（靠 file_index 自证），修复前该条 fail。
+        fold_preserved(self.project.space_ref)
+        restored = restore_preserved(self.project.space_ref, fixture_root=self.fixtures)
+        assert restored["status"] == "restored", restored
+
+        report = self._report()
+        report["projects"][0]["preserved"][0]["file_id"] = "file_STALE0000000000000000000"
+        verified = verify_report(report, fixture_root=self.fixtures)
+        l1 = next(layer for layer in verified["layers"] if layer["id"] == "L1")
+        alias_item = next(
+            item for item in l1["checks"] if item["name"].startswith("alias_resolve:")
+        )
+        assert alias_item["status"] == "ok", alias_item["detail"]
+
+    def test_alias_payload_without_fold_updates_new_ref_and_guards(self):
+        # 1.0.5：映射到的 folded alias → new_ref 改到新 id 且清 folded；
+        # 映射不到的（无确定新落点）→ 保旧 new_ref 且 folded 不清（不静默指错）。
+        payload = json.dumps(
+            {
+                "schema": "sa.legacy-alias/1",
+                "project_id": self.project.project_id,
+                "updated_at": "2026-12-05T00:00:00+00:00",
+                "aliases": [
+                    {
+                        "domain": "outputs-legacy",
+                        "legacy_id": "mapped",
+                        "new_ref": "file_OLD",
+                        "kind": "preserved",
+                        "folded": True,
+                        "archive": "a.zip",
+                        "sha256": "0" * 64,
+                    },
+                    {
+                        "domain": "outputs-legacy",
+                        "legacy_id": "unmapped",
+                        "new_ref": "file_GONE",
+                        "kind": "preserved",
+                        "folded": True,
+                        "archive": "b.zip",
+                        "sha256": "1" * 64,
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+
+        cleaned, count = _alias_payload_without_fold(payload, {"file_OLD": "file_NEW"})
+        assert count == 1
+        document = json.loads(cleaned.decode("utf-8"))
+        mapped = next(e for e in document["aliases"] if e["legacy_id"] == "mapped")
+        unmapped = next(e for e in document["aliases"] if e["legacy_id"] == "unmapped")
+        assert mapped["new_ref"] == "file_NEW"
+        assert not mapped.get("folded")
+        assert "archive" not in mapped and "sha256" not in mapped
+        # 保守：无映射 → 原样保留（旧 new_ref + folded 标注都在）
+        assert unmapped["new_ref"] == "file_GONE"
+        assert unmapped["folded"] is True
+        assert unmapped["archive"] == "b.zip"

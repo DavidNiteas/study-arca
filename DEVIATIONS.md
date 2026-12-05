@@ -1834,3 +1834,57 @@ check` fail 0 / warn 0（`preserved_fold` 记 skipped）。见 `tests/test_migra
 - `python build.py release --version 1.0.4`（备好不传 PyPI）；pin 由经理提交后刷新
   （本批未运行任何手动 git 命令）。
 
+
+
+## 1.0.5 维护批（2026-12-05，deepseek 乘员）
+
+### D-104 restore 时更新 alias `new_ref`（映射字段的有意更新）
+
+- 背景：折叠删 zip 字节使旧 file_id 失效；`--restore` 用 `preserve_tree` 从 fixtures 重建，
+  确定性 zip 但会**重 mint 新 file_id**。旧实现清 alias folded 元数据时**不动 `new_ref`**，
+  于是 preserved alias 仍指向已删的旧 file_id——`alias_resolve` 失去落点（1.0.3 的四路兜底
+  依赖折叠登记，而 restore 成功即清登记，兜底随之失效）。
+- 实现：`restore_preserved` 主循环按 `{旧 file_id: 新 file_id}` 收集映射（仅 `sha256` 对齐
+  ——同字节——才收）；`_clear_fold_registration(space, project, file_id_map)` 传给
+  `_alias_payload_without_fold(current, file_id_map)`：对 `folded` 的 preserved alias，
+  `new_ref` 由折叠前旧 file_id 改到 rebuild 后新 file_id，并清 `folded` 等标注。
+- **偏离点**：`alias.py` 文档写「`domain/legacy_id/new_ref/kind` 四映射字段不可变，1.0.2 仅允许
+  状态标注」。此处对 `new_ref` 做更新是**有意例外**，理由 = alias 语义「指向当前字节」：
+  字节被折叠删除又回填重 mint 后，旧 id 已无落点，不改即静默指错。
+- 边界（保守）：`file_id_map` 里查不到的 folded alias（无确定新落点，如异常/部分回填）→
+  **保留旧 `new_ref` 且不清 folded**，不静默指错；未 folded 的 alias 一字不动。
+- 锚点：`tests/test_migrate_fold.py::PreservedFoldTests::test_restore_rebuilds_from_fixtures_and_clears_registration`
+  （回填后 `new_ref ==` 重建 zip 的新 file_id 且 sha 对上）、
+  `::test_alias_payload_without_fold_updates_new_ref_and_guards`（映射/不映射两分支）、
+  `::test_restore_alias_resolves_without_report_fallback`（不靠报告兜底也全解析）。
+
+### D-105 1.0.5 版本、SKILL 增补、发布与护栏
+
+- 三包 `pyproject version` / `__version__` → `1.0.5`；wiki SKILL 徽标 `tool_version` 1.0.5；
+  forge `test_protocol.py` 与 wiki `test_cli.py` / `test_scaffold.py` 版本字面量同步。
+- `federation.json` `provides.version`（arca → 1.0.5）**本批未改，交经理更新**
+  （`build.py release` 不消费该字段，只读各包 `pyproject`）。
+- `resources/skills/research-cycle/SKILL.md` 增三节：§1.2.1 接手时三层状态读法与优先级、
+  §1.3.1 迁移项目只读导航（网络空边 + 旧证据号）、§1.7.1 无 vN 项目的交接回执填法（均带
+  杀菌剂真实 ID 示例）。`research-cycle` `content_sha256` 由 `9b0b7f34…` 变为 `18aac994…`
+  属预期（SKILL 内容改）；**既有受管注入目标会显示 drift（recorded 9b0b7f34 ≠ source 18aac994），
+  需重注入**（`af skill inject research-cycle --from study_arca -t <target>`）。
+- `python build.py release --version 1.0.5` → **17/17 PASS**（幂等 3/3、skill 三方 10/10、
+  RELEASE.json v1.0.5 / 310 files）。产物 `.tmp/release/1.0.5/`（**不传 PyPI**）。
+
+### 观察（如实，交经理裁定）
+
+- 1.0.4 终审在 `.tmp/p104` 观测到的 **40 条 `alias_resolve` 不可解析**是**两因叠加**，与 D-104
+  修复的「restore 悬空 new_ref」不是同一根因：
+  1. 该 Space 在同一 morning 被 `apply` 二次运行（alias `registered_at` = 01:03，报告
+     `generated_at` = 01:12）；alias 追加式不可改写，二次 apply 里 `kind=preserved` 已存在即
+     `continue`，故 preserved alias 的 `new_ref` 停留在首跑 mint 的旧 file_id；
+  2. 1.0.4 的 include 维度变更使 `_reuse_existing` 不复用旧 zip，二次 apply 重 mint 了新 file_id
+     → 报告用新 id、alias 仍旧 id；且这些 alias 因 `new_ref ≠ 登记 file_id` 从未被 fold 标注
+     （`folded=0`）——本批 restore 修复只作用于 `folded` alias，**不触达**这类未折叠 stale alias。
+- 处置：p104 这类 Space 应**重建重跑 fresh 链**（本批已在 `.tmp/p105` 干净 Space 重跑验证）。
+  干净 fresh 链里 D-104 的缺陷真实存在（回填后 40 条 preserved alias 悬空，自检 40→0）；
+  用陈旧报告跑 verify 时复现「alias_resolve 40 fail → 0」（`.tmp/p105_alias_resolve_check.py`）。
+- 存疑（交经理）：是否需要在 1.0.5 之外加一个「按旧报告/sha 对账修复 stale preserved alias」的
+  迁移修复命令，或仅在升级文档注明「1.0.3→1.0.4 升级后重跑 apply 需重建 Space」。本批未做。
+

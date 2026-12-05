@@ -26,6 +26,10 @@ preserved zip 的历史使命（迁移期原字节留档）已被原生 session 
   fixtures 重新打包（确定性 zip；登记带 ``include`` 时按子集过滤重建，保证子集树
   字节与迁移时一致），sha256 与登记一致即视为回填成功，然后移除折叠登记；
   任一 sha 不符则保留登记并如实报告（不静默接受坏字节）。
+- 回填成功后**同步更新 alias 的 ``new_ref``**（1.0.5）：折叠删字节使旧 file_id 失效，
+  rebuild 重 mint 新 file_id，按 ``{旧 file_id: 新 file_id}``（sha 对齐才收）把
+  preserved alias 的 ``new_ref`` 改到新 id——alias 语义=指向当前字节；映射不到的
+  保守留旧 ``new_ref`` 且不清 folded 标注（不静默指错）。
 """
 
 from __future__ import annotations
@@ -324,8 +328,19 @@ def _alias_payload_with_fold(
     return payload, changed
 
 
-def _alias_payload_without_fold(current: bytes) -> tuple[bytes, int]:
-    """回填后清掉 alias 上的折叠元数据（映射保持不变）。"""
+def _alias_payload_without_fold(
+    current: bytes, file_id_map: dict[str, str]
+) -> tuple[bytes, int]:
+    """回填后清掉 alias 上的折叠元数据，并把 ``new_ref`` 指向重建后的 file_id。
+
+    ``file_id_map`` = ``{旧 file_id: 新 file_id}``（restore 主循环按 sha 对上的
+    preserve_tree 结果收集）。alias 语义 = 指向当前字节：折叠删字节时旧 file_id
+    失效，回填重新 mint 新 file_id 后映射须随字节一起更新，否则 ``new_ref`` 会
+    指向已删的旧 id（``sa migrate verify`` 的 alias_resolve 失去落点）。
+
+    边界（保守）：某条 folded alias 的旧 ``new_ref`` 不在映射里（无确定新落点，
+    如异常/部分回填）→ 保留旧 ``new_ref`` 且不清 folded 标注，不静默指错。
+    """
 
     try:
         document = json.loads(current.decode("utf-8"))
@@ -335,6 +350,12 @@ def _alias_payload_without_fold(current: bytes) -> tuple[bytes, int]:
     for entry in document.get("aliases") or ():
         if not isinstance(entry, dict) or not entry.get("folded"):
             continue
+        old_ref = entry.get("new_ref")
+        new_ref = file_id_map.get(old_ref) if isinstance(old_ref, str) else None
+        if new_ref is None:
+            # 无确定新落点 → 保留旧 new_ref 与 folded 标注（不静默指错）。
+            continue
+        entry["new_ref"] = new_ref
         for key in ALIAS_FOLD_KEYS:
             entry.pop(key, None)
         changed += 1
@@ -811,13 +832,15 @@ def restore_preserved(
         raise FoldError(f"Space 内没有可处理的项目：{space.root}")
 
     actions: list[dict[str, Any]] = []
-    restored_projects: list[refs.ProjectRef] = []
+    #: (project, {旧 file_id: 新 file_id})——回填后清折叠登记时同步更新 alias new_ref。
+    restored_projects: list[tuple[refs.ProjectRef, dict[str, str]]] = []
     errors = 0
     for project in projects:
         ledger = load_fold_ledger(project.root)
         if ledger is None:
             continue
         all_ok = True
+        file_id_map: dict[str, str] = {}
         for entry in ledger.get("entries") or ():
             label = entry.get("label")
             fixture_project = _resolve_fixture_project(
@@ -890,15 +913,27 @@ def restore_preserved(
                     "include": entry.get("include"),
                 }
             )
+            # 旧 file_id（折叠登记/alias 的 new_ref）→ 本次 preserve_tree 重 mint 的
+            # 新 file_id；仅 sha 对齐（同字节）才收进映射，异常不对齐的留旧 new_ref。
+            old_id = entry.get("file_id")
+            new_id = result.get("file_id")
+            if (
+                sha_ok
+                and isinstance(old_id, str)
+                and old_id
+                and isinstance(new_id, str)
+                and new_id
+            ):
+                file_id_map[old_id] = new_id
             if not sha_ok:
                 errors += 1
                 all_ok = False
         if all_ok and not dry_run:
-            restored_projects.append(project)
+            restored_projects.append((project, file_id_map))
 
     if not dry_run:
-        for project in restored_projects:
-            _clear_fold_registration(space, project)
+        for project, file_id_map in restored_projects:
+            _clear_fold_registration(space, project, file_id_map)
 
     return {
         "status": "dry-run" if dry_run else ("restored" if not errors else "partial"),
@@ -913,8 +948,16 @@ def restore_preserved(
     }
 
 
-def _clear_fold_registration(space: refs.SpaceRef, project: refs.ProjectRef) -> None:
-    """回填成功后删除折叠登记文件，并清掉 alias 的 folded 元数据。"""
+def _clear_fold_registration(
+    space: refs.SpaceRef,
+    project: refs.ProjectRef,
+    file_id_map: dict[str, str] | None = None,
+) -> None:
+    """回填成功后删除折叠登记文件，清掉 alias 的 folded 元数据并更新 new_ref。
+
+    ``file_id_map`` = ``{旧 file_id: 新 file_id}``：把 alias 的 ``new_ref`` 从折叠前
+    旧 id 改到 rebuild 后的新 id（alias 语义=指向当前字节）；缺省空映射=只清标注。
+    """
 
     model, page_paths = _substrate.load_model(space)
     record = refs.read_project_record(project.root)
@@ -934,7 +977,7 @@ def _clear_fold_registration(space: refs.SpaceRef, project: refs.ProjectRef) -> 
         except FoldError:
             current = b""
         if current:
-            cleaned, count = _alias_payload_without_fold(current)
+            cleaned, count = _alias_payload_without_fold(current, file_id_map or {})
             if count:
                 model, alias_id, _digest = _apply_put_file(
                     model,

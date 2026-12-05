@@ -38,6 +38,17 @@ sa network trace <session> --node <node>   # 沿 basis 回溯依据链
 - 材料看 `files/manifest.json`（路径 + sha256）；网络 `refs.kind=file` 指向同一哈希。
 - 归档切片读 `files/archive/vN.json`：`snapshot_id`、`selection`（整/段/节点）、节点与边；vN 不可变。
 
+### 1.2.1 接手时三层状态的读法与优先级
+
+项目卡、session 数量、最近轮次常同时给出相反信号。固定按高层到低层三步读，别从 session 数倒推：
+
+1. **先读项目卡**（`record.json` 的 `lifecycle` / `legacy_status`）：这个项目结束没有。`lifecycle=archived` + `legacy_status=delivered` = 研究已交付。
+2. **再读最近轮的 round_close**（对应轮次 `index.md` 的 `{#progress}` 里 `v0 cycle.round_close` 段，或 `{vN}` 归档）：最后一轮做完没有、它明确列出的「未决」是什么。
+3. **最后看 session 状态**：`sa project view` 的 `by_lifecycle` 常显示大量 `active`——这些是历史承载，不是待办清单。
+
+- 真实例：`p-20261020-ag-fungicide` 的 `record.json` 是 `lifecycle=archived` / `legacy_status=delivered`，`sa project view` 显示 `active=61` / `archive_versions=0`；最近轮 `task-20261101-cycle-round-r-user-pdf-cases-v1` 的 `{#progress}` 已有 `round_close rc-user-pdf-cases`（「机制研究已完成、修订与发布完成」＋未决项）。
+- 结论：项目已收口，61 个 `active` 是历史承载而非授权待办。**不把 active 旧任务当待办逐个执行**；接手动作是先解读「已完成 / 未决」并等首席研究员授权，不自行开轮或选循环出口。
+
 ### 1.3 建立「我知道什么 / 我缺什么」
 
 - 已定论：`{#conclusions}` + `structured` 节点；可用版本 = `archive.current`（`vN`）。
@@ -45,6 +56,26 @@ sa network trace <session> --node <node>   # 沿 basis 回溯依据链
 - 未决：`gap` 节点（未来 session 的种子）、`dispute` 节点 + `contradiction` 边（未决冲突）。
 - 引用来源：`forked_from`（`project_id` / `network_id` / `session_id` / `node_id` / 可选 `archive_version`）说明「这一版结论从哪里来」。
 - 迁移项目注意：`edges=0` 是已登记退化（D2）；需要可追溯性时按 09 §3 补边，不改迁移字节。
+
+### 1.3.1 迁移项目只读导航（网络空边 + 旧证据号）
+
+迁移项目常同时出现：`network.json` 的 `edges=0`（D2 已登记退化，见[专业调研循环](../../docs/09-专业调研循环.md) §9）+ v0 旧证据号（`s-####` 形态，不是新 ID）。此时按 `basis` 沿边追溯走不通，改走「alias → manifest → File 字节」定位，全程只读：
+
+1. 旧号查 alias 表：`<project>/files/legacy-aliases.json`，按 `domain` + `legacy_id` 取 `new_ref`（file_id）。
+2. file_id 查页 manifest：`<page>/files/manifest.json` 的 `files[]`，按 `file_id` 取 `path` 与 `sha256`。
+3. 读物理文件：`<page>/files/<path>`，其字节 sha256 应等于 manifest 声明。
+
+真实例（杀菌剂 `p-20261020-ag-fungicide`）：
+
+```text
+s-0001  →(files/legacy-aliases.json, domain=sources)  new_ref = file_01M8X48TFEAJQR1796AS14P6TE
+        →(task-20261026-v0-materials-host/ses-20261026-v0-materials/files/manifest.json)
+           path = search__s-0001-frac-code-list-2024__extracted.md
+           sha256 = a4c37d7f36baae682cb7f37d047f24fcf105448f08757dae738578565cef0016
+        →(同页 files/search__s-0001-frac-code-list-2024__extracted.md)  字节 sha256 对上
+```
+
+- 只读定位，不补边、不改迁移字节；需要可追溯性时按 09 §3 新增 `basis` / `contradiction` 边（新增节点/边）。
 
 ### 1.4 判定职责与授权
 
@@ -92,6 +123,14 @@ sa lint <project>              # 仅 v0 存量项目
 - 已完成 / 未决 / 下一步，以及能力缺口与限制。
 
 用这些 ID 指向唯一记录，不另抄一份详细状态；不把后续代理需要的信息只留在聊天。
+
+### 1.7.1 无 vN 项目的交接回执填法
+
+迁移项目的 `files/session.json` 里 `archive.versions=[]`（没有任何 `vN`）。报告文件名里的 `v63` 之类是 **v0 版本号**，不是 session 归档版本，别混。回执按实际填：
+
+- **历史交付工件**：填 manifest 文件入口（`file_id` + `sha256`），即 `<page>/files/manifest.json` 里对应产物的 `files[]` 条目；不要编 `vN`。
+- **v1 冻结入口**：如实写 `none`（该项目没有 v1 归档切片），不拿 v0 版本号顶替。
+- **最近归档版本**：写「无（`archive.versions=[]`）」并注明项目 `lifecycle`；未决照抄最近轮 `round_close` 的「未决」原文，不自行归纳。
 
 ## 2. 执行五域
 
