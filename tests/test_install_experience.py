@@ -320,7 +320,8 @@ class OptionalDependencyTests(unittest.TestCase):
 
         data = tomllib.loads((PRODUCT / "pyproject.toml").read_text(encoding="utf-8"))
         extras = data["project"]["optional-dependencies"]
-        self.assertEqual(set(extras), {"docx", "pptx", "preview"})
+        # `dev` 是 P7.1 D-81 引入的测试工具组；可选安装组仍是 docx/pptx/preview。
+        self.assertEqual(set(extras), {"dev", "docx", "pptx", "preview"})
         self.assertTrue(any("python-docx" in item for item in extras["docx"]))
         self.assertTrue(any("python-pptx" in item for item in extras["pptx"]))
         self.assertTrue(any("pywin32" in item for item in extras["preview"]))
@@ -334,7 +335,8 @@ class OptionalDependencyTests(unittest.TestCase):
 
         data = tomllib.loads((PRODUCT / "pyproject.toml").read_text(encoding="utf-8"))
         extras = data["project"]["optional-dependencies"]
-        self.assertEqual([spec.name for spec in EXTRAS], list(extras))
+        product_extras = [name for name in extras if name != "dev"]
+        self.assertEqual([spec.name for spec in EXTRAS], product_extras)
         for spec in EXTRAS:
             declared = " ".join(extras[spec.name]).lower()
             for _, dist_name in spec.modules:

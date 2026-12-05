@@ -11,7 +11,8 @@
   下的文件按**相对路径**打成一个 zip，写进项目根页的 ``files/preserved-<label>.zip``
   （受管 File，sha256 寻址；``preserved-bytes`` 语义：只读、不解释）；
 - 同目录写一份 ``preserved-<label>.manifest.json``（``sa.preserved-tree/1``），
-  记录源路径、逐文件 sha256/字节数、zip 自身的 sha256/file_id——L3 字节层对账用；
+  记录源路径、``include`` 过滤维度（``null`` = 全树）、逐文件 sha256/字节数、
+  zip 自身的 sha256/file_id——L3 字节层对账用；
 - zip **确定性**：条目按路径排序、固定 zip 时间戳（1980-01-01），同一输入两次
   打包 sha256 相同（可入账、可对账）；
 - ``include`` 可选 glob（相对 source 根）：用于只打包 ``outputs/*.record.json``
@@ -96,6 +97,7 @@ def _reuse_existing(
     rel: str,
     label: str,
     records: list[dict[str, Any]],
+    include: Sequence[str] | None = None,
 ) -> dict[str, Any] | None:
     """P4.5 C（W14 sha 短路）：源树逐文件 sha 与既有 manifest 一致 → 复用既有 zip。
 
@@ -116,6 +118,10 @@ def _reuse_existing(
     if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:
         return None
     if manifest.get("label") != label or str(manifest.get("source_dir") or "").strip("/") != rel:
+        return None
+    if (manifest.get("include") or None) != (list(include) if include else None):
+        # include 维度不同 → 即使逐文件 sha 相同（极端：过滤后无差）也要按新口径重写
+        # manifest；1.0.3 之前的 manifest 没有 include 字段 = 全树语义。
         return None
     if manifest.get("entries") != records:
         return None
@@ -142,6 +148,7 @@ def _reuse_existing(
     return {
         "label": label,
         "source_dir": rel,
+        "include": list(include) if include else None,
         "file_id": manifest.get("file_id"),
         "sha256": manifest.get("sha256"),
         "file_count": manifest.get("file_count", len(records)),
@@ -214,7 +221,7 @@ def preserve_tree(
 
     # P4.5 C（W14 sha 短路）：确定性 zip 的输入全等 → 复用既有 zip，跳过重压缩+物化
     reused = _reuse_existing(
-        project_ref, slug=slug, rel=rel, label=label, records=records
+        project_ref, slug=slug, rel=rel, label=label, records=records, include=include
     )
     if reused is not None:
         return reused
@@ -238,6 +245,7 @@ def preserve_tree(
         "schema": SCHEMA,
         "label": label,
         "source_dir": rel,
+        "include": list(include) if include else None,
         "source_root": str(root),
         "generated_at": _now(),
         "file_count": len(entries),
@@ -259,6 +267,7 @@ def preserve_tree(
     return {
         "label": label,
         "source_dir": rel,
+        "include": list(include) if include else None,
         "file_id": zip_result["file_id"],
         "sha256": zip_result["sha256"],
         "file_count": len(entries),

@@ -13,7 +13,8 @@ preserved zip 的历史使命（迁移期原字节留档）已被原生 session 
   sha256，只是语义从「字节在 Space 内」变成「字节在 fixtures 外部仓库，可按
   ``sa migrate fold --restore`` 从 fixtures 确定性重建」；
 - 在项目根页写 ``files/preserved-folded.json``（``sa.preserved-fold/1``）：登记被折叠的
-  标签、原 file_id/sha256、源目录、fixture 项目与 fixtures 清单锚点——这是 folded 态
+  标签、原 file_id/sha256、源目录、``include`` 子集过滤维度（1.0.4；``null`` = 全树，
+  老登记缺此字段同样按全树处理）、fixture 项目与 fixtures 清单锚点——这是 folded 态
   的唯一权威登记（verify 验「登记存在性 + fixtures 锚点引用」，不再验字节）；
 - 同时给 alias 的 preserved 条目加 ``folded=true`` 等元数据（映射不变，只加状态标注）。
 
@@ -22,7 +23,8 @@ preserved zip 的历史使命（迁移期原字节留档）已被原生 session 
 
 - 已折叠（zip 不在、登记一致）→ 0 动作，不重写任何文件；
 - ``--restore``：按登记调用 :func:`study_arca.migrate.preserve.preserve_tree` 从
-  fixtures 重新打包（确定性 zip），sha256 与登记一致即视为回填成功，然后移除折叠登记；
+  fixtures 重新打包（确定性 zip；登记带 ``include`` 时按子集过滤重建，保证子集树
+  字节与迁移时一致），sha256 与登记一致即视为回填成功，然后移除折叠登记；
   任一 sha 不符则保留登记并如实报告（不静默接受坏字节）。
 """
 
@@ -545,6 +547,9 @@ def fold_preserved(
                 "manifest_file_id": manifest_record.file_id,
                 "manifest_sha256": manifest_record.sha256,
                 "source_dir": manifest.get("source_dir"),
+                # 1.0.4：子集树保真必须带上 include 维度（null = 全树；老 manifest 无此键
+                # 时同样落 null，按 1.0.3 全树语义处理）。
+                "include": manifest.get("include"),
                 "source_root": manifest.get("source_root"),
                 "fixture_project": fixture_project,
                 "fixtures_anchor": _fixtures_anchor(fixture, fixture_project),
@@ -859,6 +864,7 @@ def restore_preserved(
                     project,
                     source_dir,
                     label=label,
+                    include=entry.get("include"),
                     source_root=source_root,
                 )
             except Exception as exc:  # noqa: BLE001 - 逐棵报告，不中断其他树
@@ -881,6 +887,7 @@ def restore_preserved(
                     "status": "restored" if sha_ok else "sha-mismatch",
                     "sha256": result.get("sha256"),
                     "expected_sha256": entry.get("sha256"),
+                    "include": entry.get("include"),
                 }
             )
             if not sha_ok:

@@ -37,7 +37,8 @@ L0 清单 / L1 身份 / L2 业务 / L3 字节四层判定。
     ``status`` ∈ ``ok/partial/missing/empty/skipped``；缺源文件与 sha 失配进
     ``low_confidence``（``source_missing`` / ``sha_mismatch``，P2-6）。
 ``preserved[]``：``{group_id, label, file_id, sha256, file_count, total_bytes,
-    archive, manifest_file_id, source_dir, updated}``；
+    archive, manifest_file_id, source_dir, include, updated}``（``include`` 为 1.0.4
+    新增的可选子集过滤维度，``null`` = 全树）；
 ``documents[]``：P4.3 补迁的语义文档（brief/synthesis/analysis 文本）
     ``{path, category, title, sha256, bytes, file_id, filename, path_on_disk,
     status, skipped, files}``；

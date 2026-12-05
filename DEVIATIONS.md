@@ -1799,3 +1799,38 @@ check` fail 0 / warn 0（`preserved_fold` 记 skipped）。见 `tests/test_migra
   work-model-records 等）重建字节 ≠ 迁移时原字节（报告 sha=子集 zip，登记 sha=全树 zip）。
   本批 verify 按「时点错位」语义不误伤，但不代表这些子集树可从 fixtures 逐字节恢复；如需真保真，
   须在折叠登记补记 include/文件清单并让 restore 按之重建（另开工单）。
+  **（1.0.4 已闭合：见 D-101～D-102。）**
+
+
+
+## 1.0.4 维护批（2026-12-05，autodl 乘员）
+
+### D-101 折叠登记补记 include 子集维度
+
+- `preserve_tree` 在 `sa.preserved-tree/1` manifest 增加可选 `include`（原 glob 列表；
+  `null` = 全树）。sha 短路 `_reuse_existing` 增加 include 相等判断：include 口径不同
+  即重打包/重写 manifest，避免「子集请求复用全树 manifest」。
+- `sa migrate fold` 从 manifest 读 `include` 并写进 `sa.preserved-fold/1` 条目；迁移报告
+  `preserved[]` 行也补 `include`（apply 写行时透传）。
+- 向后兼容：老 manifest / 老折叠登记没有 `include` 键 → 读侧 `.get` 得 `None`，按 1.0.3
+  全树语义处理；新登记显式落 `null` 或列表，不静默改口径。
+
+### D-102 restore 按登记 include 重建（子集树字节保真）
+
+- `restore_preserved` 把登记条目的 `include` 传给 `preserve_tree`（`None` 时维持全树）。
+- 验收（fresh migrate → fold → restore）：16/16 棵树的 restore zip sha 同时等于本次迁移报告
+  与 1.0.3 迁移报告的原 sha；7 棵 include 子集树（cycle-records / findings-records /
+  outputs-registry / ledger-records / outputs-legacy / work-model-records）不再被全树替换。
+- 老登记（无 include）restore 仍全树重建、sha 不符如实报 `sha-mismatch` 并保留折叠登记，
+  不静默接受坏字节（`test_legacy_ledger_restores_full_tree_and_reports_sha_mismatch`）。
+
+### D-103 1.0.4 版本、发布与护栏
+
+- 三包 `pyproject version` / `__version__` → `1.0.4`；`federation.json` provides.version（arca）
+  → 1.0.4；wiki SKILL 徽标 `tool_version` 1.0.4。
+- 新护栏 `tests/test_migrate_restore_fidelity.py`（4 项）：manifest 记 include、折叠登记记
+  include、restore 子集树 sha 保真、老登记全树兼容。先红后绿：修复前 3 failed（保真三项），
+  修复后 4 passed。
+- `python build.py release --version 1.0.4`（备好不传 PyPI）；pin 由经理提交后刷新
+  （本批未运行任何手动 git 命令）。
+

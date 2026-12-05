@@ -1977,6 +1977,7 @@ def apply(
                         "group_id": entry.get("group_id"),
                         "label": entry["label"],
                         "source_dir": entry["source_dir"],
+                        "include": entry.get("include"),
                         "file_id": result["file_id"],
                         "sha256": result["sha256"],
                         "file_count": result["file_count"],
