@@ -10,6 +10,7 @@
 - :mod:`.preserve` —— M3 原字节子树打包（``sa.preserved-tree/1``）；
 - :mod:`.report` —— 迁移报告 schema 与结构校验；
 - :mod:`.fold` —— preserved 产物折叠/回填（``sa.preserved-fold/1``，1.0.2）；
+- :mod:`.repair` —— 二次 apply 后 preserved alias 悬空修复（domain → v0-<domain> 树，1.0.6）；
 - :mod:`.verify` —— 报告四层复验（``study_arca.migration-verify/1``，P2-8）。
 """
 
@@ -27,6 +28,7 @@ from .fold import (
 )
 from .plan import MigrationPlan, plan
 from .preserve import preserve_tree
+from .repair import RepairError, repair_aliases
 from .report import validate_report
 from .v0 import ScanResult, scan
 from .verify import VerifyError, report_lines, verify_report
@@ -41,6 +43,7 @@ __all__ = [
     "MigrationPlan",
     "ScanResult",
     "VerifyError",
+    "RepairError",
     "apply",
     "fold_preserved",
     "ledger_entries_by_label",
@@ -49,6 +52,7 @@ __all__ = [
     "plan",
     "preserve_tree",
     "register_alias",
+    "repair_aliases",
     "report_lines",
     "resolve_legacy",
     "restore_preserved",

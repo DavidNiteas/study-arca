@@ -1888,3 +1888,51 @@ check` fail 0 / warn 0（`preserved_fold` 记 skipped）。见 `tests/test_migra
 - 存疑（交经理）：是否需要在 1.0.5 之外加一个「按旧报告/sha 对账修复 stale preserved alias」的
   迁移修复命令，或仅在升级文档注明「1.0.3→1.0.4 升级后重跑 apply 需重建 Space」。本批未做。
 
+## 1.0.6 维护批（2026-12-05，autodl 乘员）
+
+### D-106 `sa migrate repair-aliases`：stale preserved alias 按 domain → 树对齐
+
+- 背景（1.0.5 观察项收口）：同一 Space 二次 `apply` + `include` 维度变更 → `preserve_tree`
+  重 mint 新 zip file_id；alias 表追加式不覆盖，老 preserved 条目仍指向首跑的旧 file_id，
+  `sa migrate verify` 的 `alias_resolve` 因此 40 条 fail。这类条目**没有** `folded/sha256/
+  archive` 元数据（fresh 链未 fold），D-104 的「旧 new_ref → sha 映射」通道无输入可用。
+- 命令：`sa migrate repair-aliases <space|project> [--dry-run] [--json] [--project <id>]`。
+  `<space|project>` 支持 Space 目录/短名/`SpaceRef`、项目目录/`ProjectRef`/project_id；
+  `--dry-run` 默认只列不写（只读，字节零改动）。
+- 对齐依据（经理 p104 实测确认）：`alias.domain` → `PRESERVED_GROUP_LABELS` 显式映射
+  （`outputs-legacy → v0-outputs-legacy`、`dialect → v0-dialect`）→ 无映射时按
+  `v0-<domain>` 推断 → 该树当前 zip 在项目根页 manifest 里的 file_id。
+- 树可信条件（缺一即保留悬空）：同页存在 `preserved-<label>.zip` + 同名
+  `.manifest.json`；manifest 可读且 schema=`sa.preserved-tree/1`；manifest 记录的 zip
+  sha256 == 该 zip 的 File 记录 sha256；manifest label 自洽。物理字节由
+  `load_model(verify_files=True)` 在读取时按声明 sha 全量校验。
+- **偏离点**：本命令再次更新 `new_ref`（同 D-104 理由：alias 语义 = 指向当前字节）。
+  `alias.py` 的追加式约束对「登记新映射」仍然有效；repair 是受控例外：只改
+  `kind=preserved` 且 `new_ref` 不在 manifest 的条目，且必须命中可信树。
+- 护栏：
+  1. 只动 `kind=preserved` 且悬空的 alias，其他 kind 一律不碰；
+  2. 条目带 `folded` 或 `new_ref` 命中折叠登记 file_id → `folded-channel` 跳过
+     （与 D-104 的 sha 对齐通道并存，不按 domain 猜）；
+  3. 域无对应树 → `no-tree` 保留悬空并报告；树存在但 manifest 缺失/sha 不符/schema
+     不符 → `tree-unverified` 保留悬空（不瞎指）；
+  4. 主候选 label 树不可信时停止，不退化到弱推断候选；
+  5. 幂等：修复后二跑 0 悬空 0 动作（不重写 alias 文件）；`updated_at` 只在有修复时刷新。
+- p104 实测（`.tmp/p104/space/arca/research`，40 悬空 = 39 `outputs-legacy` + 1 `dialect`）：
+  - 修复前：`sa migrate verify` 的 `alias_resolve:MetaEngine-…` **40 条不可解析**，总体 fail；
+  - `repair-aliases`：`dangling=40 / repaired=40 / skipped=0`，同 FileId 写回（`updated=True`）；
+    逐条 diff 确认**仅 40 条 `new_ref` 变化**（39 → `file_01M91W6E6N569TYAMZYGNR33Q0`
+    = v0-outputs-legacy zip；1 → `file_01M91W69VAHFK0C1SM5XS367AX` = v0-dialect zip），
+    `updated_at` 01:12:28 → 03:20:17，alias 条数 360 不变、无其他字段变化；
+  - 修复后：`sa migrate verify` **status=ok**，`alias_resolve` 360/360 全部可解析；
+  - 幂等二跑：`status=noop`、`changed=false`、`dangling=0/repaired=0`。
+- 版本/发布：三包 `pyproject version` / `__version__` → `1.0.6`；wiki SKILL 徽标
+  `tool_version` 1.0.6；forge `test_protocol.py` 与 wiki `test_cli.py` / `test_scaffold.py`
+  版本字面量同步；`federation.json` `provides.version`（arca）→ 1.0.6。
+  `python build.py release --version 1.0.6` → 17/17 PASS，产物 `.tmp/release/1.0.6/`
+  （**不传 PyPI**）。
+- 新护栏 `tests/test_migrate_repair.py`（10 项）：domain→树修复、dry-run 不写、缺树保留并
+  报告、不可信树不用、folded 走自有通道、非 preserved 不碰、`v0-<domain>` 推断、项目目标 +
+  CLI 单行 JSON、项目目录目标、非法目标报错。
+
+
+

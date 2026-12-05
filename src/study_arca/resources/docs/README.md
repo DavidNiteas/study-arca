@@ -90,6 +90,7 @@ sa network init|add-node|link|retract|show|lint|trace|fork ...
 
 # 迁移（v0→v1）
 sa migrate verify <report.json>        # scan/plan/apply 由 study_arca.migrate API 执行
+sa migrate fold|repair-aliases <space|project> ...   # preserved 字节折叠/回填、悬空 alias 修复
 
 # 报告与输出（当前可运行链）
 sa report init|validate|document|build|register|status ...

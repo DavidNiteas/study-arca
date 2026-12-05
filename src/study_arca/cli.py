@@ -335,10 +335,11 @@ def cmd_project(args) -> int:
 
 
 def cmd_migrate(args) -> int:
-    """`sa migrate verify <report>` / `sa migrate fold <space>`。
+    """`sa migrate verify <report>` / `fold <space>` / `repair-aliases <space|project>`。
 
     verify = 迁移报告四层复验（P2-8）；fold = 把 Space 内 preserved zip/manifest
-    字节折叠到外部 fixtures（1.0.2，幂等；``--restore`` 回填）。
+    字节折叠到外部 fixtures（1.0.2，幂等；``--restore`` 回填）；repair-aliases =
+    二次 apply 后 preserved alias 悬空修复（1.0.6，按 domain → ``v0-<domain>`` 树对齐）。
     """
 
     if args.action == "verify":
@@ -384,6 +385,23 @@ def cmd_migrate(args) -> int:
             raise ProjectError(str(exc)) from exc
         if not args.json:
             for line in report_lines(result):
+                print(line)
+        _emit(result)
+        return 0
+
+    if args.action == "repair-aliases":
+        from .migrate.repair import RepairError, repair_aliases, report_lines as repair_lines
+
+        if not args.target:
+            raise ProjectError("migrate repair-aliases 需要 Space 目录/短名或项目目录")
+        try:
+            result = repair_aliases(
+                args.target, project_ids=args.project, dry_run=args.dry_run
+            )
+        except RepairError as exc:
+            raise ProjectError(str(exc)) from exc
+        if not args.json:
+            for line in repair_lines(result):
                 print(line)
         _emit(result)
         return 0
@@ -2064,12 +2082,16 @@ def build_parser() -> argparse.ArgumentParser:
         "migrate",
         help=(
             "v0→v1 迁移：verify 读 sa.migration-report/1 做 L0–L3 四层复验（只读）；"
-            "fold 把 Space 内 preserved zip/manifest 字节折叠到外部 fixtures（1.0.2）"
+            "fold 把 Space 内 preserved zip/manifest 字节折叠到外部 fixtures（1.0.2）；"
+            "repair-aliases 修复二次 apply 后悬空的 preserved alias（1.0.6）"
         ),
     )
-    migrate.add_argument("action", choices=["verify", "fold"])
+    migrate.add_argument("action", choices=["verify", "fold", "repair-aliases"])
     migrate.add_argument(
-        "target", nargs="?", help="verify：migration-report JSON 路径；fold：Space 目录/短名"
+        "target",
+        nargs="?",
+        help="verify：migration-report JSON 路径；fold：Space 目录/短名；"
+        "repair-aliases：Space 目录/短名或项目目录",
     )
     migrate.add_argument(
         "--report",
@@ -2088,7 +2110,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="dry_run",
         action="store_true",
         default=False,
-        help="fold：只列动作，不写字节",
+        help="fold / repair-aliases：只列动作，不写字节",
     )
     migrate.add_argument(
         "--restore",
@@ -2101,14 +2123,14 @@ def build_parser() -> argparse.ArgumentParser:
         dest="project",
         action="append",
         default=None,
-        help="fold：只处理指定 project_id（可多次）",
+        help="fold / repair-aliases：只处理指定 project_id（可多次）",
     )
     migrate.add_argument(
         "--json",
         dest="json",
         action="store_true",
         default=False,
-        help="fold：只输出机器可读 JSON（不打印人读清单）",
+        help="fold / repair-aliases：只输出机器可读 JSON（不打印人读清单）",
     )
     migrate.set_defaults(func=cmd_migrate)
 
