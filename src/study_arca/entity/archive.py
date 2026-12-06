@@ -79,7 +79,7 @@ _NETWORK_KEYS = frozenset({"id", "present"})
 
 _SNAP_ID_RE = re.compile(r"^snap_[0-9a-f]{8,64}$")
 
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 def _is_timestamp(value: Any) -> bool:

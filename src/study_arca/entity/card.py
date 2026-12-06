@@ -47,7 +47,7 @@ PARENT_MODES = ("direct", "reference")
 
 ARCHIVE_VERSION_RE = refs.ARCHIVE_VERSION_RE
 
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 _PART_DESCRIPTOR_KEYS = frozenset({"page_id", "section"})
 _PARENT_KEYS = frozenset({"session_id", "mode"})

@@ -78,7 +78,7 @@ EDGE_ID_RE = re.compile(r"^e-[a-z0-9][a-z0-9-]{0,63}$")
 REF_KINDS = ("page", "session", "section", "chapter", "book", "file", "url")
 REF_KEYS = frozenset({"kind", "value", "note"})
 _PAGE_ID_RE = re.compile(r"^page_[A-Za-z0-9_-]+$")
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 _ENTITY_REF_RES = {
     "session": refs_mod.entity_id_re("session"),

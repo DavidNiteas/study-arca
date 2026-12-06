@@ -116,7 +116,7 @@ def _digest_file(path: Path) -> str:
 
 
 def _sha256_text() -> re.Pattern[str]:
-    return re.compile(r"^[0-9a-f]{64}$")
+    return re.compile(r"^[0-9a-f]{64}\Z")
 
 
 def _project_file(project: Path, value: str) -> tuple[Path | None, str | None]:

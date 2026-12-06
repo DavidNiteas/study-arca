@@ -46,7 +46,7 @@ REPORT_ID_RE = re.compile(r"^rpt-\d{4}$")
 SOURCE_ID_RE = re.compile(r"^[a-z]-\d{4}$")
 SECTION_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,79}$")
 CITATION_RE = re.compile(r"\[\^([a-z]-\d{4})\]")
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 ARCHIVE_SOURCE_RE = re.compile(r"^([a-z]+-\d{8}-[a-z0-9][a-z0-9-]{0,63})@(v[1-9][0-9]*)$")
 
