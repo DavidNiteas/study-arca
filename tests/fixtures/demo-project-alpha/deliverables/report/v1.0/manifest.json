@@ -1,0 +1,8 @@
+{
+ "schema": "sa.deliverable/1",
+ "report": "rpt-001",
+ "version": "v1.0",
+ "files": [
+  "report.md"
+ ]
+}

@@ -1,0 +1,30 @@
+{
+ "schema": "sa.outputs/1",
+ "project": "p-20261001-demo-project-beta",
+ "records": [
+  {
+   "id": "o-rpt-0001",
+   "type": "output",
+   "format": "pptx",
+   "report": "rpt-0001",
+   "request": "rpt-0001-plan",
+   "artifact": "rpt-0001-deck",
+   "source_snapshots": [
+    "snap-1",
+    "snap-2"
+   ],
+   "at": "2026-10-10T09:00:00+08:00"
+  },
+  {
+   "id": "rv-rpt-0001",
+   "type": "review",
+   "output": "o-rpt-0001",
+   "status": "passed",
+   "reviewed": true,
+   "mode": "self",
+   "reviewer": "研究助理",
+   "notes": "示例复核：已查看联系表。",
+   "at": "2026-10-10T10:00:00+08:00"
+  }
+ ]
+}

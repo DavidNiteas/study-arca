@@ -1,0 +1,18 @@
+{
+ "schema": "sa.work-order/1",
+ "id": "wo-0001",
+ "owner_workspace": "p-20261001-demo-project-beta",
+ "title": "复盘示例研究体系",
+ "status": "active",
+ "created": "2026-10-01",
+ "goal": "形成目标、数据基础、方法工具、评估状态与缺口的可追溯工作地图",
+ "scope": [
+  "示例范围一",
+  "示例范围二"
+ ],
+ "acceptance": [
+  "示例验收一",
+  "示例验收二"
+ ],
+ "references": []
+}

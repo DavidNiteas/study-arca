@@ -34,4 +34,4 @@ packages = ["src/study_arca"]
 
 [tool.pytest.ini_options]
 # 测试套件已迁至联邦根（开发仓 tests-product/）；cwd=产品仓跑裸 pytest 即可。
-testpaths = ["../tests-product"]
+testpaths = ["tests"]

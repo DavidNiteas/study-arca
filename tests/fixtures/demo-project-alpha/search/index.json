@@ -1,0 +1,10 @@
+{
+ "schema": "sa.search/1",
+ "sources": [
+  {
+   "id": "s-0001",
+   "title": "示例来源 A 2023 市场规模",
+   "path": "search/s-0001-demo/meta.json"
+  }
+ ]
+}

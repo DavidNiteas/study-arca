@@ -1,0 +1,195 @@
+{
+ "schema": "sa.research/1",
+ "project": "p-20260901-demo-project-alpha",
+ "records": [
+  {
+   "id": "b-a-001",
+   "type": "agreement",
+   "question": "既有材料能支持怎样的结构图谱，哪些覆盖问题待核？",
+   "purpose": "验证调研反馈循环与可追溯呈现",
+   "audience": "用户与研究人员",
+   "scope": "示例报告与结构库",
+   "out_of_scope": [
+    "对外正式发布"
+   ],
+   "as_of": "2026-09-01",
+   "acceptance": [
+    "明确类别表与结构库的对应",
+    "呈现绑定冻结内容"
+   ],
+   "status": "approved",
+   "approval": {
+    "actor": "user",
+    "statement": "示例批准语。",
+    "artifact": "a-doc-001"
+   },
+   "at": "2026-09-01T09:00:00+08:00"
+  },
+  {
+   "id": "r-a-001",
+   "type": "round",
+   "agreement": "b-a-001",
+   "questions": [
+    "q-a-001",
+    "q-a-002"
+   ],
+   "trigger": "示例触发：从贴图推进为结构分簇。",
+   "at": "2026-09-01T09:10:00+08:00"
+  },
+  {
+   "id": "r-a-002",
+   "type": "round",
+   "agreement": "b-a-001",
+   "questions": [
+    "q-a-003"
+   ],
+   "trigger": "示例触发：补齐覆盖说明。",
+   "at": "2026-09-05T09:00:00+08:00"
+  },
+  {
+   "id": "q-a-001",
+   "type": "question",
+   "agreement": "b-a-001",
+   "text": "类别表的结构覆盖到哪里？",
+   "at": "2026-09-01T09:20:00+08:00"
+  },
+  {
+   "id": "q-a-002",
+   "type": "question",
+   "agreement": "b-a-001",
+   "text": "结构库与报告如何对应？",
+   "at": "2026-09-01T09:21:00+08:00"
+  },
+  {
+   "id": "q-a-003",
+   "type": "question",
+   "agreement": "b-a-001",
+   "text": "覆盖说明应写到什么粒度？",
+   "at": "2026-09-05T09:05:00+08:00"
+  },
+  {
+   "id": "d-a-001",
+   "type": "discussion",
+   "round": "r-a-001",
+   "questions": [
+    "q-a-001",
+    "q-a-002"
+   ],
+   "author": "用户反馈，主代理转录",
+   "feedback": "要求按簇展示，需核对覆盖与结构表示。",
+   "materials": [
+    "a-doc-001"
+   ],
+   "disposition": "follow_up",
+   "at": "2026-09-02T10:00:00+08:00"
+  },
+  {
+   "id": "t-a-001",
+   "type": "action",
+   "round": "r-a-001",
+   "question": "q-a-002",
+   "discussion": "d-a-001",
+   "domain": "research",
+   "task": "重新核对结构标识与报告关联，复算既有匹配",
+   "owner": "manager",
+   "at": "2026-09-02T10:10:00+08:00"
+  },
+  {
+   "id": "o-a-001",
+   "type": "outcome",
+   "action": "t-a-001",
+   "status": "done",
+   "summary": "本地解析通过，外部身份仍未核实。",
+   "materials": [
+    "a-doc-001"
+   ],
+   "at": "2026-09-03T10:20:00+08:00"
+  },
+  {
+   "id": "ans-a-001",
+   "type": "answer",
+   "round": "r-a-001",
+   "question": "q-a-001",
+   "status": "answered",
+   "summary": "既有报告两组，结构库对应一组；本轮仅支持示例图谱。",
+   "materials": [
+    "a-doc-001",
+    "a-doc-002"
+   ],
+   "limitations": [
+    "统计范围为两个冻结文件，不是领域覆盖率"
+   ],
+   "at": "2026-09-03T10:30:00+08:00"
+  },
+  {
+   "id": "ans-a-002",
+   "type": "answer",
+   "round": "r-a-001",
+   "question": "q-a-002",
+   "status": "answered",
+   "summary": "结构库按标识对应报告条目，缺项单独登记。",
+   "materials": [
+    "a-doc-002"
+   ],
+   "limitations": [
+    "未做外部复核"
+   ],
+   "at": "2026-09-03T10:40:00+08:00"
+  },
+  {
+   "id": "a-doc-001",
+   "type": "artifact",
+   "at": "2026-09-03T11:00:00+08:00",
+   "path": "research/artifacts/a-doc-001/note.md",
+   "label": "口径对照笔记",
+   "sha256": "ec3eb6589a26d4ca72f45b2d6d4a13bd373ccb9814a78d0c1c7abdc692236847"
+  },
+  {
+   "id": "a-doc-002",
+   "type": "artifact",
+   "at": "2026-09-04T11:00:00+08:00",
+   "path": "research/artifacts/a-doc-002/note.md",
+   "label": "结构说明草稿",
+   "sha256": "0e7a20f5b6c29d5bd27cb82ed5eb679066a458478851f4a52593147d9582578d"
+  },
+  {
+   "id": "p-a-001",
+   "type": "presentation",
+   "round": "r-a-001",
+   "agreement": "b-a-001",
+   "content": "a-doc-001",
+   "layout": "a-doc-002",
+   "output": "a-doc-001",
+   "preview": "a-doc-002",
+   "renderer": "示例渲染器",
+   "visual_review": {
+    "status": "passed",
+    "viewed": true,
+    "reviewer": "manager",
+    "mode": "self",
+    "notes": "示例：已读图，未见遮挡。"
+   },
+   "at": "2026-09-03T11:00:00+08:00"
+  },
+  {
+   "id": "close-a-001",
+   "type": "round_close",
+   "round": "r-a-001",
+   "summary": "完成本地核对与可追溯呈现。",
+   "unresolved": [
+    "外部身份未复核"
+   ],
+   "at": "2026-09-03T11:30:00+08:00"
+  },
+  {
+   "id": "close-a-002",
+   "type": "round_close",
+   "round": "r-a-002",
+   "summary": "补齐覆盖说明。",
+   "unresolved": [
+    "覆盖口径待确认"
+   ],
+   "at": "2026-09-05T11:30:00+08:00"
+  }
+ ]
+}

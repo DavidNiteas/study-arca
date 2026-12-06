@@ -1,0 +1,7 @@
+{
+ "schema": "sa.publish/1",
+ "version": "v1.0",
+ "files": [
+  "report.md"
+ ]
+}

@@ -1,0 +1,23 @@
+{
+ "schema": "sa.findings/1",
+ "claims": [
+  {
+   "id": "c-a-001",
+   "statement": "示例结论一：类别表覆盖两组。",
+   "confidence": "medium",
+   "evidence": [
+    "s-0001"
+   ],
+   "source": "s-0001"
+  },
+  {
+   "id": "c-a-002",
+   "statement": "示例结论二：结构库缺三项。",
+   "confidence": "low",
+   "evidence": [
+    "s-0001"
+   ],
+   "source": "s-0001"
+  }
+ ]
+}

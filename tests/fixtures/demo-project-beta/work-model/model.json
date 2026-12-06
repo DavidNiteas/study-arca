@@ -1,0 +1,62 @@
+{
+ "schema": "sa.work-model/1",
+ "project": "p-20261001-demo-project-beta",
+ "as_of": "2026-10-10",
+ "audience": "本人（复盘-对齐中）",
+ "period": {
+  "start": null,
+  "end": "2026-10-09"
+ },
+ "overview": "示例工作模型概览。",
+ "items": [
+  {
+   "id": "w-0001",
+   "title": "示例工作项一：故事主干",
+   "goal": "确认故事主干顺序。",
+   "status": "active",
+   "progress": [
+    {
+     "text": "示例进展。",
+     "layer": "user_statement",
+     "materials": [
+      "u-0001"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "w-0002",
+   "title": "示例工作项二：数据基础",
+   "goal": "划分数据五层。",
+   "status": "active",
+   "progress": [
+    {
+     "text": "示例进展。",
+     "layer": "user_statement",
+     "materials": [
+      "u-0001"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "w-0003",
+   "title": "示例工作项三：汇报范围",
+   "goal": "收窄正文范围。",
+   "status": "done",
+   "progress": [
+    {
+     "text": "示例进展。",
+     "layer": "proxy_inference",
+     "materials": [
+      "u-0002"
+     ]
+    }
+   ]
+  }
+ ],
+ "unknowns": [
+  "示例未知项一",
+  "示例未知项二"
+ ]
+}

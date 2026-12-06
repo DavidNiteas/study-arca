@@ -1,0 +1,21 @@
+{
+ "schema": "sa.provided-inputs/1",
+ "items": [
+  {
+   "id": "u-0001",
+   "path": "u-0001/raw.md",
+   "role": "context",
+   "authority": "contextual",
+   "verification": "document_supported",
+   "sha256": "b906cf41c2257107b47c13950e948121b7ba28b2a42a859810811481c696e7c1"
+  },
+  {
+   "id": "u-0002",
+   "path": "u-0002/raw.md",
+   "role": "work_record",
+   "authority": "first_person",
+   "verification": "self_reported",
+   "sha256": "2fb64ad9ad57c500db818ffe2d166c88eb19333cdf2056e9de7e1f49730eb22e"
+  }
+ ]
+}

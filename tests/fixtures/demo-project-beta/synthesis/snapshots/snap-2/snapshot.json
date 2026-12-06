@@ -1,0 +1,19 @@
+{
+ "schema": "sa.work-snapshot/1",
+ "id": "snap-2",
+ "project": "p-20261001-demo-project-beta",
+ "round": "r-0002",
+ "topic": "data-alignment",
+ "topic_title": "数据基础对齐",
+ "related_work_items": [
+  "w-0001"
+ ],
+ "label": "示例基线二",
+ "created_at": "2026-10-08T10:00:00+08:00",
+ "as_of": "2026-10-08",
+ "model_sha256": "78917c39ae19b91e23188a749e266274894d21fa3826dc68c7a596e2bd3ed328",
+ "model": {
+  "schema": "sa.work-model/1",
+  "items": []
+ }
+}

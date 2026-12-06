@@ -1,0 +1,14 @@
+{
+ "schema": "sa.conflicts/1",
+ "conflicts": [
+  {
+   "id": "x-a-001",
+   "topic": "两组口径是否可比",
+   "parties": [
+    "s-0001",
+    "a-doc-001"
+   ],
+   "status": "open"
+  }
+ ]
+}

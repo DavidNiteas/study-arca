@@ -1,0 +1,18 @@
+{
+ "id": "p-20261001-demo-project-beta",
+ "title": "示例整理项目 beta 研究体系",
+ "status": "active",
+ "created": "2026-10-01",
+ "as_of": "2026-10-10",
+ "stale_days": 180,
+ "owner": "",
+ "requester": "",
+ "deadline": null,
+ "deliverables": [
+  "report"
+ ],
+ "review_level": "L1",
+ "schema": "sa.workspace/1",
+ "workspace_type": "synthesis",
+ "workflow": "sa.synthesis/1"
+}

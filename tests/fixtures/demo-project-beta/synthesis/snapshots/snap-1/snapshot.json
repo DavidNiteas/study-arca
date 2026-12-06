@@ -1,0 +1,19 @@
+{
+ "schema": "sa.work-snapshot/1",
+ "id": "snap-1",
+ "project": "p-20261001-demo-project-beta",
+ "round": "r-0001",
+ "topic": "story-alignment",
+ "topic_title": "故事主干对齐",
+ "related_work_items": [
+  "w-0001"
+ ],
+ "label": "示例基线一",
+ "created_at": "2026-10-04T10:00:00+08:00",
+ "as_of": "2026-10-04",
+ "model_sha256": "10ac25ad80b68ccc263ccea96144f0b57bc3624878eb7b17046e0c4dea0e03af",
+ "model": {
+  "schema": "sa.work-model/1",
+  "items": []
+ }
+}

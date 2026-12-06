@@ -1,0 +1,24 @@
+{
+ "schema": "sa.document/1",
+ "project": "p-20261001-demo-project-beta",
+ "title": "示例研究报告",
+ "version": "v1.0",
+ "as_of": "2026-10-10",
+ "meta": [
+  "scenario: 研究进展讨论",
+  "audience: 研究合作者"
+ ],
+ "sections": [
+  {
+   "id": "sec-01",
+   "title": "示例研究报告",
+   "level": 1,
+   "blocks": [
+    {
+     "type": "paragraph",
+     "text": "示例正文。"
+    }
+   ]
+  }
+ ]
+}

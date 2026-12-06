@@ -1,0 +1,12 @@
+{
+ "schema": "sa.facts/1",
+ "facts": [
+  {
+   "id": "f-a-001",
+   "metric": "类别数",
+   "value": 2,
+   "unit": "类",
+   "source": "s-0001"
+  }
+ ]
+}

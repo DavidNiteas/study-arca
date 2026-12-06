@@ -1,0 +1,25 @@
+{
+ "schema": "sa.outputs/1",
+ "project": "p-20260901-demo-project-alpha",
+ "records": [
+  {
+   "id": "o-rpt-001",
+   "type": "output",
+   "format": "docx",
+   "report": "rpt-001",
+   "artifact": "a-doc-001",
+   "at": "2026-09-04T09:00:00+08:00"
+  },
+  {
+   "id": "rv-rpt-001",
+   "type": "review",
+   "output": "o-rpt-001",
+   "status": "passed",
+   "reviewed": true,
+   "mode": "self",
+   "reviewer": "manager",
+   "notes": "示例复核。",
+   "at": "2026-09-04T10:00:00+08:00"
+  }
+ ]
+}

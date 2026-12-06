@@ -1,0 +1,25 @@
+{
+ "schema": "sa.report-artifacts/1",
+ "project": "p-20261001-demo-project-beta",
+ "report": "rpt-0001",
+ "title": "示例研究报告",
+ "updated_at": "2026-10-10T08:00:00+08:00",
+ "sources": [
+  {
+   "id": "s-0001",
+   "kind": "snapshot",
+   "ref": "snap-1",
+   "sha256": "e606c4cd79c5981ceb608d1860f98d58f6ed389662637b7806967a398acc65e8",
+   "title": "示例基线一",
+   "locator": "synthesis/snapshots/snap-1/snapshot.json"
+  },
+  {
+   "id": "s-0002",
+   "kind": "snapshot",
+   "ref": "snap-2",
+   "sha256": "458f82995ecd53def0050a414f6ebeb236f8ea2d9a29aeb713378c335b20156a",
+   "title": "示例基线二",
+   "locator": "synthesis/snapshots/snap-2/snapshot.json"
+  }
+ ]
+}

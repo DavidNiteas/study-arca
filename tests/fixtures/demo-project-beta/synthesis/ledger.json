@@ -1,0 +1,219 @@
+{
+ "schema": "sa.synthesis/1",
+ "project": "p-20261001-demo-project-beta",
+ "records": [
+  {
+   "id": "r-0001",
+   "type": "round",
+   "goal": "对齐故事主干：结构、图谱与证据状态",
+   "at": "2026-10-01T10:00:00+08:00"
+  },
+  {
+   "id": "s-0001",
+   "type": "review",
+   "round": "r-0001",
+   "summary": "示例复盘：故事整理为「方法范式 + 领域应用」。",
+   "changes": [
+    "w-0001"
+   ],
+   "gaps": [
+    "示例缺口一"
+   ],
+   "materials": [
+    "u-0001"
+   ],
+   "at": "2026-10-01T11:00:00+08:00",
+   "model_sha256": "10ac25ad80b68ccc263ccea96144f0b57bc3624878eb7b17046e0c4dea0e03af"
+  },
+  {
+   "id": "q-0001",
+   "type": "question",
+   "round": "r-0001",
+   "text": "故事主干是否应为：问题 → 瓶颈 → 数据 → 图谱 → 关联？",
+   "priority": "high",
+   "why": "该顺序决定汇报如何组织。",
+   "at": "2026-10-01T11:10:00+08:00"
+  },
+  {
+   "id": "a-0001",
+   "type": "answer",
+   "round": "r-0001",
+   "question": "q-0001",
+   "status": "answered",
+   "summary": "示例回答：主干顺序确认。",
+   "materials": [
+    "u-0001"
+   ],
+   "at": "2026-10-01T11:20:00+08:00"
+  },
+  {
+   "id": "c-0001",
+   "type": "correction",
+   "round": "r-0001",
+   "target": "alignment-method",
+   "summary": "示例纠偏：对齐方式改为结构化叙事。",
+   "materials": [
+    "u-0002"
+   ],
+   "at": "2026-10-01T11:30:00+08:00",
+   "model_sha256": "10ac25ad80b68ccc263ccea96144f0b57bc3624878eb7b17046e0c4dea0e03af"
+  },
+  {
+   "id": "g-0001",
+   "type": "alignment",
+   "round": "r-0001",
+   "summary": "示例对齐一：双层结构确认。",
+   "confirmed": [
+    "示例确认一",
+    "示例确认二"
+   ],
+   "disputed": [
+    "示例争议一"
+   ],
+   "unknown": [
+    "示例未知一"
+   ],
+   "materials": [
+    "u-0001"
+   ],
+   "model_sha256": "10ac25ad80b68ccc263ccea96144f0b57bc3624878eb7b17046e0c4dea0e03af",
+   "at": "2026-10-02T09:00:00+08:00"
+  },
+  {
+   "id": "snap-1",
+   "type": "snapshot",
+   "at": "2026-10-04T10:00:00+08:00",
+   "project": "p-20261001-demo-project-beta",
+   "round": "r-0001",
+   "label": "示例基线一",
+   "path": "synthesis/snapshots/snap-1/snapshot.json",
+   "sha256": "e606c4cd79c5981ceb608d1860f98d58f6ed389662637b7806967a398acc65e8"
+  },
+  {
+   "id": "d-0001",
+   "type": "decision",
+   "round": "r-0001",
+   "actor": "user",
+   "decision": "drill_down",
+   "rationale": "示例拍板：先展开数据基础。",
+   "materials": [
+    "u-0002"
+   ],
+   "target_topic": "data-foundation",
+   "target_title": "数据基础",
+   "at": "2026-10-05T09:00:00+08:00"
+  },
+  {
+   "id": "r-0002",
+   "type": "round",
+   "goal": "对齐数据基础：五层划分与覆盖",
+   "at": "2026-10-06T09:00:00+08:00"
+  },
+  {
+   "id": "q-0002",
+   "type": "question",
+   "round": "r-0002",
+   "text": "数据基础如何分层？",
+   "priority": "medium",
+   "why": "示例说明。",
+   "at": "2026-10-06T09:10:00+08:00"
+  },
+  {
+   "id": "a-0002",
+   "type": "answer",
+   "round": "r-0002",
+   "question": "q-0002",
+   "status": "answered",
+   "summary": "示例回答：分五层。",
+   "materials": [
+    "u-0002"
+   ],
+   "at": "2026-10-06T09:20:00+08:00"
+  },
+  {
+   "id": "g-0002",
+   "type": "alignment",
+   "round": "r-0002",
+   "summary": "示例对齐二：数据基础五层。",
+   "confirmed": [
+    "示例确认三"
+   ],
+   "disputed": [],
+   "unknown": [
+    "示例未知二"
+   ],
+   "materials": [
+    "u-0002"
+   ],
+   "model_sha256": "78917c39ae19b91e23188a749e266274894d21fa3826dc68c7a596e2bd3ed328",
+   "at": "2026-10-07T09:00:00+08:00"
+  },
+  {
+   "id": "snap-2",
+   "type": "snapshot",
+   "at": "2026-10-08T10:00:00+08:00",
+   "project": "p-20261001-demo-project-beta",
+   "round": "r-0002",
+   "label": "示例基线二",
+   "path": "synthesis/snapshots/snap-2/snapshot.json",
+   "sha256": "458f82995ecd53def0050a414f6ebeb236f8ea2d9a29aeb713378c335b20156a"
+  },
+  {
+   "id": "dp-0001",
+   "type": "design_proposal",
+   "round": "r-0002",
+   "proposed_by": "assistant_researcher",
+   "title": "示例设计提案：限定范围",
+   "problem": "示例：长期设计覆盖过宽，正文需收窄。",
+   "constraints": [
+    "示例约束一"
+   ],
+   "options": [
+    {
+     "id": "narrow",
+     "summary": "正文收窄，细节进补充材料"
+    },
+    {
+     "id": "wide",
+     "summary": "正文覆盖全部"
+    }
+   ],
+   "at": "2026-10-09T09:00:00+08:00"
+  },
+  {
+   "id": "dd-0001",
+   "type": "design_decision",
+   "round": "r-0002",
+   "proposal": "dp-0001",
+   "outcome": "accepted",
+   "selected_options": [
+    "narrow"
+   ],
+   "decided_by": "principal",
+   "rationale": "示例拍板：正文收窄。",
+   "conditions": [
+    "示例条件一"
+   ],
+   "materials": [
+    "u-0002"
+   ],
+   "at": "2026-10-09T10:00:00+08:00"
+  },
+  {
+   "id": "da-0001",
+   "type": "design_artifact",
+   "round": "r-0002",
+   "proposal": "dp-0001",
+   "created_by": "assistant_researcher",
+   "kind": "research-design",
+   "title": "示例设计工件：范围与边界",
+   "summary": "示例摘要。",
+   "path": "synthesis/design/design-note.md",
+   "sha256": "9d5aeec86ddfad38ecf0be01c62944080c907dac304c9f24c00377e15465ec84",
+   "materials": [
+    "u-0002"
+   ],
+   "at": "2026-10-09T11:00:00+08:00"
+  }
+ ]
+}
