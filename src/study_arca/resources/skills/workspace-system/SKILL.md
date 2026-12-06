@@ -5,7 +5,7 @@ description: 在 Study Arca 中识别工作区类型、创建本地工单、登�
 
 # Workspace system
 
-先找到 Study Arca 产品仓根（含 `scripts/sa.py`）。
+先找到 Study Arca 产品仓根（含 `src/study_arca/`）。
 
 1. 读取目标工作区的 `project.json`，以 `workspace_type` 判断 research 或 synthesis；目录位置不作为类型依据。
 2. 工作由哪个 workspace 推进，工单就写入哪个 workspace 的 `work-orders/`，`owner_workspace` 必须一致。不得把工单正文写入 program 或另一个工作区。

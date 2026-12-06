@@ -1,4 +1,4 @@
-"""sa 命令行入口（脚本 scripts/sa.py 只做转发）。"""
+"""sa 命令行入口（console script ``sa`` / ``python -m study_arca``）。"""
 
 from __future__ import annotations
 

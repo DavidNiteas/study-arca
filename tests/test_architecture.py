@@ -187,7 +187,7 @@ class TemplateLayerBoundaryTests(unittest.TestCase):
 class RenameResidueTests(unittest.TestCase):
     def test_no_legacy_sa_import_residue(self):
         offenders = []
-        for root in (SRC, PRODUCT / "scripts", PRODUCT / "tests", PRODUCT):
+        for root in (SRC, PRODUCT / "tests", PRODUCT):
             if not root.is_dir():
                 continue
             candidates = [root / "conftest.py"] if root == PRODUCT else []
