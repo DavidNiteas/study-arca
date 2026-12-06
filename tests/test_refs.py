@@ -10,6 +10,7 @@
 
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -168,7 +169,7 @@ class DiscoveryChainTests(unittest.TestCase):
     def test_level1_explicit_arca_path(self):
         ref = refs.resolve_arca(self.arca_root)
         self.assertEqual(ref.arca_id, "arca_demo")
-        self.assertEqual([member.name for member in ref.members], ["home", "research"])
+        self.assertEqual([member.name for member in ref.members], ["research"])
 
     def test_level1_explicit_project_dir(self):
         ref = refs.resolve_project(str(self.project_root))
@@ -190,23 +191,23 @@ class DiscoveryChainTests(unittest.TestCase):
     # -- P2-1 护栏：跨 arca 同短名，缓存不得压过祖先 members -----------------
 
     def test_short_name_prefers_ancestor_members_over_global_cache(self):
-        """初审场景原样：A、B 各有 home；缓存里 home 被 B 后写覆盖。
+        """初审场景原样：A、B 各登记同名 `research`；缓存里 research 被 B 后写覆盖。
 
-        在 A/docs 内解析 `home` 必须命中 A/home，不得落到 B/home。
+        在 A/docs 内解析 `research` 必须命中 A/research，不得落到 B/research。
         """
 
         other = self.root / "other-arca"
-        arca.init_arca(other, name="other", cache_path=self.cache)
+        arca.init_arca(other, name="other", space="research", cache_path=self.cache)
         arca.create_space(self.arca_root, name="docs", cache_path=self.cache)
-        # 模拟后写覆盖：缓存里的 home 指向 B/home
-        refs.register_space_in_cache("home", other / "home", path=self.cache)
-        self.assertEqual(refs.load_spaces_cache(self.cache)["home"], str(other / "home"))
+        # 模拟后写覆盖：缓存里的 research 指向 B/research
+        refs.register_space_in_cache("research", other / "research", path=self.cache)
+        self.assertEqual(refs.load_spaces_cache(self.cache)["research"], str(other / "research"))
 
         resolved = refs.resolve_space(
-            "home", start=self.space_root / "docs", cache_path=self.cache
+            "research", start=self.space_root / "docs", cache_path=self.cache
         )
-        self.assertEqual(resolved.root, (self.arca_root / "home").resolve())
-        self.assertNotEqual(resolved.root, (other / "home").resolve())
+        self.assertEqual(resolved.root, self.space_root.resolve())
+        self.assertNotEqual(resolved.root, (other / "research").resolve())
 
     def test_cache_pointing_outside_current_arca_is_refused(self):
         other = self.root / "other-arca"
@@ -230,10 +231,57 @@ class DiscoveryChainTests(unittest.TestCase):
         ref = refs.resolve_space(None, start=nested)
         self.assertEqual(ref.root, self.space_root.resolve())
 
-    def test_level3_ancestor_arca_falls_back_to_home_space(self):
+    def test_level3_ancestor_arca_single_member_falls_back(self):
+        """SF-1：arca 内不指定 Space 且恰好 1 个成员 → 用该成员。"""
+
         ref = refs.resolve_space(None, start=self.arca_root)
-        self.assertEqual(ref.root, (self.arca_root / "home").resolve())
+        self.assertEqual(ref.root, self.space_root.resolve())
+        self.assertEqual(ref.space_id, "space_research")
+        self.assertEqual(ref.short_name, "research")
+
+    def test_level3_ancestor_arca_legacy_home_still_falls_back(self):
+        """SF-1 兼容：旧 arca 有名为 home 的成员 → 仍按 home 兜底（即使有其它成员）。"""
+
+        legacy = self.root / "legacy-arca"
+        arca.init_arca(legacy, name="legacy", space="home", cache_path=self.cache)
+        arca.create_space(legacy, name="research", cache_path=self.cache)
+        ref = refs.resolve_space(None, start=legacy)
+        self.assertEqual(ref.root, (legacy / "home").resolve())
         self.assertEqual(ref.space_id, "space_home")
+
+    def test_level3_ancestor_arca_single_member_dir_missing_is_actionable(self):
+        """P3-3：唯一成员目录缺失时，报错要给出可操作的 --force 补建路径。"""
+
+        lost = self.root / "lost-arca"
+        arca.init_arca(lost, name="lost", space="research", cache_path=self.cache)
+        shutil.rmtree(lost / "research")
+        with self.assertRaises(RefError) as ctx:
+            refs.resolve_space(None, start=lost)
+        message = str(ctx.exception)
+        self.assertIn("目录缺失", message)
+        self.assertIn("--force", message)
+
+    def test_level3_ancestor_arca_without_space_is_refused(self):
+        """SF-1：0 个成员 → 报错并提示先 `sa space create`。"""
+
+        empty = self.root / "empty-arca"
+        arca.init_arca(empty, name="empty", cache_path=self.cache)
+        with self.assertRaises(RefError) as ctx:
+            refs.resolve_space(None, start=empty)
+        self.assertIn("sa space create", str(ctx.exception))
+
+    def test_level3_ancestor_arca_with_multiple_spaces_requires_explicit(self):
+        """SF-1：多个成员且无 home → 报错并列出成员，要求显式指定。"""
+
+        multi = self.root / "multi-arca"
+        arca.init_arca(multi, name="multi", space="alpha", cache_path=self.cache)
+        arca.create_space(multi, name="beta", cache_path=self.cache)
+        with self.assertRaises(RefError) as ctx:
+            refs.resolve_space(None, start=multi)
+        message = str(ctx.exception)
+        self.assertIn("alpha", message)
+        self.assertIn("beta", message)
+        self.assertIn("显式指定", message)
 
     def test_level3_ancestor_arca_and_project(self):
         self.assertEqual(refs.resolve_arca(None, start=self.project_root).arca_id, "arca_demo")

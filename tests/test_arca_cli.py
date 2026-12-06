@@ -55,18 +55,39 @@ class CliTestCase(unittest.TestCase):
 
 
 class ArcaInitTests(CliTestCase):
-    def test_arca_init_creates_json_and_home_space(self):
+    def test_arca_init_creates_container_without_default_space(self):
+        """SF-1：init 只建容器——members 为空、无 home 目录、不写短名缓存。"""
+
         arca_root, payload = self.make_arca("demo")
         self.assertEqual(payload["arca_id"], "arca_demo")
         self.assertEqual(payload["status"], "committed")
         meta = json.loads((arca_root / "arca.json").read_text(encoding="utf-8"))
         self.assertEqual(meta["schema"], "sa.arca/1")
-        self.assertEqual(meta["members"], [{"name": "home", "path": "home"}])
-        self.assertTrue((arca_root / "home" / ".wiki" / "space.json").is_file())
-        # 本机短名缓存可重建、非权威
+        self.assertEqual(meta["members"], [])
+        self.assertFalse((arca_root / "home").exists(), "init 不得再建 home")
+        self.assertEqual(payload["members"], [])
+        self.assertEqual(payload["spaces"], [])
+        self.assertNotIn("home_space", payload, "新 arca 不再有 home，回执用 spaces 取代")
+        self.assertFalse(self.cache.exists(), "还没有 Space 就不该写短名缓存")
+
+    def test_arca_init_with_space_creates_first_space(self):
+        """SF-1：`--space <short>` 一次性显式建首个 Space 并登记。"""
+
+        arca_root = self.root / "arca"
+        code, out, err = self.run_cli(
+            ["arca", "init", str(arca_root), "--name", "demo", "--space", "research"]
+        )
+        self.assertEqual(code, 0, err)
+        payload = self.single_json(out)
+        self.assertEqual(payload["members"], [{"name": "research", "path": "research"}])
+        self.assertEqual([row["short_name"] for row in payload["spaces"]], ["research"])
+        self.assertEqual(payload["spaces"][0]["space_id"], "space_research")
+        self.assertTrue((arca_root / "research" / ".wiki" / "space.json").is_file())
+        self.assertFalse((arca_root / "home").exists(), "--space 不得顺带建 home")
+        meta = json.loads((arca_root / "arca.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["members"], [{"name": "research", "path": "research"}])
         cache = json.loads(self.cache.read_text(encoding="utf-8"))
-        self.assertEqual(cache["schema"], "sa.spaces-cache/1")
-        self.assertIn("home", cache["spaces"])
+        self.assertEqual(cache["spaces"]["research"], str(arca_root / "research"))
 
     def test_arca_init_is_explicit_and_refuses_double_init(self):
         arca_root, _ = self.make_arca()
@@ -177,9 +198,9 @@ class ShortNameIsolationTests(CliTestCase):
     def test_project_new_home_inside_arca_a_does_not_land_in_arca_b(self):
         a = self.root / "A"
         b = self.root / "B"
-        code, _, err = self.run_cli(["arca", "init", str(a), "--name", "a"])
+        code, _, err = self.run_cli(["arca", "init", str(a), "--name", "a", "--space", "home"])
         self.assertEqual(code, 0, err)
-        code, _, err = self.run_cli(["arca", "init", str(b), "--name", "b"])
+        code, _, err = self.run_cli(["arca", "init", str(b), "--name", "b", "--space", "home"])
         self.assertEqual(code, 0, err)
         # B/home 后写覆盖缓存里的 home（初审复现前置条件）
         cache = json.loads(self.cache.read_text(encoding="utf-8"))
@@ -202,18 +223,109 @@ class ShortNameIsolationTests(CliTestCase):
 class ArcaRefinementTests(CliTestCase):
     """P2-2 / P3-4 / P3-5 / P3-6 护栏。"""
 
-    def test_arca_init_force_rebuilds_missing_home(self):
-        """P2-2：home 已登记但目录被删 → --force 补建，且身份非 null。"""
+    def test_arca_init_force_does_not_revive_home(self):
+        """SF-1：旧 arca 的 home 目录被删后，--force 不得补建/复活它。"""
 
         arca_root, _ = self.make_arca()
+        self.make_space(arca_root, "home")
         home = arca_root / "home"
         shutil.rmtree(home)
         self.assertFalse(home.exists())
         code, out, err = self.run_cli(["arca", "init", str(arca_root), "--force"])
         self.assertEqual(code, 0, err)
         payload = self.single_json(out)
-        self.assertEqual(payload["home_space"]["space_id"], "space_home")
-        self.assertTrue((arca_root / "home" / ".wiki" / "space.json").is_file())
+        self.assertFalse(home.exists(), "--force 不得复活 home")
+        self.assertEqual([row["short_name"] for row in payload["spaces"]], ["home"])
+        self.assertIsNone(payload["spaces"][0]["space_id"], "目录没了就如实报 null")
+        # 兼容字段仍在（旧 arca 仍登记 home），但身份如实为 null
+        self.assertIsNone(payload["home_space"]["space_id"])
+
+    def test_arca_init_space_force_accepts_dirty_target_dir(self):
+        """P2-1：--space 目标目录已有内容时，--force 必须透传给 wiki init。"""
+
+        arca_root, _ = self.make_arca()
+        dirty = arca_root / "research"
+        dirty.mkdir()
+        (dirty / "legacy-notes.md").write_text("keep me", encoding="utf-8")
+        code, out, err = self.run_cli(
+            ["arca", "init", str(arca_root), "--force", "--space", "research"]
+        )
+        self.assertEqual(code, 0, err)
+        payload = self.single_json(out)
+        self.assertTrue((dirty / ".wiki" / "space.json").is_file())
+        self.assertTrue((dirty / "legacy-notes.md").is_file(), "force 不得删除既有内容")
+        self.assertEqual(payload["spaces"][0]["space_id"], "space_research")
+
+    def test_arca_init_space_reuses_same_identity_without_double_registration(self):
+        """P3-6：--space 命中同 id 的既有 Space → 复用，不重复登记。"""
+
+        arca_root, _ = self.make_arca()
+        self.make_space(arca_root)
+        code, out, err = self.run_cli(
+            ["arca", "init", str(arca_root), "--force", "--space", "research"]
+        )
+        self.assertEqual(code, 0, err)
+        payload = self.single_json(out)
+        self.assertEqual(payload["members"], [{"name": "research", "path": "research"}])
+        meta = json.loads((arca_root / "arca.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["members"], [{"name": "research", "path": "research"}])
+
+    def test_arca_init_space_refuses_foreign_identity(self):
+        """P3-6：--space 目标是别的 Space → 拒绝，不改写身份。"""
+
+        arca_root, _ = self.make_arca()
+        clash = arca_root / "clash"
+        (clash / ".wiki").mkdir(parents=True)
+        (clash / ".wiki" / "space.json").write_text(
+            json.dumps({"schema": "wiki-space/v2", "space_id": "space_other"}),
+            encoding="utf-8",
+        )
+        code, _, err = self.run_cli(
+            ["arca", "init", str(arca_root), "--force", "--space", "clash"]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("另一个 Space", err)
+        self.assertIn("space_other", err)
+
+    def test_arca_init_space_refuses_unreadable_space_meta(self):
+        """P3-2：目标 `.wiki/space.json` 存在但不可读 → 拒绝，不静默重写身份。"""
+
+        arca_root, _ = self.make_arca()
+        broken = arca_root / "broken"
+        (broken / ".wiki").mkdir(parents=True)
+        (broken / ".wiki" / "space.json").write_text("{not json", encoding="utf-8")
+        code, _, err = self.run_cli(
+            ["arca", "init", str(arca_root), "--force", "--space", "broken"]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("不可读", err)
+        self.assertIn("拒绝", err)
+
+    def test_project_new_with_explicit_arca_root_is_refused(self):
+        """P3-6：显式把 arca 根当 space 传入仍按「不是 Space」拒绝（显式参数语义不变）。"""
+
+        arca_root, _ = self.make_arca()
+        self.make_space(arca_root)
+        code, _, err = self.run_cli(
+            ["project", "new", str(arca_root), "--title", "X", "--slug", "x"]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("不是 Space", err)
+
+    def test_arca_init_force_rebuilds_registered_non_home_member(self):
+        """SF-1：--force 只补齐「已登记成员」的缺失目录（home 除外）。"""
+
+        arca_root, _ = self.make_arca()
+        self.make_space(arca_root, "research")
+        research = arca_root / "research"
+        shutil.rmtree(research)
+        self.assertFalse(research.exists())
+        code, out, err = self.run_cli(["arca", "init", str(arca_root), "--force"])
+        self.assertEqual(code, 0, err)
+        payload = self.single_json(out)
+        self.assertTrue((research / ".wiki" / "space.json").is_file())
+        self.assertEqual(payload["spaces"][0]["space_id"], "space_research")
+        self.assertFalse((arca_root / "home").exists(), "--force 也不得顺手建 home")
 
     def test_arca_meta_tracks_created_and_updated(self):
         """P3-4：created_at 首建后不变，updated_at 随写入刷新。"""

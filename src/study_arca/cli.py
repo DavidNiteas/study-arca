@@ -222,14 +222,16 @@ def cmd_new(args) -> int:
 
 
 def cmd_arca(args) -> int:
-    """`sa arca init`：显式创建 arca（目录 + arca.json + 默认 home Space）。"""
+    """`sa arca init`：显式创建 arca（目录 + arca.json；可选 --space 建首个 Space）。"""
 
     from . import arca as arca_ops
 
     if args.action != "init":
         raise ProjectError(f"未知 arca 操作：{args.action}")
     try:
-        payload = arca_ops.init_arca(args.directory, name=args.name, force=args.force)
+        payload = arca_ops.init_arca(
+            args.directory, name=args.name, space=args.space, force=args.force
+        )
     except (arca_ops.ArcaError, RefError) as exc:
         raise ProjectError(str(exc)) from exc
     _emit(payload)
@@ -1991,11 +1993,23 @@ def build_parser() -> argparse.ArgumentParser:
     new.add_argument("--workflow", choices=["cycle", "legacy"], default="cycle")
     new.set_defaults(func=cmd_new)
 
-    arca = sub.add_parser("arca", help="arca 根容器：显式创建（目录 + arca.json + home Space）")
+    arca = sub.add_parser(
+        "arca", help="arca 根容器：显式创建（目录 + arca.json；可选 --space 建首个 Space）"
+    )
     arca.add_argument("action", choices=["init"])
     arca.add_argument("directory")
     arca.add_argument("--name", default=None, help="arca 名字（缺省取目录名；arca_id = arca_<slug>）")
-    arca.add_argument("--force", action="store_true", help="目录已有内容时仍初始化（不改写 arca_id）")
+    arca.add_argument(
+        "--space",
+        default=None,
+        metavar="SHORT",
+        help="顺带显式创建首个 Space（短名；等价随后 `sa space create`）",
+    )
+    arca.add_argument(
+        "--force",
+        action="store_true",
+        help="目录已有内容时仍初始化（不改写 arca_id；只补齐已登记成员的缺失目录，不建 Space）",
+    )
     arca.set_defaults(func=cmd_arca)
 
     space = sub.add_parser("space", help="Space 生命周期：create 建目录并登记 arca 成员")

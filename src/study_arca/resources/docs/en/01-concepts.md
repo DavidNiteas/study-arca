@@ -13,7 +13,10 @@ arca        root: one directory + arca.json (member list)        -> arca_<name>
 ```
 
 - **arca** is the root on disk (`sa arca init`). `arca.json` (`sa.arca/1`) stores
-  `arca_id`, name, and member Spaces; `home` is the default Space.
+  `arca_id`, name, and member Spaces. An arca is a pure container and predefines no
+  Space: run `sa space create` (or `arca init --space <short>`) before creating a project.
+  Arcas created before 1.2.2 may keep a legacy `home` Space; it exists only for
+  compatibility.
 - **Space** is a shelf (`sa space create`). `.wiki/space.json` stores `space_id`,
   `root_page_id`, and the content profile. The Space root page is its index.
 - **Project** is the research unit (`sa project new`). Identity is in `record.json`

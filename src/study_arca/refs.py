@@ -905,6 +905,9 @@ def resolve_space(
 
     短名解析中**祖先 arca 的显式成员制优先于全局缓存**（缓存自述「可重建、非权威」，
     见 :func:`_space_from_short_name`）。
+
+    在 arca 根内不指定 Space 的兜底（SF-1）：旧 arca 有 `home` 成员 → 按 `home`（历史兼容）；
+    否则恰好 1 个成员 → 用该成员；0 个 → 报错提示先 `sa space create`；多个 → 报错并列出。
     """
 
     if ref is not None:
@@ -921,12 +924,29 @@ def resolve_space(
         return found
     arca = find_ancestor_arca(start)
     if arca is not None:
-
+        # 兜底规则（SF-1）：旧 arca 有 home → 仍按 home（历史兼容）；否则「唯一成员」规则。
         home = arca.member("home")
         if home is not None:
             return _space_ref_at(arca.root / home.path, short_name="home")
-        known = ", ".join(member.name for member in arca.members) or "（无）"
-        raise RefError(f"当前位于 arca（{arca.arca_id}）但不在任何 Space 内；已登记 Space：{known}")
+        if len(arca.members) == 1:
+            only = arca.members[0]
+            member_root = arca.root / only.path
+            if not (member_root / SPACE_META_REL).is_file():
+                raise RefError(
+                    f"arca（{arca.arca_id}）唯一登记的 Space {only.name!r} 目录缺失（{member_root}）："
+                    f"可用 `sa arca init {arca.root} --force` 补建已登记成员"
+                )
+            return _space_ref_at(member_root, short_name=only.name)
+        if not arca.members:
+            raise RefError(
+                f"当前位于 arca（{arca.arca_id}）但 arca 还没有任何 Space："
+                "先 `sa space create <arca> --name <short>` 建一个（或 `sa arca init --space <short>`）"
+            )
+        known = ", ".join(member.name for member in arca.members)
+        raise RefError(
+            f"当前位于 arca（{arca.arca_id}）但不在任何 Space 内，且 arca 有多个 Space"
+            f"（{known}）：请显式指定 Space（路径或短名）"
+        )
     raise RefError("找不到 Space：请显式给出 Space 路径/短名，或在 Space 内执行")
 
 
@@ -945,7 +965,7 @@ def _space_from_short_name(
         为什么成员优先：
 
         - arca 成员制是「显式登记」的权威归属（§2.2 arca 规则 3），本机短名缓存自述
-          「可重建、非权威」——全局缓存用短名做键，两个 arca 各登记同名 `home` 时后写覆盖，
+          「可重建、非权威」——全局缓存用短名做键，两个 arca 各登记同名 Space 时后写覆盖，
           缓存会压过「我在哪个 arca 里」这一上下文，把项目静默建到别人的 arca（初审实测）。
         - 因此在 arca 上下文内先查该 arca 的 members；成员未登记时才看缓存。
         - 缓存命中时再加一道护栏：若当前在 arca A 内、而缓存指向 A 之外，则**不静默跨 arca**

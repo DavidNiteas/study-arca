@@ -10,10 +10,6 @@ Space named `research`.
 ```text
 demo-arca/
 ├── arca.json                       sa.arca/1: arca_id, name, members
-├── home/                           default Space created by arca init
-│   ├── .wiki/space.json
-│   ├── index.md
-│   └── page.json
 ├── research/                       a Space created by space create
 │   ├── .wiki/
 │   │   ├── space.json              space_id, root_page_id, content profile
@@ -27,8 +23,13 @@ demo-arca/
 └── templates/                      arca-level template registry
 ```
 
-`arca.json` only lists members. Everything below a Space is pages or project
-content. Do not add business facts to the arca level.
+`arca.json` only lists members. `arca init` writes just that file (a pure container with
+no Space); `space create` appends members (`arca init --space <short>` creates the first
+one in a single step). Arcas created before 1.2.2 may keep a legacy `home` Space; it has
+no special meaning and is kept only for compatibility.
+
+Everything below a Space is pages or project content. Do not add business facts to the
+arca level.
 
 ## 2. A project root
 

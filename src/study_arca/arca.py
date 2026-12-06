@@ -160,14 +160,23 @@ def init_arca(
     directory: str | Path,
     *,
     name: str | None = None,
+    space: str | None = None,
     force: bool = False,
     cache_path: Path | None = None,
 ) -> dict[str, Any]:
-    """显式创建 arca（§2.2 arca 规则 1）：目录 + `arca.json` + 默认 `home` Space。
+    """显式创建 arca（§2.2 arca 规则 1）：目录 + `arca.json`，**默认不建任何 Space**。
 
-    - 纯容器：`home` Space 承载根级文档/跨项目笔记，arca 本身不放内容页；
+    操作解耦（SF-1）：arca 只是容器，`members: []`；Space 由 `sa space create` 显式创建
+    （不变式是「arca 先有 Space 才能建项目」，不是「arca 必须带 home」）。
+
+    - `space=<短名>`（CLI `--space`）：一次性显式创建首个 Space 并登记——便利参数，
+      不引入任何默认/假语义；
     - 显式成员制：members 只登记短名 + 相对路径；
-    - 身份固定：已是 arca 时拒绝改写 `arca_id`（`--force` 也只补齐缺失件）。
+    - 身份固定：已是 arca 时拒绝改写 `arca_id`；`--force` 只补齐 `arca.json` 与
+      **已登记成员**的缺失目录，**不补建/复活 `home`**（旧 arca 的 `home` 仅作历史兼容，
+      见 :func:`study_arca.refs.resolve_space` 的兜底规则）；
+    - 回执用 `spaces`（已登记 Space 列表，可为空）取代旧的 `home_space`；旧 arca 仍登记
+      `home` 时额外附 `home_space` 以兼容历史脚本。
     """
 
     root = Path(directory)
@@ -207,15 +216,39 @@ def init_arca(
 
     root.mkdir(parents=True, exist_ok=True)
     members = list(existing.members) if existing is not None else []
-    home_member = next((member for member in members if member.name == HOME_SPACE_NAME), None)
-    home_root = root / (home_member.path if home_member is not None else HOME_SPACE_NAME)
-    if home_member is None:
-        _init_space_dir(home_root, HOME_SPACE_NAME)
-        members.append(SpaceMember(name=HOME_SPACE_NAME, path=HOME_SPACE_NAME))
-    elif not (home_root / refs.SPACE_META_REL).is_file():
-
-
-        _init_space_dir(home_root, HOME_SPACE_NAME)
+    if existing is not None:
+        # --force 只补齐「已登记成员」的缺失目录；home 是历史兼容项，故意跳过——
+        # 补建它等于复活一个没有业务语义的 Space（SF-1 的 A 层裁定）。
+        for member in members:
+            if member.name == HOME_SPACE_NAME:
+                continue
+            member_root = root / member.path
+            if not (member_root / refs.SPACE_META_REL).is_file():
+                _init_space_dir(member_root, member.name)
+    if space is not None:
+        short_name = refs.normalize_short_name(space)
+        member = next((item for item in members if item.name == short_name), None)
+        target = root / (member.path if member is not None else short_name)
+        meta_file = target / refs.SPACE_META_REL
+        existing_space_id = refs.space_id_at(target)
+        intended_space_id = _space_id_for(short_name)
+        if meta_file.is_file() and existing_space_id is None:
+            raise ArcaError(
+                f"目标目录的 {refs.SPACE_META_REL.as_posix()} 存在但不可读（{target}）；"
+                "拒绝在损坏的 Space 上重写身份——请先核对/修复该文件（必要时重命名留存），"
+                "或换一个 --space 短名/落点"
+            )
+        if existing_space_id is not None and existing_space_id != intended_space_id:
+            raise ArcaError(
+                f"目标目录已是另一个 Space（{existing_space_id}，而短名 {short_name} 对应 "
+                f"{intended_space_id}）；--space 不会改写既有 Space 的身份，"
+                "请换 --space 值，或改用 `sa space create --path`"
+            )
+        if existing_space_id is None:
+            # 身份冲突已经在上方先拒，这里把 --force 透传给 wiki init（脏目录场景）
+            _init_space_dir(target, short_name, force=force)
+        if member is None:
+            members.append(SpaceMember(name=short_name, path=Path(short_name).as_posix()))
     arca = ArcaRef(
         root=root,
         arca_id=arca_id,
@@ -224,14 +257,20 @@ def init_arca(
         created_at=existing.created_at if existing is not None else None,
     )
     written = _write_arca_meta(arca)
-    refs.register_space_in_cache(
-        HOME_SPACE_NAME, arca.member_path(HOME_SPACE_NAME), path=cache_path
-    )
-    home = arca.member_path(HOME_SPACE_NAME)
-    home_space_id = refs.space_id_at(home)
-    if home_space_id is None:
-        raise ArcaError(f"home Space 缺少有效身份（{home}），重建失败")
-    return {
+    spaces: list[dict[str, Any]] = []
+    for member in arca.members:
+        member_root = arca.root / member.path
+        space_id = refs.space_id_at(member_root)
+        if space_id is not None:
+            refs.register_space_in_cache(member.name, member_root, path=cache_path)
+        spaces.append(
+            {
+                "short_name": member.name,
+                "space_ref": str(member_root.resolve()),
+                "space_id": space_id,
+            }
+        )
+    payload: dict[str, Any] = {
         "status": "committed",
         "command": "arca init",
         "arca_id": arca.arca_id,
@@ -239,12 +278,13 @@ def init_arca(
         "arca_ref": str(root.resolve()),
         "arca_meta": str(written.resolve()),
         "members": [member.to_dict() for member in arca.members],
-        "home_space": {
-            "short_name": HOME_SPACE_NAME,
-            "space_ref": str(home.resolve()),
-            "space_id": home_space_id,
-        },
+        "spaces": spaces,
     }
+    home = next((item for item in spaces if item["short_name"] == HOME_SPACE_NAME), None)
+    if home is not None:
+        # 兼容字段：仅旧 arca 仍登记 home 时附上（新 arca 不再有 home）
+        payload["home_space"] = dict(home)
+    return payload
 
 
 def space_dir_for(arca: ArcaRef, short_name: str, path: str | Path | None = None) -> Path:

@@ -58,17 +58,24 @@ sa selftest
 ## 4. Create an arca and a Space
 
 An **arca** is the root container: one directory plus `arca.json`. A **Space** is a
-shelf inside it. Every arca starts with a `home` Space.
+shelf inside it. An arca is a pure container — it predefines no Space, so create a
+Space before you create a project.
 
 ```powershell
 sa arca init .\demo-arca --name demo-arca
 sa space create .\demo-arca --name research
 ```
 
-`arca init` writes `demo-arca\arca.json` (`sa.arca/1`) and `home`. `space create`
-writes `demo-arca\research\` with `.wiki\space.json`, `index.md`, and `page.json`,
-then registers the Space in `arca.json`. IDs look like `arca_demo-arca` and
+`arca init` writes `demo-arca\arca.json` (`sa.arca/1`) with an empty member list and
+creates no Space; add `--space research` to create the first Space in one step.
+`space create` writes `demo-arca\research\` with `.wiki\space.json`, `index.md`, and
+`page.json`, then registers the Space in `arca.json`. IDs look like `arca_demo-arca` and
 `space_research`.
+
+Arcas created before 1.2.2 may carry a legacy `home` Space. It has no special meaning
+and is kept only for compatibility (the resolution fallback still accepts it); new arcas
+no longer create it. To retire it completely, remove the entry from the `members` array in
+`arca.json` and delete its directory — there is no `sa space delete` command yet.
 
 ## 5. Register templates once
 
