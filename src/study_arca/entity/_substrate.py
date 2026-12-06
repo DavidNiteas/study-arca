@@ -12,13 +12,12 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from arca_wiki import fsops as wiki_fsops
-from arca_wiki.actions import snapshot_into_store
 from arca_wiki.adapters.filesystem import backend as wiki_backend
 from arca_wiki.adapters.filesystem.errors import AdapterRejected
 from arca_wiki.core.errors import CommandRejected
 from arca_wiki.core.space import commands as wiki_commands
+from arca_wiki.snapshot import normalize_scope, snapshot_document, subtree_scope
 from arca_wiki.snapshot.errors import SnapshotError
-from arca_wiki.store import FilesystemStore
 
 from ..refs import SpaceRef
 from .errors import ArchiveConflict, SessionError
@@ -311,20 +310,27 @@ def snapshot_subtree(
     label: str,
     trigger: str = "archive",
 ) -> dict[str, Any]:
-    """对 `<page_id>` 子树打一次快照并记入账本。
+    """对 `<page_id>` 子树计算一次**纯锚点**（version-chain M1-C1 垫片）。
 
-        切片里的 `snapshot_id` 就是本函数的返回值：账本行 `scope` = `subtree:<page_id>`，
-        因此「切片指向的那份底层凭证」可被解析（`store.read()` 按 `snap_id` 能查到）。
+        账本与对象池已退役（01 §2.6）：本函数只做语义投影 + 锚点计算
+        （`load_space_model` + `snapshot_document` + `subtree_scope`，**零 I/O 到对象池**），
+        返回的 `snapshot_id` 是快照文档摘要派生的锚点；切片据此可复算语义，但**不再**有
+        账本行可解析（旧实现写入 ledger，现已删除）。
+
+        `seq` 固定为 `0`：账本已退役，保留该键仅为回执/切片字段形状兼容（M3 到期删除本垫片）。
+
+        签名与返回键与旧实现一致：`snapshot_id / semantic_hash / scope / seq /
+        document_digest / files / pages`。`label` 仅为签名兼容保留（旧实现写入账本 label，
+        账本退役后不再使用）。
     """
 
-    store = FilesystemStore.open(str(require_space(space).root))
+    space = require_space(space)
     try:
-        document, record, _result = snapshot_into_store(
-            store,
-            str(space.root),
-            label=label,
+        model = wiki_backend.load_space_model(str(space.root))
+        document = snapshot_document(
+            model,
             trigger=trigger,
-            subtree=page_id,
+            scope=normalize_scope(subtree_scope(page_id)),
         )
     except SnapshotError as exc:
         raise SessionError(f"子树快照被拒绝（{page_id}）：{exc}") from exc
@@ -333,10 +339,10 @@ def snapshot_subtree(
         suffix = f"（提示：{hints}）" if hints else ""
         raise SessionError(f"子树快照被拒绝（{page_id}）：{exc.message}{suffix}") from exc
     return {
-        "snapshot_id": record.snap_id,
-        "semantic_hash": record.semantic_hash,
-        "scope": record.scope,
-        "seq": record.seq,
+        "snapshot_id": document.snap_id,
+        "semantic_hash": document.semantic_hash,
+        "scope": document.scope,
+        "seq": 0,
         "document_digest": document.document_digest,
         "files": len(document.semantics.get("files") or ()),
         "pages": len(document.semantics.get("pages") or ()),

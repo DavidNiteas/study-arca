@@ -126,17 +126,15 @@ class ProjectSidecarTests(unittest.TestCase):
         self.assertIn("root_page_missing", err)
 
     def test_snapshot_does_not_include_record_json(self):
-        from arca_wiki.actions import snapshot_into_store
-        from arca_wiki.store import FilesystemStore
+        from arca_wiki.adapters.filesystem import backend as wiki_backend
+        from arca_wiki.snapshot import normalize_scope, snapshot_document, subtree_scope
 
         record = refs.read_project_record(self.project_root)
-        store = FilesystemStore.open(str(self.space_root))
-        document, record_row, _result = snapshot_into_store(
-            store,
-            str(self.space_root),
-            label="sidecar-probe",
+        model = wiki_backend.load_space_model(str(self.space_root))
+        document = snapshot_document(
+            model,
             trigger="test",
-            subtree=record["root_page_id"],
+            scope=normalize_scope(subtree_scope(record["root_page_id"])),
         )
         semantics = document.semantics
         filenames = [entry["filename"] for entry in semantics["files"]]
@@ -144,7 +142,7 @@ class ProjectSidecarTests(unittest.TestCase):
         self.assertTrue(
             all("record.json" not in page["title"] for page in semantics["pages"])
         )
-        self.assertEqual(record_row.scope, f"subtree:{record['root_page_id']}")
+        self.assertEqual(document.scope, f"subtree:{record['root_page_id']}")
 
 
 if __name__ == "__main__":

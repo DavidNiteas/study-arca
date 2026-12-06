@@ -23,7 +23,6 @@ from study_arca.session import lifecycle
 from study_arca.session import _substrate as session_substrate
 from study_arca.session.errors import ArchiveConflict, ArchiveError
 from arca_wiki.adapters.filesystem import backend as wiki_backend
-from arca_wiki.store import FilesystemStore
 
 
 class ArchiveSeedTest(NetworkWorkspaceTest):
@@ -263,27 +262,53 @@ class PartialArchiveTests(ArchiveSeedTest):
 
 class SnapshotTests(ArchiveSeedTest):
     def test_publish_takes_subtree_snapshot_recorded_in_slice_and_ledger(self):
-        self.publish()
+        # 账本已退役（M1-C1）：快照改为纯锚点，切片只登记 anchor 语义，不再有账本行可解析。
+        published = self.publish()
         data = self.slice_json("v1")
         root_page_id = self.session_root_page_id()
         self.assertEqual(data["snapshot_scope"], f"subtree:{root_page_id}")
-
-        store = FilesystemStore.open(str(self.space_root))
-        rows = [record for record in store.read().records if record.snap_id == data["snapshot_id"]]
-        self.assertEqual(len(rows), 1, "切片里的 snapshot_id 必须能在账本里解析")
-        self.assertEqual(rows[0].scope, f"subtree:{root_page_id}")
-        self.assertEqual(rows[0].semantic_hash, data["snapshot_semantic_hash"])
-        self.assertEqual(rows[0].trigger, "archive")
-        self.assertEqual(rows[0].label, f"archive:{self.session.session_id}:v1")
+        self.assertRegex(data["snapshot_id"], r"^snap_[0-9a-f]{16}$")
+        self.assertEqual(len(data["snapshot_semantic_hash"]), 64)
+        self.assertEqual(published["snapshot_seq"], 0, "账本退役后 seq 仅为回执占位")
+        self.assertFalse(
+            (self.space_root / ".wiki" / "ledger.jsonl").exists(),
+            "纯锚点快照不得再写账本",
+        )
 
     def test_second_publish_appends_second_snapshot(self):
+        # 两次 publish 各写一份切片锚点；id 不同、切片里都读得到（不再有账本可查）。
         self.publish()
         self.publish()
-        store = FilesystemStore.open(str(self.space_root))
-        snaps = [record for record in store.read().records if record.trigger == "archive"]
-        self.assertEqual(len(snaps), 2)
-        self.assertEqual(self.slice_json("v1")["snapshot_id"], snaps[0].snap_id)
-        self.assertEqual(self.slice_json("v2")["snapshot_id"], snaps[1].snap_id)
+        v1 = self.slice_json("v1")
+        v2 = self.slice_json("v2")
+        self.assertNotEqual(v1["snapshot_id"], v2["snapshot_id"])
+        self.assertRegex(v1["snapshot_id"], r"^snap_[0-9a-f]{16}$")
+        self.assertRegex(v2["snapshot_id"], r"^snap_[0-9a-f]{16}$")
+        self.assertEqual(v1["snapshot_scope"], v2["snapshot_scope"])
+
+    def test_snapshot_subtree_does_not_touch_object_pool(self):
+        # 纯锚点垫片只读模型 + 语义投影：不写对象池、不写账本。
+        from unittest.mock import patch
+
+        from study_arca.entity import _substrate
+
+        def boom(*args, **kwargs):
+            raise AssertionError("snapshot_subtree 不得写对象池")
+
+        space = refs.SpaceRef(self.space_root)
+        with patch("arca_wiki.adapters.filesystem.objects.put", boom):
+            result = _substrate.snapshot_subtree(
+                space,
+                page_id=self.session_root_page_id(),
+                label="anchor-probe",
+                trigger="archive",
+            )
+        self.assertRegex(result["snapshot_id"], r"^snap_[0-9a-f]{16}$")
+        self.assertEqual(result["scope"], f"subtree:{self.session_root_page_id()}")
+        self.assertEqual(result["seq"], 0)
+        self.assertEqual(len(result["document_digest"]), 64)
+        self.assertFalse((self.space_root / ".wiki" / "ledger.jsonl").exists())
+        self.assertFalse((self.space_root / ".wiki" / "objects").exists())
 
 
 class CardManagedWriteTests(ArchiveSeedTest):
