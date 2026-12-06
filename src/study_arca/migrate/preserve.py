@@ -37,6 +37,7 @@ from typing import Any, Iterable, Sequence
 
 from .. import refs
 from ..entity import _substrate
+from arca_wiki.adapters.filesystem import objects as wiki_objects
 
 SCHEMA = "sa.preserved-tree/1"
 ZIP_MEDIA_TYPE = "application/zip"
@@ -88,6 +89,43 @@ def _zip_bytes(entries: Iterable[tuple[str, Path]]) -> bytes:
     return buffer.getvalue()
 
 
+def _authoritative_archive_path(project_ref: refs.ProjectRef, sha256: str) -> Path:
+    return (
+        project_ref.root
+        / "files"
+        / "objects"
+        / sha256[:2]
+        / sha256[2:4]
+        / sha256
+    )
+
+
+def _managed_bytes(project_ref: refs.ProjectRef, filename: str, physical: Path) -> bytes | None:
+    """受管文件字节：优先物化视图，否则按 manifest 从对象区取（M2 blob→objects）。"""
+
+    if physical.is_file():
+        return physical.read_bytes()
+    page_manifest = project_ref.root / "files" / "manifest.json"
+    try:
+        index = json.loads(page_manifest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    for entry in index.get("files") or []:
+        if not isinstance(entry, dict):
+            continue
+        if Path(str(entry.get("path") or "")).name != filename:
+            continue
+        if entry.get("storage") == "objects":
+            space_root = project_ref.space_ref.root
+            page_rel = project_ref.root.relative_to(space_root).as_posix()
+            try:
+                return wiki_objects.get(str(space_root), page_rel, str(entry.get("sha256") or ""))
+            except Exception:  # noqa: BLE001
+                return None
+        break
+    return None
+
+
 def _reuse_existing(
     project_ref: refs.ProjectRef,
     *,
@@ -107,7 +145,7 @@ def _reuse_existing(
     page_files = project_ref.root / "files"
     manifest_path = page_files / f"preserved-{slug}.manifest.json"
     zip_path = page_files / f"preserved-{slug}.zip"
-    if not manifest_path.is_file() or not zip_path.is_file():
+    if not manifest_path.is_file():
         return None
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -123,7 +161,10 @@ def _reuse_existing(
         return None
     if manifest.get("entries") != records:
         return None
-    digest = _sha256_bytes(zip_path.read_bytes())
+    zip_bytes = _managed_bytes(project_ref, zip_path.name, zip_path)
+    if zip_bytes is None:
+        return None
+    digest = _sha256_bytes(zip_bytes)
     if digest != manifest.get("sha256"):
         return None
     manifest_bytes = manifest_path.read_bytes()
@@ -152,7 +193,11 @@ def _reuse_existing(
         "file_count": manifest.get("file_count", len(records)),
         "total_bytes": manifest.get("total_bytes", sum(item["bytes"] for item in records)),
         "archive": manifest.get("archive") or zip_path.name,
-        "archive_path": str(zip_path),
+        "archive_path": str(
+            zip_path
+            if zip_path.is_file()
+            else _authoritative_archive_path(project_ref, str(manifest.get("sha256") or ""))
+        ),
         "manifest_file_id": manifest_file_id,
         "manifest_sha256": manifest_sha256,
         "manifest": manifest_path.name,
@@ -271,7 +316,11 @@ def preserve_tree(
         "file_count": len(entries),
         "total_bytes": total_bytes,
         "archive": zip_name,
-        "archive_path": str(project_ref.root / "files" / zip_name),
+        "archive_path": str(
+            _authoritative_archive_path(project_ref, str(zip_result["sha256"]))
+            if zip_result.get("storage") == "objects"
+            else project_ref.root / "files" / zip_name
+        ),
         "manifest_file_id": manifest_result["file_id"],
         "manifest_sha256": manifest_result["sha256"],
         "manifest": manifest_name,

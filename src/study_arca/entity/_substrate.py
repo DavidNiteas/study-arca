@@ -21,6 +21,7 @@ from arca_wiki.snapshot.errors import SnapshotError
 
 from ..refs import SpaceRef
 from .errors import ArchiveConflict, SessionError
+from .. import large_text, managed_write
 
 
 def rel_posix(base: Path, target: Path) -> str:
@@ -210,19 +211,31 @@ def put_file(
     payload: bytes,
     media_type: str,
     file_id: str | None = None,
+    storage: str | None = None,
 ) -> dict[str, Any]:
     """把字节写成一个 Page 的受管 File（`PutFile` + 全量物化）。
 
     同页同名已存在 → 更新**同一条** File 记录（同一 FileId）：`files/` 物理按文件名落盘，
     两条记录同名会写到同一路径，manifest 与实际字节必然错位。
 
-    返回 `{file_id, sha256, size, updated}`。
+    **分类兜底（M2-A P1-1）**：存放域由 :func:`managed_write.plan_write` 决定，调用方
+    传入的 `storage` 不再生效——判为 blob 一律强制 `objects`；`large_text` 未注册即拒。
+    因此所有走本函数的写入（attach / migrate / repair / preserve）都不会把二进制写进 git。
+
+    返回 `{file_id, sha256, size, updated, storage, classification}`。
     """
 
     from arca_wiki.core.identity.ids import mint_id
 
     space = require_space(space)
     model, page_paths = load_model(space)
+    page_rel = page_paths.get(page_id)
+    if page_rel is None:
+        raise SessionError(f"File 的目标页没有物理落点：{page_id}")
+    try:
+        plan = managed_write.plan_write(space.root, page_rel, filename, payload)
+    except large_text.LargeTextError as exc:
+        raise SessionError(str(exc)) from exc
     existing = next(
         (
             record
@@ -243,6 +256,7 @@ def put_file(
                 size=len(payload),
                 sha256=digest,
                 file_id=target_id,
+                storage=plan.storage,
             ),
         )
     except CommandRejected as exc:
@@ -253,6 +267,66 @@ def put_file(
         "sha256": digest,
         "size": len(payload),
         "updated": existing is not None,
+        "storage": model.files[target_id].storage,
+        "classification": plan.classification.to_dict(),
+    }
+
+
+def restore_object(
+    space: SpaceRef,
+    *,
+    page_id: str,
+    file_id: str,
+    payload: bytes,
+) -> dict[str, Any]:
+    """按 manifest **声明摘要**把输入字节写回 Page 自持对象区（显式修复入口）。
+
+    - `verify_files=False` 的宽松 load：对象损坏/缺失不阻断定位；
+    - 只接受 `storage=objects` 且非 ref 的条目；
+    - 输入字节必须与 manifest 声明的 `sha256`/`size` 一致，否则拒绝且不动原对象；
+    - 写入走 `objects.put(..., sha256=声明, overwrite=True)`（写路径审计）。
+    """
+
+    from arca_wiki.adapters.filesystem import objects as wiki_objects
+
+    space = require_space(space)
+    model, page_paths, errors, _notices = load_model_lenient(space, verify_files=False)
+    if model is None:
+        detail = "; ".join(f"{item.code}: {item.message}" for item in errors[:5])
+        raise SessionError(f"Space 物理树不可用，无法定位待恢复文件：{detail}")
+    page_rel = page_paths.get(page_id)
+    if page_rel is None:
+        raise SessionError(f"Page 没有物理落点：{page_id}")
+    record = model.files.get(file_id)
+    if record is None:
+        raise SessionError(f"文件中不存在：{file_id}")
+    if record.owner_page_id != page_id:
+        raise SessionError(
+            f"文件 {file_id} 不属于页 {page_id}（owner={record.owner_page_id}）"
+        )
+    if getattr(record, "ref", None) is not None:
+        raise SessionError(f"ref 条目不是本地字节，无法 restore：{file_id}")
+    if getattr(record, "storage", "") != "objects":
+        raise SessionError(
+            f"restore 只支持 storage=objects 的对象条目：{file_id}（storage={getattr(record, 'storage', '')!r}）"
+        )
+    digest = hashlib.sha256(payload).hexdigest()
+    if digest != record.sha256 or len(payload) != record.size:
+        raise SessionError(
+            f"输入字节与 manifest 声明不符（声明 {record.sha256[:12]}/{record.size}B，"
+            f"输入 {digest[:12]}/{len(payload)}B）；拒绝恢复，原对象未改动"
+        )
+    try:
+        wiki_objects.put(
+            str(space.root), page_rel, payload, sha256=record.sha256, overwrite=True
+        )
+    except Exception as exc:  # PathGuardError / 其它写路径拒绝
+        raise SessionError(f"对象写回失败：{exc}") from exc
+    return {
+        "page_id": page_id,
+        "file_id": file_id,
+        "sha256": record.sha256,
+        "size": record.size,
     }
 
 

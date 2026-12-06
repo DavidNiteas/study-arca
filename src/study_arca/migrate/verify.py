@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import refs
+from arca_wiki.adapters.filesystem import objects as wiki_objects
 from .alias import AliasError, AliasTable
 from .fold import FoldError, load_fold_ledger
 from .report import validate_report
@@ -90,10 +91,10 @@ def _entity_paths(project_root: Path) -> dict[str, Path]:
     return found
 
 
-def _file_index(project_root: Path) -> dict[str, tuple[Path, str]]:
-    """file_id → (页面目录, 相对路径)：扫项目内全部 ``files/manifest.json``。"""
+def _file_index(project_root: Path) -> dict[str, tuple[Path, dict]]:
+    """file_id → (页面目录, manifest 条目)：扫项目内全部 ``files/manifest.json``。"""
 
-    index: dict[str, tuple[Path, str]] = {}
+    index: dict[str, tuple[Path, dict]] = {}
     for manifest_path in project_root.rglob("files/manifest.json"):
         page_dir = manifest_path.parent.parent
         try:
@@ -102,17 +103,33 @@ def _file_index(project_root: Path) -> dict[str, tuple[Path, str]]:
             continue
         for entry in manifest.get("files") or []:
             if isinstance(entry, dict) and entry.get("file_id") and entry.get("path"):
-                index[entry["file_id"]] = (page_dir, entry["path"])
+                index[entry["file_id"]] = (page_dir, entry)
     return index
 
 
-def _find_file(project_root: Path, filename: str) -> Path | None:
-    """按文件名在项目内定位受管文件（``--restore`` 会重新 mint file_id，需按名兜底）。"""
+def _find_entry(project_root: Path, filename: str) -> tuple[Path, dict] | None:
+    """按文件名在项目内定位 manifest 条目（``--restore`` 会重新 mint file_id）。"""
 
-    for candidate in project_root.rglob(filename):
-        if candidate.is_file() and candidate.parent.name == "files":
-            return candidate
+    for manifest_path in project_root.rglob("files/manifest.json"):
+        page_dir = manifest_path.parent.parent
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        for entry in manifest.get("files") or []:
+            if isinstance(entry, dict) and Path(str(entry.get("path") or "")).name == filename:
+                return page_dir, entry
     return None
+
+
+def _entry_bytes(project_root: Path, page_dir: Path, entry: dict) -> bytes:
+    """manifest 条目的权威字节：objects → 对象区；text → 物化视图。"""
+
+    if entry.get("storage") == "objects":
+        space_root = project_root.parent
+        page_rel = page_dir.relative_to(space_root).as_posix()
+        return wiki_objects.get(str(space_root), page_rel, str(entry.get("sha256") or ""))
+    return (page_dir / "files" / str(entry.get("path") or "")).read_bytes()
 
 
 def _resolve_fixture_project(fixture_root: Path, *candidates: Any) -> str | None:
@@ -137,7 +154,7 @@ def _verify_preserved_bytes(
     row: dict,
     *,
     project_root: Path,
-    file_index: dict[str, tuple[Path, str]],
+    file_index: dict[str, tuple[Path, dict]],
     fixture: Path | None,
     v0_id: str,
     sample: int,
@@ -162,31 +179,28 @@ def _verify_preserved_bytes(
     archive = row.get("archive")
     located = file_index.get(row.get("file_id"))
     if located is None and archive:
-        found = _find_file(project_root, str(archive))
-        if found is not None:
-            located = (found.parent.parent, found.name)
+        located = _find_entry(project_root, str(archive))
     if located is None:
         bad.append(f"{label}:zip-missing")
         return bad, checked, skipped
-    page_dir, relative = located
-    zip_path = page_dir / "files" / relative
-    if not zip_path.is_file():
+    page_dir, zip_entry = located
+    try:
+        zip_bytes = _entry_bytes(project_root, page_dir, zip_entry)
+    except Exception:  # noqa: BLE001 - 对象/物化不可读
         bad.append(f"{label}:zip-path-missing")
         return bad, checked, skipped
-    digest = _sha256_file(zip_path)
+    digest = _sha256_bytes(zip_bytes)
     if check_report_sha and digest != row.get("sha256"):
         bad.append(f"{label}:zip-sha")
     manifest_located = file_index.get(row.get("manifest_file_id"))
     if manifest_located is None and isinstance(archive, str) and archive.endswith(".zip"):
-        found = _find_file(project_root, archive[: -len(".zip")] + ".manifest.json")
-        if found is not None:
-            manifest_located = (found.parent.parent, found.name)
+        manifest_located = _find_entry(project_root, archive[: -len(".zip")] + ".manifest.json")
     if manifest_located is None:
         bad.append(f"{label}:manifest-missing")
         return bad, checked, skipped
-    manifest_path = manifest_located[0] / "files" / manifest_located[1]
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest_bytes = _entry_bytes(project_root, manifest_located[0], manifest_located[1])
+        manifest = json.loads(manifest_bytes.decode("utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         bad.append(f"{label}:manifest-unreadable")
         return bad, checked, skipped
@@ -368,7 +382,10 @@ def verify_report(
                 for row in (project.get("preserved") or [])
                 if row.get("file_id") and row.get("archive")
             }
-            file_names = {Path(rel).name for _page_dir, rel in file_index.values()}
+            file_names = {
+        Path(str(entry.get("path") or "")).name
+        for _page_dir, entry in file_index.values()
+    }
             bad: list[str] = []
             folded_alias = 0
             for entry in table.entries:

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +41,7 @@ from .refs import (
     SpaceMember,
     SpaceRef,
 )
+from . import blob_policy, version_control
 
 __all__ = [
     "ArcaError",
@@ -408,7 +410,15 @@ def new_project(
     """建项目 = 最小根页（wiki Page）+ `record.json`（`sa.project/1`）。
 
     **不建旧式逻辑子树模板**；**不写 kind 字段**（kind 概念已移除）。
+
+    版本链（M2）：项目**强制** git 化——`git init` + 基线提交 + `.gitignore` +
+    `core.hooksPath`，不可关闭；缺 git 是硬错误。
     """
+
+    try:
+        version_control.require_git()
+    except version_control.VersionControlError as exc:
+        raise ArcaError(str(exc)) from exc
 
     space = space_ref if isinstance(space_ref, SpaceRef) else refs.resolve_space(
         space_ref, start=start, cache_path=cache_path
@@ -460,6 +470,10 @@ def new_project(
         "root_page_id": page_id,
         "created_at": _now_iso(),
         "legacy": False,
+        # 版本链（M2）：阈值闸门的项目级配置（默认 1 MiB）
+        "git": {
+            "large_text_threshold_bytes": blob_policy.DEFAULT_LARGE_TEXT_THRESHOLD,
+        },
     }
     record_path = project_root / PROJECT_RECORD_NAME
     try:
@@ -471,6 +485,20 @@ def new_project(
             "（口径：先建页后写 record——失败绝不留孤儿 record；"
             "根页清理失败时请按 page_id 人工核对）"
         ) from exc
+
+    # 强制项目 git + 基线提交（不可关闭）。失败时回滚到「什么都没有」，不留半套项目。
+    try:
+        git_report = version_control.ensure_project_git(
+            project_root, message=f"chore: 初始化项目 {project_id}"
+        )
+    except version_control.VersionControlError as exc:
+        shutil.rmtree(project_root, ignore_errors=True)
+        rollback = _rollback_page(space, page_id)
+        raise ArcaError(
+            f"项目 git 初始化失败（{exc}）；根页清理：{rollback}。"
+            "版本链强制依赖 git，请修复 git 后重试"
+        ) from exc
+
     return {
         "status": "committed",
         "command": "project new",
@@ -481,6 +509,7 @@ def new_project(
         "project_ref": str(project_root),
         "root_page_id": page_id,
         "record": str(record_path.resolve()),
+        "git": git_report,
     }
 
 

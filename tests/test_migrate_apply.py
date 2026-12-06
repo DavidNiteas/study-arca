@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import io
 import json
 import os
 import tempfile
@@ -25,6 +26,19 @@ from study_arca.migrate.v0 import scan
 V0_ID = "p-20261201-demo"
 #: `study_arca.migrate.apply` 模块本体（包级属性 `apply` 是函数，不能直接 import 模块名）
 APPLY_MODULE = import_module("study_arca.migrate.apply")
+
+
+def _record_bytes(space_ref, file_id: str) -> bytes:
+    """按 FileId 取权威字节（objects → 对象区；text → 物化视图）。"""
+
+    model, page_paths = entity_substrate.load_model(space_ref)
+    record = model.files[file_id]
+    page_rel = page_paths[record.owner_page_id]
+    if record.storage == "objects":
+        from arca_wiki.adapters.filesystem import objects as wiki_objects
+
+        return wiki_objects.get(str(space_ref.root), page_rel, record.sha256)
+    return (space_ref.root / page_rel / "files" / record.path).read_bytes()
 
 
 def _write(path: Path, data) -> None:
@@ -271,8 +285,10 @@ class ApplySyntheticTests(_ApplyBase):
 
     def test_preserved_archives_roundtrip(self):
         preserved = {item["label"]: item for item in self.report["projects"][0]["preserved"]}
-        archive_path = self.project_ref.root / "files" / preserved["v0-report"]["archive"]
-        with zipfile.ZipFile(archive_path) as archive:
+        archive_bytes = _record_bytes(
+            self.project_ref.space_ref, preserved["v0-report"]["file_id"]
+        )
+        with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
             self.assertEqual(archive.namelist(), ["document.json"])
             self.assertIn("sa.report-document", archive.read("document.json").decode("utf-8"))
         self.assertGreater(preserved["v0-report"]["file_count"], 0)

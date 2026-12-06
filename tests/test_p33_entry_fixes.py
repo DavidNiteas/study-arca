@@ -160,8 +160,23 @@ class AttachFileTests(SessionWorkspaceTest):
         receipt = attach_file(self.session, self._write_source("big.bin", big))
         self.assertEqual(receipt["size"], len(big))
         self.assertEqual(receipt["media_type"], "application/octet-stream")
-        stored = (self.session.root / "files" / "big.bin").read_bytes()
-        self.assertEqual(stored, big)
+        # M2 新语义：已知二进制扩展名 → blob，落 Page 自持对象区
+        self.assertEqual(receipt["classification"]["kind"], "blob")
+        self.assertEqual(receipt["storage"], "objects")
+        model, _paths = entity_substrate.load_model(self.session.project_ref.space_ref)
+        record = next(item for item in model.files.values() if item.file_id == receipt["file_id"])
+        self.assertEqual(record.storage, "objects")
+        object_path = (
+            self.session.root
+            / "files"
+            / "objects"
+            / record.sha256[:2]
+            / record.sha256[2:4]
+            / record.sha256
+        )
+        self.assertEqual(object_path.read_bytes(), big)
+        # M2：objects 条目不再写 files/<path> 物化副本
+        self.assertFalse((self.session.root / "files" / "big.bin").exists())
 
     def test_attach_to_explicit_page(self):
         model, paths = entity_substrate.load_model(self.session.project_ref.space_ref)

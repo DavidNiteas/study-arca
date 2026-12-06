@@ -161,11 +161,25 @@ class ProjectCliTests(CliTestCase):
         record = json.loads((project_root / "record.json").read_text(encoding="utf-8"))
         self.assertEqual(
             set(record),
-            {"schema", "project_id", "name", "space_id", "root_page_id", "created_at", "legacy"},
+            {
+                "schema",
+                "project_id",
+                "name",
+                "space_id",
+                "root_page_id",
+                "created_at",
+                "legacy",
+                "git",
+            },
         )
         self.assertEqual(record["schema"], "sa.project/1")
         self.assertEqual(record["space_id"], "space_research")
         self.assertFalse(record["legacy"])
+        self.assertEqual(
+            record["git"]["large_text_threshold_bytes"],
+            1 << 20,
+            "M2：项目级阈值缺省 1 MiB",
+        )
         self.assertNotIn("kind", record, "A17：kind 退役，不得写进 record.json")
         # 最小根页：有 page.json/index.md，但没有 v0 逻辑子树模板
         self.assertTrue((project_root / "page.json").is_file())

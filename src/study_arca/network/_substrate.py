@@ -22,6 +22,8 @@ from arca_wiki.adapters.filesystem import backend as wiki_backend
 from arca_wiki.adapters.filesystem.errors import AdapterRejected
 
 from ..refs import SpaceRef
+from .. import managed_write
+from ..large_text import LargeTextError
 from .errors import NetworkError
 
 
@@ -100,6 +102,10 @@ def write_file(
     )
     digest = hashlib.sha256(payload).hexdigest()
     try:
+        plan = managed_write.plan_write(space.root, relative, filename, payload)
+    except LargeTextError as exc:
+        raise NetworkError(str(exc)) from exc
+    try:
         model, _receipt = wiki_commands.apply_command(
             model,
             wiki_commands.PutFile(
@@ -109,6 +115,7 @@ def write_file(
                 size=len(payload),
                 sha256=digest,
                 file_id=record.file_id if record is not None else mint_id("file"),
+                storage=plan.storage,
             ),
         )
     except CommandRejected as exc:

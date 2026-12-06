@@ -27,6 +27,8 @@ from arca_wiki.core.errors import CommandRejected
 from arca_wiki.core.space import commands as wiki_commands
 
 from .. import refs
+from .. import managed_write
+from ..large_text import LargeTextError
 from ..templates.parts import PART_RE
 from . import _substrate
 from .errors import CardError
@@ -550,6 +552,10 @@ def write_card(entity: Any, card: Mapping[str, Any]) -> Path:
             f"实体根页没有 {kind.card_filename} 文件记录：{entity.entity_id}"
         )
     try:
+        plan = managed_write.plan_write(space.root, rel, kind.card_filename, payload)
+    except LargeTextError as exc:
+        raise CardError(str(exc)) from exc
+    try:
         model, _receipt = wiki_commands.apply_command(
             model,
             wiki_commands.PutFile(
@@ -559,6 +565,7 @@ def write_card(entity: Any, card: Mapping[str, Any]) -> Path:
                 size=len(payload),
                 sha256=hashlib.sha256(payload).hexdigest(),
                 file_id=record.file_id,
+                storage=plan.storage,
             ),
         )
     except CommandRejected as exc:

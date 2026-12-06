@@ -40,8 +40,12 @@ from typing import Any, Iterable
 
 from arca_wiki.core.identity.ids import mint_id
 from arca_wiki.core.space import commands as wiki_commands
+from arca_wiki.adapters.filesystem import layout as wiki_layout
+from arca_wiki.adapters.filesystem import objects as wiki_objects
 
 from .. import refs
+from .. import managed_write
+from ..large_text import LargeTextError
 from ..entity import _substrate
 from ..entity.errors import SessionError
 from .alias import FILENAME as ALIAS_FILENAME
@@ -241,6 +245,8 @@ def _file_record(model: Any, *, page_id: str, filename: str) -> Any | None:
 def _apply_put_file(
     model: Any,
     *,
+    space_root: str | Path,
+    page_rel: str,
     page_id: str,
     filename: str,
     payload: bytes,
@@ -249,6 +255,10 @@ def _apply_put_file(
     existing = _file_record(model, page_id=page_id, filename=filename)
     file_id = existing.file_id if existing is not None else mint_id("file")
     digest = _sha256_bytes(payload)
+    try:
+        plan = managed_write.plan_write(space_root, page_rel, filename, payload)
+    except LargeTextError as exc:
+        raise FoldError(str(exc)) from exc
     model, _receipt = wiki_commands.apply_command(
         model,
         wiki_commands.PutFile(
@@ -258,6 +268,7 @@ def _apply_put_file(
             size=len(payload),
             sha256=digest,
             file_id=file_id,
+            storage=plan.storage,
         ),
     )
     return model, file_id, digest
@@ -348,6 +359,14 @@ def _alias_payload_without_fold(
     return payload, changed
 
 
+def _preserved_entry(space: refs.SpaceRef, page_rel: str, filename: str) -> Any:
+    try:
+        entries, _ = wiki_layout.read_manifest(str(space.root), page_rel)
+    except Exception:  # noqa: BLE001 - 读不出 manifest 时按「无对象」处理
+        return None
+    return next((item for item in entries if Path(item.path).name == filename), None)
+
+
 def _read_physical(
     space: refs.SpaceRef, page_paths: dict[str, str], *, page_id: str, filename: str
 ) -> bytes:
@@ -355,6 +374,15 @@ def _read_physical(
     if page_rel is None:
         raise FoldError(f"页 {page_id} 没有物理落点（Page 树与目录映射不一致）")
     path = space.root / page_rel / "files" / filename
+    if path.is_file():
+        return path.read_bytes()
+    # M2：二进制 preserved 走 Page 对象区，没有物化副本
+    entry = _preserved_entry(space, page_rel, filename)
+    if entry is not None and entry.uses_objects:
+        try:
+            return wiki_objects.get(str(space.root), page_rel, entry.sha256)
+        except Exception as exc:  # noqa: BLE001
+            raise FoldError(f"读取对象失败（{entry.sha256[:12]}…）：{exc}") from exc
     try:
         return path.read_bytes()
     except OSError as exc:
@@ -370,7 +398,15 @@ def _unlink_physical(
     path = space.root / page_rel / "files" / filename
     try:
         os.unlink(path)
+        return None
     except FileNotFoundError:
+        entry = _preserved_entry(space, page_rel, filename)
+        if entry is not None and entry.uses_objects:
+            try:
+                wiki_objects.remove(str(space.root), page_rel, entry.sha256)
+            except Exception as exc:  # noqa: BLE001
+                return f"unlink-failed:{exc}"
+            return None
         return None
     except OSError as exc:
         return f"unlink-failed:{exc}"
@@ -423,6 +459,7 @@ def fold_preserved(
     report_rows: list[dict[str, Any]] = []
     ids_to_remove: list[str] = []
     files_to_unlink: list[tuple[str, str, str]] = []
+    objects_to_remove: list[tuple[str, str]] = []
 
     for project in projects:
         record = refs.read_project_record(project.root)
@@ -580,12 +617,11 @@ def fold_preserved(
             if not dry_run:
                 ids_to_remove.extend((zip_record.file_id, manifest_record.file_id))
                 project_removals.extend((zip_record.file_id, manifest_record.file_id))
-                files_to_unlink.extend(
-                    (
-                        (root_page, zip_record.filename, "zip"),
-                        (root_page, manifest_name, "manifest"),
-                    )
-                )
+                if getattr(zip_record, "storage", "") == "objects":
+                    objects_to_remove.append((page_paths.get(root_page, ""), zip_record.sha256))
+                else:
+                    files_to_unlink.append((root_page, zip_record.filename, "zip"))
+                files_to_unlink.append((root_page, manifest_name, "manifest"))
 
 
         merged = dict(existing_entries)
@@ -615,6 +651,8 @@ def fold_preserved(
                 if not dry_run:
                     model, _ledger_id, _digest = _apply_put_file(
                         model,
+                        space_root=space.root,
+                        page_rel=page_paths.get(root_page, ""),
                         page_id=root_page,
                         filename=FOLD_FILENAME,
                         payload=payload,
@@ -660,6 +698,8 @@ def fold_preserved(
                     if not dry_run:
                         model, alias_id, _digest = _apply_put_file(
                             model,
+                            space_root=space.root,
+                            page_rel=page_paths.get(root_page, ""),
                             page_id=root_page,
                             filename=ALIAS_FILENAME,
                             payload=annotated,
@@ -687,6 +727,11 @@ def fold_preserved(
             )
             if problem:
                 unlink_errors.append(f"{filename}:{problem}")
+        for page_rel, sha256 in objects_to_remove:
+            try:
+                wiki_objects.remove(str(space.root), page_rel, sha256)
+            except Exception as exc:  # noqa: BLE001
+                unlink_errors.append(f"objects/{sha256[:12]}:{exc}")
         if unlink_errors:
             actions.append(
                 {
@@ -957,6 +1002,8 @@ def _clear_fold_registration(
             if count:
                 model, alias_id, _digest = _apply_put_file(
                     model,
+                    space_root=space.root,
+                    page_rel=page_paths.get(root_page, ""),
                     page_id=root_page,
                     filename=ALIAS_FILENAME,
                     payload=cleaned,

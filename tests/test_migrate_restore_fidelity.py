@@ -17,12 +17,15 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import zipfile
+from pathlib import Path
 
 from session_support import SessionWorkspaceTest
 
 from study_arca.entity import _substrate
+from arca_wiki.adapters.filesystem import objects as wiki_objects
 from study_arca.migrate.alias import register_alias
 from study_arca.migrate.fold import (
     FOLD_FILENAME,
@@ -31,6 +34,19 @@ from study_arca.migrate.fold import (
     restore_preserved,
 )
 from study_arca.migrate.preserve import preserve_tree
+
+
+def _record_bytes(space_ref, filename: str) -> bytes:
+    """按文件名取受管 File 的权威字节（objects → 对象区；text → 物化视图）。"""
+
+    model, page_paths = _substrate.load_model(space_ref)
+    record = next((item for item in model.files.values() if item.filename == filename), None)
+    if record is None:
+        raise AssertionError(f"模型里没有文件：{filename}")
+    page_rel = page_paths[record.owner_page_id]
+    if record.storage == "objects":
+        return wiki_objects.get(str(space_ref.root), page_rel, record.sha256)
+    return (space_ref.root / page_rel / "files" / record.path).read_bytes()
 
 
 def _archive_sha(path) -> str:
@@ -65,7 +81,7 @@ class IncludeRestoreFidelityTests(SessionWorkspaceTest):
             self.preserved["file_id"],
             kind="preserved",
         )
-        self.archive = self.project_root / "files" / self.preserved["archive"]
+        self.archive = Path(self.preserved["archive_path"])
         self.manifest = self.project_root / "files" / self.preserved["manifest"]
 
     def _ledger_entry(self) -> dict:
@@ -90,7 +106,8 @@ class IncludeRestoreFidelityTests(SessionWorkspaceTest):
         assert entry["sha256"] == self.preserved["sha256"]
 
     def test_restore_rebuilds_subset_tree_byte_faithful(self):
-        original_sha = _archive_sha(self.archive)
+        original = _record_bytes(self.project.space_ref, self.preserved["archive"])
+        original_sha = hashlib.sha256(original).hexdigest()
         fold_preserved(self.project.space_ref)
         assert not self.archive.exists()
 
@@ -99,8 +116,9 @@ class IncludeRestoreFidelityTests(SessionWorkspaceTest):
         )
         assert restored["status"] == "restored", restored
         # 验收：恢复后的 zip sha 必须等于迁移时原 sha
-        assert _archive_sha(self.archive) == original_sha
-        with zipfile.ZipFile(self.archive) as archive:
+        restored_bytes = _record_bytes(self.project.space_ref, self.preserved["archive"])
+        assert hashlib.sha256(restored_bytes).hexdigest() == original_sha
+        with zipfile.ZipFile(io.BytesIO(restored_bytes)) as archive:
             assert archive.namelist() == ["cycle.json"]
 
 
@@ -161,7 +179,8 @@ class LegacyLedgerCompatTests(SessionWorkspaceTest):
         assert actions["v0-cycle-records"]["status"] == "sha-mismatch"
         assert actions["v0-full-reference"]["status"] == "restored"
         # 允许重建字节存在，但 sha 不是迁移时子集 sha（不静默接受）
-        assert _archive_sha(self.subset_archive) == self.full["sha256"]
-        assert _archive_sha(self.subset_archive) != self.subset["sha256"]
+        rebuilt = _record_bytes(self.project.space_ref, self.subset["archive"])
+        assert hashlib.sha256(rebuilt).hexdigest() == self.full["sha256"]
+        assert hashlib.sha256(rebuilt).hexdigest() != self.subset["sha256"]
         # 有任一棵不符 → 保留折叠登记，便于人工处置
         assert load_fold_ledger(self.project_root) is not None

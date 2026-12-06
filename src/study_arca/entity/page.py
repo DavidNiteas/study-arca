@@ -27,6 +27,7 @@ from . import _substrate, card as card_mod
 from .features import anchored_parts
 from .kinds import BODY_PART
 from .errors import SessionError
+from .. import managed_write
 
 
 MEDIA_TYPES = {
@@ -344,7 +345,10 @@ def attach_file(
         raise SessionError(
             f"挂载页没有物理落点：{target_page}（Page 树与目录映射不一致）"
         )
-    stored = _substrate.put_file(
+
+    # 保存时闸门（M2）：分类在**任何写入之前**完成；blob 落对象区、large_text 未注册即拒。
+    # 由 managed_write 单一入口决策（调用方不得自行指定 storage）。
+    stored = managed_write.put_managed_file(
         space,
         page_id=target_page,
         filename=filename,
@@ -353,6 +357,19 @@ def attach_file(
     )
     file_id = stored["file_id"]
     digest = stored["sha256"]
+    if stored.get("storage") == "objects":
+        # objects 条目只在对象区：回执 path 指向权威对象
+        authoritative = (
+            space.root
+            / page_rel
+            / "files"
+            / "objects"
+            / digest[:2]
+            / digest[2:4]
+            / digest
+        )
+    else:
+        authoritative = space.root / page_rel / "files" / filename
 
     registration = _register_material(
         target,
@@ -373,8 +390,10 @@ def attach_file(
         "page_id": target_page,
 
 
-        "path": str(space.root / page_rel / "files" / filename),
+        "path": str(authoritative),
         "updated": stored["updated"],
+        "storage": stored.get("storage", "text"),
+        "classification": stored.get("classification"),
         "materials_registered": registration["registered"],
         "materials_registration": registration,
     }

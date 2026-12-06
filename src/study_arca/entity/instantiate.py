@@ -31,6 +31,8 @@ from arca_wiki.core.identity.ids import mint_id
 from arca_wiki.core.space import commands as wiki_commands
 
 from .. import refs
+from .. import managed_write
+from ..large_text import LargeTextError
 from ..refs import EntityRef, ProjectRef, SessionRef
 from ..templates import template as template_mod
 from . import _substrate, card as card_mod, kinds
@@ -554,6 +556,12 @@ def instantiate(
     payload_bytes = card_mod.card_bytes(card, kind)
     file_id = mint_id("file")
     try:
+        plan = managed_write.plan_write(
+            space.root, page_paths.get(root_page_id, ""), kind.card_filename, payload_bytes
+        )
+    except LargeTextError as exc:
+        raise NarrativeError(str(exc)) from exc
+    try:
         model, _receipt = wiki_commands.apply_command(
             model,
             wiki_commands.PutFile(
@@ -563,6 +571,7 @@ def instantiate(
                 size=len(payload_bytes),
                 sha256=hashlib.sha256(payload_bytes).hexdigest(),
                 file_id=file_id,
+                storage=plan.storage,
             ),
         )
     except CommandRejected as exc:

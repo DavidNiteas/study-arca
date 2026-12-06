@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from session_support import SessionWorkspaceTest
 
@@ -47,7 +48,7 @@ class PreservedFoldTests(SessionWorkspaceTest):
             self.preserved["file_id"],
             kind="preserved",
         )
-        self.archive = self.project_root / "files" / self.preserved["archive"]
+        self.archive = Path(self.preserved["archive_path"])
         self.manifest = self.project_root / "files" / self.preserved["manifest"]
         assert self.archive.is_file() and self.manifest.is_file()
 

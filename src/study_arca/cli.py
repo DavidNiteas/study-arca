@@ -325,11 +325,54 @@ def cmd_project(args) -> int:
                     print(line)
             _emit(result)
             return 0
+        elif args.action == "large-text":
+            from . import large_text
+
+            if not args.space_ref:
+                raise ProjectError("project large-text 需要 <path>（项目内相对路径或文件）")
+            payload = large_text.register(
+                args.space_ref,
+                reason=args.reason or "",
+                project=getattr(args, "project_root", None),
+                sha256=getattr(args, "sha256", None),
+                size=getattr(args, "size", None),
+            )
         else:
             raise ProjectError(f"未知 project 操作：{args.action}")
     except (arca_ops.ArcaError, RefError, SessionError) as exc:
         raise ProjectError(str(exc)) from exc
     _emit(payload)
+    return 0
+
+
+def cmd_file(args) -> int:
+    """`sa file restore`：按 manifest 声明摘要把输入字节写回 Page 对象区。"""
+
+    from . import refs
+    from .entity import _substrate
+
+    if args.action != "restore":
+        raise ProjectError(f"未知 file 操作：{args.action}")
+    input_path = Path(args.input)
+    if not input_path.is_file():
+        raise ProjectError(f"--input 不是文件：{input_path}")
+    if args.target:
+        target = Path(args.target)
+        if (target / "record.json").is_file():
+            space = refs.resolve_project(target).space_ref
+        else:
+            space = refs.resolve_space(str(target))
+    else:
+        space = refs.find_ancestor_space(input_path.parent) or refs.find_ancestor_space()
+        if space is None:
+            raise ProjectError("无法从 --input/当前目录推断 Space；请显式给 <space|project>")
+    result = _substrate.restore_object(
+        space,
+        page_id=args.page,
+        file_id=args.file,
+        payload=input_path.read_bytes(),
+    )
+    _emit({"status": "committed", "command": "file restore", **result})
     return 0
 
 
@@ -1311,8 +1354,13 @@ def cmd_report(args) -> int:
     if args.action == "build":
         for output_format in args.format:
             outputs = build_report_output(project, args.id, output_format)
-            for kind, path in outputs.items():
-                print(f"{output_format}.{kind}: {path}")
+            for kind, value in outputs.items():
+                display = (
+                    value.get("object_path") or value.get("file_id")
+                    if isinstance(value, dict)
+                    else value
+                )
+                print(f"{output_format}.{kind}: {display}")
         return 0
     if args.action == "register":
         for output_format in args.format:
@@ -2025,12 +2073,12 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "项目：new 建最小根页 + record.json，list 列出，index 刷新 Space 根页登记索引，"
             "view 刷新项目根页实体清单（--space 输出 Space 级业务汇总，只读），check 项目级体检，"
-            "coverage 收编覆盖矩阵（只读）"
+            "coverage 收编覆盖矩阵（只读），large-text 登记超阈值文本"
         ),
     )
     project.add_argument(
         "action",
-        choices=["new", "list", "index", "view", "check", "coverage", "reconcile"],
+        choices=["new", "list", "index", "view", "check", "coverage", "reconcile", "large-text"],
     )
     project.add_argument(
         "space_ref",
@@ -2073,6 +2121,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="`project reconcile --all`：确认范围内全部 drifted/unendorsed 页",
     )
     project.add_argument(
+        "--reason",
+        default=None,
+        help="`project large-text`：人写说明（为什么允许这段超阈值文本进 git）",
+    )
+    project.add_argument(
+        "--project",
+        dest="project_root",
+        default=None,
+        help="`project large-text`：项目根（缺省从 <path> 向上推断）",
+    )
+    project.add_argument(
+        "--sha256",
+        default=None,
+        help="`project large-text`：预登记（文件尚未落地）时的字节摘要",
+    )
+    project.add_argument(
+        "--size",
+        type=int,
+        default=None,
+        help="`project large-text`：预登记时的字节数",
+    )
+    project.add_argument(
         "--page",
         dest="pages",
         action="append",
@@ -2087,6 +2157,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="`project reconcile --json`：只输出机器可读 JSON（不打印人读清单）",
     )
     project.set_defaults(func=cmd_project)
+
+    file_parser = sub.add_parser(
+        "file", help="文件对象维护：restore 从输入字节恢复 Page 自持对象"
+    )
+    file_parser.add_argument("action", choices=["restore"])
+    file_parser.add_argument(
+        "target", nargs="?", default=None, help="Space 目录/短名或项目目录（省略则自 input 向上推断）"
+    )
+    file_parser.add_argument("--page", required=True, help="PageId")
+    file_parser.add_argument("--file", required=True, help="FileId")
+    file_parser.add_argument("--input", required=True, help="用于恢复的输入文件（字节须匹配 manifest 声明）")
+    file_parser.set_defaults(func=cmd_file)
 
     migrate = sub.add_parser(
         "migrate",
@@ -2485,7 +2567,6 @@ def build_parser() -> argparse.ArgumentParser:
     program.add_argument("--require-cloneable", action="store_true")
     program.add_argument("--output")
     program.add_argument("--json", action="store_true")
-    program.add_argument("--no-git", action="store_true")
     program.add_argument("--allow-existing", action="store_true")
     program.add_argument("--force", action="store_true")
     program.set_defaults(func=cmd_program)

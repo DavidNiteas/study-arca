@@ -26,6 +26,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from . import refs
+from . import managed_write
 from .project import ProjectError, load_json, save_json
 
 
@@ -34,6 +35,12 @@ REPORT_MANIFEST_SCHEMA = "sa.report-artifacts/1"
 DOCUMENT_SCHEMA = "sa.document/1"
 PROJECT_SCHEMA = "sa.project/1"
 REPORT_FORMATS = {"docx", "html", "pptx"}
+#: 版本化交付物（blob → Page 对象区）的媒体类型与逻辑名后缀
+DELIVERABLE_SUFFIX = {"docx": ".docx", "pptx": ".pptx"}
+DELIVERABLE_MEDIA_TYPE = {
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
 
 LEGACY_SOURCE_KINDS = {"snapshot", "material", "reference", "design_artifact", "alignment"}
 
@@ -118,6 +125,110 @@ def _workspace(project: Path) -> dict:
         "kind": "synthesis",
         "id": meta["id"],
         "name": meta.get("name") or meta["id"],
+    }
+
+
+def _v1_page_context(project: Path) -> tuple["refs.SpaceRef", str] | None:
+    """v1 项目的 Page 上下文：`(space_ref, root_page_id)`；非 v1 项目返回 `None`。
+
+    报告是项目级产物，版本化交付物挂到**项目根页**的对象区（`record.json` 的
+    `root_page_id`）。没有根页（缺字段 / 根页不可解析）时按「无 Page 上下文」拒绝，
+    绝不退回写 git 可见路径。
+    """
+
+    record_file = project / "record.json"
+    if not record_file.is_file():
+        return None
+    record = load_json(record_file, None)
+    if not isinstance(record, dict) or record.get("schema") != PROJECT_SCHEMA:
+        return None
+    root_page_id = record.get("root_page_id")
+    if not isinstance(root_page_id, str) or not root_page_id.strip():
+        raise ProjectError(
+            "报告需归属于 session/page 才能版本化交付物：record.json 缺少 root_page_id"
+        )
+    space_ref = refs.find_ancestor_space(project)
+    if space_ref is None:
+        raise ProjectError(
+            "报告需归属于 session/page 才能版本化交付物：无法从项目定位 Space"
+        )
+    return space_ref, root_page_id
+
+
+def _object_path(project: Path, sha256: str) -> Path:
+    """项目根页对象区路径（root page dir == project root）。"""
+
+    return project / "files" / "objects" / sha256[:2] / sha256[2:4] / sha256
+
+
+def _ensure_report_gitignore(project: Path) -> None:
+    """派生件不进 git：对会 git 化的项目增量维护 `.gitignore`。"""
+
+    if not ((project / ".git").exists() or (project / "record.json").is_file()):
+        return
+    from . import version_control
+
+    version_control.ensure_gitignore(project)
+
+
+def _artifact_bytes(project: Path, artifact: dict) -> bytes:
+    """按 artifact 登记取权威字节：objects → 对象区；text → 物化文件。"""
+
+    if artifact.get("storage") == "objects" or artifact.get("file_id"):
+        sha256 = str(artifact.get("sha256") or "")
+        path = _object_path(project, sha256)
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise ProjectError(f"报告对象不可读：{sha256[:12]}…（{exc}）") from exc
+        if hashlib.sha256(data).hexdigest() != sha256:
+            raise ProjectError(f"报告对象哈希不一致：{sha256[:12]}…")
+        return data
+    relative = artifact.get("path")
+    if not isinstance(relative, str) or not relative:
+        raise ProjectError("报告 artifact 缺少 path/file_id")
+    path = (project / relative).resolve()
+    if not path.is_relative_to(project) or not path.is_file():
+        raise ProjectError(f"报告 artifact 文件不存在或越出工作区：{relative}")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != artifact.get("sha256"):
+        raise ProjectError(f"报告 artifact 哈希不一致：{relative}")
+    return data
+
+
+def _publish_deliverable(
+    project: Path,
+    *,
+    filename: str,
+    payload: bytes,
+    media_type: str,
+) -> dict:
+    """把版本化交付物写进项目根页对象区（v1）；无 Page 上下文即拒绝。"""
+
+    context = _v1_page_context(project)
+    if context is None:
+        raise ProjectError(
+            "报告需归属于 session/page 才能版本化交付物（当前工作区不是 v1 项目）"
+        )
+    space_ref, root_page_id = context
+    result = managed_write.put_managed_file(
+        space_ref,
+        page_id=root_page_id,
+        filename=filename,
+        payload=payload,
+        media_type=media_type,
+    )
+    if result.get("storage") != "objects":
+        raise ProjectError(
+            f"报告交付物未进入对象区（分类为 {result.get('storage')!r}）：{filename}"
+        )
+    return {
+        "storage": "objects",
+        "file_id": result["file_id"],
+        "filename": filename,
+        "sha256": result["sha256"],
+        "bytes": result["size"],
+        "object_path": _object_path(project, result["sha256"]).as_posix(),
     }
 
 
@@ -248,16 +359,31 @@ def _upsert_artifact(
     *,
     artifact_id: str,
     kind: str,
-    path: Path,
+    path: Path | None = None,
     format_name: str | None = None,
+    deliverable: dict | None = None,
 ) -> dict:
     manifest = _load_manifest(project, report_id)
-    entry = {
-        "id": artifact_id,
-        "kind": kind,
-        "path": _artifact_relative(project, path),
-        "sha256": _digest_file(path),
-    }
+    if deliverable is not None:
+        # 版本化交付物：只登记 file_id + manifest 逻辑名 + 声明摘要，不记物化路径
+        entry = {
+            "id": artifact_id,
+            "kind": kind,
+            "storage": deliverable["storage"],
+            "file_id": deliverable["file_id"],
+            "filename": deliverable["filename"],
+            "sha256": deliverable["sha256"],
+            "bytes": deliverable["bytes"],
+        }
+    else:
+        if path is None:
+            raise ProjectError(f"artifact 缺少落点：{artifact_id}")
+        entry = {
+            "id": artifact_id,
+            "kind": kind,
+            "path": _artifact_relative(project, path),
+            "sha256": _digest_file(path),
+        }
     if format_name:
         entry["format"] = format_name
     artifacts = [
@@ -504,7 +630,11 @@ def _resolve_v1_material(
     if entry is None:
         return None, [f"source {source_id} 引用了 session 未登记的材料：{filename}"]
     declared = str(entry.get("path") or "")
-    file_path = directory / "files" / declared
+    if entry.get("storage") == "objects":
+        # objects 条目只在 Page 自持对象区，没有物化副本
+        file_path = _object_path(directory, str(entry.get("sha256") or ""))
+    else:
+        file_path = directory / "files" / declared
     if not file_path.is_file():
         return None, [f"source {source_id} 的材料文件不存在：{file_path}"]
     actual = _digest_file(file_path)
@@ -968,11 +1098,17 @@ def validate_report(project: Path | str, report_id: str) -> list[str]:
             errors.append(mark + ".id 非法或重复")
         else:
             artifact_ids.add(artifact_id)
-        path = project / str(artifact.get("path", ""))
-        if not path.resolve().is_relative_to(project) or not path.is_file():
-            errors.append(mark + ".path 不存在或越出工作区")
-        elif artifact.get("sha256") != _digest_file(path):
-            errors.append(mark + ".sha256 不一致")
+        if artifact.get("storage") == "objects" or artifact.get("file_id"):
+            try:
+                _artifact_bytes(project, artifact)
+            except ProjectError as exc:
+                errors.append(mark + f".对象不可用：{exc}")
+        else:
+            path = project / str(artifact.get("path", ""))
+            if not path.resolve().is_relative_to(project) or not path.is_file():
+                errors.append(mark + ".path 不存在或越出工作区")
+            elif artifact.get("sha256") != _digest_file(path):
+                errors.append(mark + ".sha256 不一致")
     doc_path = document_path(project, report_id)
     if doc_path.is_file():
         doc = json.loads(doc_path.read_text(encoding="utf-8-sig"))
@@ -1055,18 +1191,67 @@ def _build_docx_or_html(
         format_name=output_format,
     )
     suffix = ".docx" if output_format == "docx" else ".html"
-    artifact_file = report_dir(project, report_id) / "artifacts" / f"report{suffix}"
-    artifact_file.parent.mkdir(parents=True, exist_ok=True)
-    built = build_report(project, format_plan, artifact_file)
-    _upsert_artifact(
+    artifact_id = f"{report_id}-{output_format}"
+    if output_format == "html":
+        # HTML 是派生件（可再生）：落报告 artifacts（v1 由 .gitignore 排除）
+        artifact_file = report_dir(project, report_id) / "artifacts" / f"report{suffix}"
+        artifact_file.parent.mkdir(parents=True, exist_ok=True)
+        built = build_report(project, format_plan, artifact_file)
+        _upsert_artifact(
+            project,
+            report_id,
+            artifact_id=artifact_id,
+            kind="output",
+            path=built,
+            format_name=output_format,
+        )
+        return {"plan": plan_file, "artifact": built}
+
+    if _v1_page_context(project) is None:
+        # 非 v1（legacy/synthesis）：维持物化落盘（历史口径，不由版本链接管）
+        artifact_file = report_dir(project, report_id) / "artifacts" / f"report{suffix}"
+        artifact_file.parent.mkdir(parents=True, exist_ok=True)
+        built = build_report(project, format_plan, artifact_file)
+        _upsert_artifact(
+            project,
+            report_id,
+            artifact_id=artifact_id,
+            kind="output",
+            path=built,
+            format_name=output_format,
+        )
+        return {"plan": plan_file, "artifact": built}
+
+    # v1：DOCX 属于版本化交付物 → blob 进 Page 对象区，不落 git 可见路径
+    _ensure_report_gitignore(project)
+    build_dir = project / ".arca" / "tmp" / "report" / report_id
+    build_dir.mkdir(parents=True, exist_ok=True)
+    temp_file = build_dir / f"{report_id}-{output_format}{suffix}"
+    try:
+        build_report(project, format_plan, temp_file)
+        payload = temp_file.read_bytes()
+    finally:
+        temp_file.unlink(missing_ok=True)
+    deliverable = _publish_deliverable(
+        project,
+        filename=f"{artifact_id}{suffix}",
+        payload=payload,
+        media_type=DELIVERABLE_MEDIA_TYPE[output_format],
+    )
+    built = _upsert_artifact(
         project,
         report_id,
-        artifact_id=f"{report_id}-{output_format}",
+        artifact_id=artifact_id,
         kind="output",
-        path=built,
         format_name=output_format,
+        deliverable=deliverable,
     )
-    return {"plan": plan_file, "artifact": built}
+    return {
+        "plan": plan_file,
+        "artifact": built,
+        "object_path": deliverable["object_path"],
+        "file_id": deliverable["file_id"],
+    }
 
 
 def _block_text(block: dict) -> str:
@@ -1284,21 +1469,56 @@ def _build_pptx(project: Path, report_id: str, plan: dict, document_file: Path) 
         path=layout_file,
         format_name="pptx",
     )
-    artifact_file = report_dir(project, report_id) / "artifacts" / "report.pptx"
-    artifact_file.parent.mkdir(parents=True, exist_ok=True)
-    built = build_pptx(project, deck_plan, render_layout, artifact_file)
-    _upsert_artifact(
+    artifact_id = f"{report_id}-pptx"
+    if _v1_page_context(project) is None:
+        # 非 v1（legacy/synthesis）：维持物化落盘（历史口径）
+        artifact_file = report_dir(project, report_id) / "artifacts" / "report.pptx"
+        artifact_file.parent.mkdir(parents=True, exist_ok=True)
+        built = build_pptx(project, deck_plan, render_layout, artifact_file)
+        _upsert_artifact(
+            project,
+            report_id,
+            artifact_id=artifact_id,
+            kind="output",
+            path=built,
+            format_name="pptx",
+        )
+        return {
+            "plan": plan_file,
+            "layout": layout_file,
+            "artifact": built,
+        }
+
+    # v1：PPTX 属于版本化交付物 → blob 进 Page 对象区
+    _ensure_report_gitignore(project)
+    build_dir = project / ".arca" / "tmp" / "report" / report_id
+    build_dir.mkdir(parents=True, exist_ok=True)
+    temp_file = build_dir / f"{report_id}-pptx.pptx"
+    try:
+        build_pptx(project, deck_plan, render_layout, temp_file)
+        payload = temp_file.read_bytes()
+    finally:
+        temp_file.unlink(missing_ok=True)
+    deliverable = _publish_deliverable(
+        project,
+        filename=f"{artifact_id}.pptx",
+        payload=payload,
+        media_type=DELIVERABLE_MEDIA_TYPE["pptx"],
+    )
+    built = _upsert_artifact(
         project,
         report_id,
-        artifact_id=f"{report_id}-pptx",
+        artifact_id=artifact_id,
         kind="output",
-        path=built,
         format_name="pptx",
+        deliverable=deliverable,
     )
     return {
         "plan": plan_file,
         "layout": layout_file,
         "artifact": built,
+        "object_path": deliverable["object_path"],
+        "file_id": deliverable["file_id"],
     }
 
 
@@ -1363,9 +1583,12 @@ def register_report_output(
         if not source.is_file() or not source.is_relative_to(project):
             raise ProjectError("report preview 必须是工作区内文件")
         destination = report_dir(project, report_id) / "previews" / source.name
+        preview_bytes = source.read_bytes()
+        # 派生件（可再生）：进报告 previews/，由 .gitignore 排除（v1 / git 项目）
+        _ensure_report_gitignore(project)
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.resolve() != source:
-            destination.write_bytes(source.read_bytes())
+            destination.write_bytes(preview_bytes)
         preview_id = f"{report_id}-{output_format}-preview"
         _upsert_artifact(
             project,
@@ -1406,6 +1629,14 @@ def register_report_output(
     }
     if layout_id:
         record["layout"] = layout_id
+    output_artifact = next(
+        (item for item in manifest.get("artifacts", []) if item.get("id") == artifact_id),
+        {},
+    )
+    if output_artifact.get("storage") == "objects":
+        # 版本化交付物：登记表记 file_id + manifest 逻辑名，不记物化路径
+        record["file_id"] = output_artifact["file_id"]
+        record["filename"] = output_artifact["filename"]
     apply_records(project, record)
     return output_id
 
@@ -1422,15 +1653,18 @@ def report_artifact_index(project: Path | str) -> dict[str, dict]:
             artifact_id = artifact["id"]
             if artifact_id in index:
                 raise ProjectError(f"报告 artifact ID 重复：{artifact_id}")
-            if not isinstance(artifact.get("path"), str) or not isinstance(
-                artifact.get("sha256"), str
-            ):
+            if not isinstance(artifact.get("sha256"), str):
                 raise ProjectError(f"报告 artifact 字段不完整：{artifact_id}")
-            path = (project / artifact["path"]).resolve()
-            if not path.is_relative_to(project) or not path.is_file():
-                raise ProjectError(f"报告 artifact 文件不存在或越出工作区：{artifact_id}")
-            if _digest_file(path) != artifact["sha256"]:
-                raise ProjectError(f"报告 artifact 哈希不一致：{artifact_id}")
+            if artifact.get("storage") == "objects" or artifact.get("file_id"):
+                _artifact_bytes(project, artifact)
+            else:
+                if not isinstance(artifact.get("path"), str):
+                    raise ProjectError(f"报告 artifact 字段不完整：{artifact_id}")
+                path = (project / artifact["path"]).resolve()
+                if not path.is_relative_to(project) or not path.is_file():
+                    raise ProjectError(f"报告 artifact 文件不存在或越出工作区：{artifact_id}")
+                if _digest_file(path) != artifact["sha256"]:
+                    raise ProjectError(f"报告 artifact 哈希不一致：{artifact_id}")
             index[artifact_id] = {
                 **artifact,
                 "report": report_id,

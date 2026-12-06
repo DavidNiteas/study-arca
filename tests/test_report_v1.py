@@ -13,10 +13,11 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import Path
 
 from session_support import FIXED_DATE, SessionWorkspaceTest
@@ -179,6 +180,18 @@ class ReportV1Tests(SessionWorkspaceTest):
             for fmt in formats
         }
 
+    def _bytes_of(self, artifact: dict) -> bytes:
+        return reporting._artifact_bytes(self.project_root, artifact)
+
+    def _git(self, *args: str):
+        return subprocess.run(
+            ["git", "-C", str(self.project_root), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+
     # -- 落点与来源 --------------------------------------------------------
 
     def test_v1_report_workspace_lives_under_files(self):
@@ -261,8 +274,11 @@ class ReportV1Tests(SessionWorkspaceTest):
         if not DOCX_AVAILABLE:
             self.skipTest("python-docx not installed")
         self._write_plan()
-        built = self._build("docx")["docx"]["artifact"]
-        document = docx.Document(built)
+        artifact = self._build("docx")["docx"]["artifact"]
+        # v1 交付物：对象区登记，不是物化路径
+        self.assertEqual(artifact["storage"], "objects")
+        self.assertTrue(artifact["file_id"].startswith("file_"))
+        document = docx.Document(BytesIO(self._bytes_of(artifact)))
         texts = [paragraph.text for paragraph in document.paragraphs]
         self.assertIn("底座可用性阶段报告", texts)
         self.assertTrue(any("当前进展" in text for text in texts))
@@ -296,7 +312,9 @@ class ReportV1Tests(SessionWorkspaceTest):
             self.skipTest("python-pptx not installed")
         self._write_plan()
         outputs = self._build("pptx")["pptx"]
-        presentation = Presentation(outputs["artifact"])
+        artifact = outputs["artifact"]
+        self.assertEqual(artifact["storage"], "objects")
+        presentation = Presentation(BytesIO(self._bytes_of(artifact)))
         self.assertGreaterEqual(len(presentation.slides), 3)
         slide_texts = [
             "\n".join(shape.text for shape in slide.shapes if shape.has_text_frame)
@@ -314,7 +332,169 @@ class ReportV1Tests(SessionWorkspaceTest):
         ]
         self.assertIn("给出结论与依据", notes)
 
+    # -- 版本化交付物落位（v1-git） ----------------------------------------
+
+    def test_no_page_context_rejects_deliverable_without_visible_write(self):
+        from study_arca.project import ProjectError
+
+        record_file = self.project_root / "record.json"
+        record = json.loads(record_file.read_text(encoding="utf-8"))
+        record.pop("root_page_id", None)
+        record_file.write_text(json.dumps(record), encoding="utf-8")
+        with self.assertRaisesRegex(ProjectError, "session/page"):
+            reporting._publish_deliverable(
+                self.project_root,
+                filename="rpt-0001-docx.docx",
+                payload=b"PK\x03\x04",
+                media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        self.assertEqual(list(self.project_root.rglob("*.docx")), [])
+
+    def test_deliverables_live_in_objects_and_stay_out_of_git(self):
+        self._write_plan()
+        built: dict[str, dict] = {}
+        if DOCX_AVAILABLE:
+            built["docx"] = self._build("docx")["docx"]
+        if PPTX_AVAILABLE:
+            built["pptx"] = self._build("pptx")["pptx"]
+        self.assertTrue(built, "至少一个渲染器应可用")
+        manifest = json.loads(
+            (reporting.report_dir(self.project_root, self.report_id) / "manifest.json")
+            .read_text(encoding="utf-8")
+        )
+        index = {item["id"]: item for item in manifest["artifacts"]}
+        for fmt, output in built.items():
+            artifact = output["artifact"]
+            self.assertEqual(artifact["storage"], "objects")
+            self.assertTrue(artifact["file_id"])
+            self.assertNotIn("path", artifact, "版本化交付物不得登记物化路径")
+            entry = index[f"{self.report_id}-{fmt}"]
+            self.assertEqual(entry["file_id"], artifact["file_id"])
+            self.assertEqual(entry["filename"], f"{self.report_id}-{fmt}{'.docx' if fmt == 'docx' else '.pptx'}")
+            object_path = Path(output["object_path"])
+            self.assertTrue(object_path.is_file())
+            relative = object_path.relative_to(self.project_root).as_posix()
+            self.assertEqual(self._git("check-ignore", "-q", relative).returncode, 0, relative)
+            self.assertFalse(relative.startswith("files/report/"))
+        status = self._git("status", "--porcelain", "--untracked-files=all").stdout
+        self.assertNotIn(".docx", status)
+        self.assertNotIn(".pptx", status)
+        self.assertNotIn("files/objects", status)
+        self.assertNotIn("/plans/", status)
+        self.assertNotIn("/previews/", status)
+        self.assertNotIn("/artifacts/", status)
+        if "docx" in built:
+            output_id = reporting.register_report_output(
+                self.project_root, self.report_id, "docx"
+            )
+            data = json.loads(
+                registry_path(self.project_root).read_text(encoding="utf-8")
+            )
+            record = next(item for item in data["records"] if item["id"] == output_id)
+            self.assertEqual(record["file_id"], built["docx"]["artifact"]["file_id"])
+            self.assertEqual(record["filename"], built["docx"]["artifact"]["filename"])
+
+    def test_binary_preview_is_derived_usable_and_git_ignored(self):
+        if not PPTX_AVAILABLE:
+            self.skipTest("python-pptx not installed")
+        self._write_plan()
+        self._build("pptx")
+        preview = self.project_root / ".arca" / "tmp" / "contact-sheet.png"
+        preview.parent.mkdir(parents=True, exist_ok=True)
+        preview.write_bytes(b"\x89PNG\r\n\x1a\nbinary-preview")
+        reporting.register_report_output(
+            self.project_root, self.report_id, "pptx", preview=preview
+        )
+        destination = (
+            reporting.report_dir(self.project_root, self.report_id)
+            / "previews"
+            / "contact-sheet.png"
+        )
+        self.assertTrue(destination.is_file(), "二进制预览应可用（派生件，不拒绝）")
+        relative = destination.relative_to(self.project_root).as_posix()
+        self.assertEqual(self._git("check-ignore", "-q", relative).returncode, 0, relative)
+        status = self._git("status", "--porcelain", "--untracked-files=all").stdout
+        self.assertNotIn("contact-sheet.png", status)
+
+    def test_archive_zip_goes_to_objects(self):
+        root = reporting.report_dir(self.project_root, self.report_id)
+        artifacts = root / "artifacts"
+        artifacts.mkdir(parents=True, exist_ok=True)
+        (artifacts / "rpt-0001-technical-v0.1.pptx").write_bytes(b"old-v01")
+        (artifacts / "rpt-0001-technical-v1.0.pptx").write_bytes(b"release")
+        from study_arca.report_archive import (
+            create_report_archive,
+            verify_report_archive,
+        )
+
+        result = create_report_archive(
+            self.project_root,
+            self.report_id,
+            "v1.0",
+            apply=True,
+            keep_source=True,
+        )
+        entry = result["archive"]
+        self.assertEqual(entry["storage"], "objects")
+        object_path = (
+            self.project_root
+            / "files"
+            / "objects"
+            / entry["sha256"][:2]
+            / entry["sha256"][2:4]
+            / entry["sha256"]
+        )
+        self.assertTrue(object_path.is_file())
+        relative = object_path.relative_to(self.project_root).as_posix()
+        self.assertEqual(self._git("check-ignore", "-q", relative).returncode, 0, relative)
+        self.assertFalse(
+            (
+                self.project_root
+                / "archive"
+                / "reports"
+                / self.report_id
+                / "pre-v1.0-development.zip"
+            ).exists()
+        )
+        verified = verify_report_archive(self.project_root, self.report_id, "v1.0")
+        self.assertEqual(verified["archive"]["sha256"], entry["sha256"])
+        status = self._git("status", "--porcelain", "--untracked-files=all").stdout
+        self.assertNotIn(".zip", status)
+        self.assertNotIn("files/objects", status)
+
     # -- 登记 --------------------------------------------------------------
+
+    def test_cli_report_build_routes_deliverables_to_objects(self):
+        formats = [
+            fmt
+            for fmt, ok in (("docx", DOCX_AVAILABLE), ("pptx", PPTX_AVAILABLE))
+            if ok
+        ]
+        if not formats:
+            self.skipTest("no renderer installed")
+        self._write_plan()
+        with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()):
+            self.assertEqual(
+                main(
+                    [
+                        "report",
+                        "build",
+                        str(self.project_root),
+                        "--id",
+                        self.report_id,
+                        *[item for fmt in formats for item in ("--format", fmt)],
+                    ]
+                ),
+                0,
+            )
+        text = stdout.getvalue()
+        for fmt in formats:
+            self.assertIn(f"{fmt}.artifact:", text)
+            self.assertIn("files/objects", text)
+        status = self._git("status", "--porcelain", "--untracked-files=all").stdout
+        for fmt in formats:
+            self.assertNotIn(f".{fmt}", status)
+        self.assertNotIn("files/objects", status)
 
     def test_registers_into_files_outputs_registry_with_source_basis(self):
         self._write_plan()

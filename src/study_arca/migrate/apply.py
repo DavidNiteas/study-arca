@@ -48,6 +48,8 @@ from arca_wiki.core.space import commands as wiki_commands
 
 from .. import arca as arca_ops
 from .. import refs
+from .. import managed_write
+from ..large_text import LargeTextError
 from ..entity import _substrate
 from ..entity import card as card_mod
 from ..entity import instantiate as entity_instantiate
@@ -682,6 +684,12 @@ class _BatchWriter:
         target = file_id or (existing.file_id if existing is not None else mint_id("file"))
 
         try:
+            plan = managed_write.plan_write(
+                self.space.root, self.page_paths.get(page_id, ""), filename, payload
+            )
+        except LargeTextError as exc:
+            raise ApplyError(str(exc)) from exc
+        try:
             self.model, _receipt = wiki_commands.apply_command(
                 self.model,
                 wiki_commands.PutFile(
@@ -691,6 +699,7 @@ class _BatchWriter:
                     size=len(payload),
                     sha256=hashlib.sha256(payload).hexdigest(),
                     file_id=target,
+                    storage=plan.storage,
                 ),
             )
         except CommandRejected as exc:
