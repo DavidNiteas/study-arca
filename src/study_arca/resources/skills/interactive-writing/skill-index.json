@@ -1,0 +1,17 @@
+{
+  "schema": "forge.skill-index/1",
+  "skill_name": "interactive-writing",
+  "generated": false,
+  "topics": [
+    {
+      "id": "one-on-one",
+      "title": "双方变体：交替标记与相邻对",
+      "path": "topics/one-on-one.md"
+    },
+    {
+      "id": "multi-party",
+      "title": "多方变体：轮次、主持人与重档分界",
+      "path": "topics/multi-party.md"
+    }
+  ]
+}

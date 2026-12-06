@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "study-arca"
+version = "1.2.0"
+description = "Study Arca research workspace product: sessions, templates, evidence, narrative and migration CLI"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "study-arca-forge>=1.0,<2",
+    "study-arca-wiki>=1.0,<2",
+]
+
+[project.optional-dependencies]
+# 测试开发依赖（xdist 并行测试；新环境 pip install -e ".[dev]" 一次装齐）
+dev = ["pytest>=8", "pytest-xdist>=3.8"]
+# 安装期可选分组：pip install "study-arca[docx]"
+# 触发点见 src/study_arca/install.py 的 EXTRAS（分组名必须与此处一一对应）
+# 证据：docx_render.py import docx + PIL；deck.py / preview.py import pptx + PIL
+# render_powerpoint 另需 win32com（pywin32，仅 Windows）
+docx = ["python-docx>=1.1", "pillow>=10"]
+pptx = ["python-pptx>=0.6.23", "pillow>=10"]
+preview = ["python-pptx>=0.6.23", "pillow>=10", "pywin32>=306; sys_platform == 'win32'"]
+
+[project.scripts]
+sa = "study_arca.cli:main"
+study-arca = "study_arca.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/study_arca"]
+
+[tool.pytest.ini_options]
+# 测试套件已迁至联邦根（开发仓 tests-product/）；cwd=产品仓跑裸 pytest 即可。
+testpaths = ["../tests-product"]

@@ -1,0 +1,9 @@
+{
+  "schema": "sa.document/1",
+  "project": "{{ID}}",
+  "title": "{{TITLE}}",
+  "version": "1.0",
+  "as_of": "{{DATE}}",
+  "layers": ["fact", "inference", "option"],
+  "sections": []
+}
