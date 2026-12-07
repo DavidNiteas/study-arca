@@ -2,18 +2,18 @@
   "schema": "sa.release/2",
   "product": "study-arca",
   "version": "1.3.0",
-  "generated_at": "2026-12-07T15:08:23+08:00",
+  "generated_at": "2026-12-07T18:24:55+08:00",
   "development": {
     "repository": "study-arca-dev",
     "branch": "dev-niteas/main",
-    "commit": "5691f5efde177a8b9724aa0dc908eb62ddeb07a4"
+    "commit": "78d1795475ee63b0856bfa9e4bfc5d07656fe459"
   },
   "product_state": {
     "repository": "study-arca",
     "branch": "dev-niteas/main",
-    "commit": "c32862043d51591a1d9ed41f20e47b3baaff5b31"
+    "commit": "6a1ac74e5ff8c0869356e6686b88709867b253c5"
   },
-  "tree_sha256": "f294e5b0bdb3b5108cd8e743e508fc254d28dc61f3371d4357d698f224b423a6",
+  "tree_sha256": "766648b6517e35e767148b5ba09b0e55d0d7fcf93efcbb2622635b2682fb20c6",
   "files": {
     ".gitattributes": "53bd72599f9e8cbed776d070e723b4333192ca7b3a3a55c199f7a02f854b923b",
     ".gitignore": "daa9e6806aa5f80d7bfa3870b43ed9d2f74449d6da143403463249e5b391b390",
@@ -133,7 +133,7 @@
     "src/study_arca/resources/templates/builtin/stp-topic-survey.1.json": "d2d3350df621948ddb8759308709217cc04ba4ae29cd0467571b1ecd90044198",
     "src/study_arca/resources/templates/builtin/stp-topic.1.json": "1b706f7a2c4b9f8a41947c45699efbd39b2b779d1ca9e83ea30b76f659c113af",
     "src/study_arca/resources/templates/builtin/tst-task.1.json": "732af1a5b3f02a73851f04b01f3411fc788723d644af653566d016adef8d2a99",
-    "src/study_arca/resources/templates/builtin/vtl-view.1.json": "c3a773f9922544dd9849af3442bf2f1efbfb33ca97d1b9d9fc62ad9af4553ced",
+    "src/study_arca/resources/templates/builtin/vtl-view.1.json": "29d93ea87826d85cdaf14a2ac562abe22e42efa0d212427d47eb2e4016a520d5",
     "src/study_arca/resources/templates/dialect/README.md": "80e0b730ca8551321ad8edb98a374912118bfa4165a99651998764887d984626",
     "src/study_arca/resources/templates/dialect/dialect.json": "108a8f95cc376f481c5e8f1ae269266145db228fc267ed053de02cd981ef0d27",
     "src/study_arca/resources/templates/output/README.md": "092bb1b5a9e6f1b603cde0b93ae80f954ec9799305d44edd5dc13211bebb628e",
