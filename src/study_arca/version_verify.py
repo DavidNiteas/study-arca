@@ -16,11 +16,12 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from . import blob_policy, large_text, refs
 from .entity import _substrate
+from .version_control import is_objects_path
 
 SCHEMA = "sa.version-chain-verify/1"
 
@@ -62,14 +63,6 @@ def _index_bytes(root: Path, sha: str) -> bytes | None:
     return result.stdout
 
 
-def _is_objects_path(path: str) -> bool:
-    parts = PurePosixPath(path.replace("\\", "/")).parts
-    return any(
-        parts[index] == "files" and parts[index + 1] == "objects"
-        for index in range(len(parts) - 1)
-    )
-
-
 def _inspect_tracked(
     root: Path, registry: dict[str, str], threshold: int
 ) -> tuple[list[dict], list[str], list[dict], int]:
@@ -79,7 +72,7 @@ def _inspect_tracked(
     unregistered: list[dict] = []
     checked = 0
     for path in _tracked(root):
-        if _is_objects_path(path):
+        if is_objects_path(path):
             objects_tracked.append(path)
             continue
         mode_sha = entries.get(path)

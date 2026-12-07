@@ -5,10 +5,11 @@ git **强制启用、不可关闭**：`sa project new` / 迁移建项目都无�
 
 本模块只负责「把项目目录变成一个可提交的 git 仓库」这一层：
 
-- `.gitignore`（增量合并）：忽略 `<page>/files/objects/`（任意深度）与 `.arca/tmp/`；
-  **不**忽略 manifest / 卡 / 正文 / `record.json` / `.arca/large-text.json`；
-- `.arca/hooks/` 目录 + `core.hooksPath=.arca/hooks`（hook 本体在 M2-B；目录为空/缺
-  hook 时 git 会直接跳过，**不会让 commit 失败**）；
+- `.gitignore`（增量合并）：忽略 `<page>/files/objects/`（任意深度）、`.arca/tmp/`、
+  报告派生目录，以及 **`.arca/hooks/_runner.json`**（本机解释器/安装记录，不进 git）；
+  **不**忽略 manifest / 卡 / 正文 / `record.json` / `.arca/large-text.json` / `pre-commit`；
+- `.arca/hooks/` 目录 + `core.hooksPath=.arca/hooks`：`pre-commit`（可版本化机制）进 git，
+  `_runner.json`（本机事实）被忽略；存量误跟踪的 runner 在下次 ensure 时 `git rm --cached`；
 - 首次 `git init` + 基线提交（缺省身份时用 `-c user.name/email` 兜底，保证基线落地）。
 
 M2-B/M4 可复用 :func:`ensure_project_git` 做「确保 git 化」。
@@ -22,7 +23,7 @@ import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from arca_wiki import fsops
@@ -31,6 +32,7 @@ GITIGNORE_NAME = ".gitignore"
 HOOKS_REL = ".arca/hooks"
 HOOKS_PATH_CONFIG = ".arca/hooks"
 RUNNER_NAME = "_runner.json"
+RUNNER_REL = f"{HOOKS_REL}/{RUNNER_NAME}"
 HOOK_NAME = "pre-commit"
 RUNNER_SCHEMA = "sa.hook-runner/1"
 RUNNER_MODULE = "study_arca.hooks.pre_commit"
@@ -38,6 +40,8 @@ RUNNER_MODULE = "study_arca.hooks.pre_commit"
 GITIGNORE_RULES: tuple[str, ...] = (
     "**/files/objects/",
     ".arca/tmp/",
+    # hook 解释器/安装记录是**本机**事实，不进 git（pre-commit 脚本才进 git）
+    ".arca/hooks/_runner.json",
     # 报告派生件（可再生：预览 / 渲染中间物 / layout、plan 缓存 / HTML 渲染结果）。
     # 版本化交付物（docx/pptx/归档 zip）走 Page 对象区，不落这些目录。
     "**/files/report/*/plans/",
@@ -53,6 +57,20 @@ _FALLBACK_IDENTITY = ("-c", "user.name=study-arca", "-c", "user.email=study-arca
 
 class VersionControlError(RuntimeError):
     """git 不可用或初始化失败（核心依赖，不降级）。"""
+
+
+def is_objects_path(path: str | Path) -> bool:
+    """路径是否落在 Page 对象区（`files/objects/` 任意深度）。
+
+    大小写不敏感：Windows 文件系统不区分大小写，`git add -f Files/Objects/...`
+    必须同样被判为对象区。hook 与 `sa verify` 共用本函数（不复制口径）。
+    """
+
+    parts = [part.casefold() for part in PurePosixPath(str(path).replace("\\", "/")).parts]
+    return any(
+        parts[index] == "files" and parts[index + 1] == "objects"
+        for index in range(len(parts) - 1)
+    )
 
 
 def require_git() -> str:
@@ -101,6 +119,8 @@ def ensure_gitignore(project_root: Path | str) -> tuple[str, ...]:
             "**/files/objects/\n"
             "# 临时/派生目录\n"
             ".arca/tmp/\n"
+            "# hook 解释器/安装记录（本机事实，不进 git）\n"
+            ".arca/hooks/_runner.json\n"
             "# 报告派生件（预览 / 中间物 / plan·layout 缓存）；交付物走对象区\n"
             "**/files/report/*/plans/\n"
             "**/files/report/*/previews/\n"
@@ -301,6 +321,13 @@ def ensure_project_git(
     if initialized:
         _git(root, "init", "-q")
     ensure_hooks(root)
+    # `_runner.json` 是本机安装事实：曾误入过索引的存量项目，下次 ensure 时从索引移除
+    # （工作区文件保留；`.gitignore` 已覆盖，`git add -A` 不会再收）。
+    tracked_runner = _git(
+        root, "ls-files", "--error-unmatch", RUNNER_REL, check=False
+    )
+    if tracked_runner.returncode == 0:
+        _git(root, "rm", "--cached", "--ignore-unmatch", RUNNER_REL, check=False)
 
     _git(root, "add", "-A")
     # hook 在 Windows 上不必可执行（git-for-windows 用 sh 执行），但 Linux 检出需要
@@ -335,5 +362,6 @@ __all__ = [
     "ensure_gitignore",
     "ensure_hooks",
     "ensure_project_git",
+    "is_objects_path",
     "require_git",
 ]

@@ -330,6 +330,7 @@ class ApplySyntheticTests(_ApplyBase):
         self.assertGreater(totals["objects_bytes"], 0)
         self.assertGreaterEqual(totals["large_text_registered"], 0)
         self.assertEqual(totals["rejected"], 0)
+        self.assertIn("fail-stop", totals["rejected_note"])
 
     def test_alias_domains_cover_all_landing_kinds(self):
         domains = self.report["projects"][0]["aliases"]["by_domain"]

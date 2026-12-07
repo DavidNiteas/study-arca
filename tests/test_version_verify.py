@@ -96,6 +96,36 @@ class VersionVerifyTests(SessionWorkspaceTest):
         vc = payload["version_chain"]
         self.assertIn(relative, vc["tracked"]["objects_tracked"])
 
+    def test_uppercase_objects_path_is_an_error(self):
+        relative = "Files/Objects/AB/CD/" + "d" * 64
+        path = self.project_root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"plain text\n")
+        self._git("add", "-f", relative)
+        try:
+            code, payload, _ = self._verify()
+        finally:
+            self._git("reset", "-q")
+            path.unlink(missing_ok=True)
+        self.assertNotEqual(code, 0)
+        vc = payload["version_chain"]
+        self.assertIn(relative, vc["tracked"]["objects_tracked"])
+
+    def test_malformed_record_json_returns_clean_error(self):
+        target = self.root / "bad-project"
+        target.mkdir()
+        (target / "record.json").write_text(
+            json.dumps({"schema": "sa.project/1", "project_id": "not a valid id"}),
+            encoding="utf-8",
+        )
+        err = StringIO()
+        with redirect_stdout(StringIO()), redirect_stderr(err):
+            code = main(["verify", str(target)])
+        self.assertEqual(code, 2, err.getvalue())
+        message = err.getvalue()
+        self.assertIn("项目记录不可解析", message)
+        self.assertNotIn("Traceback", message)
+
     def test_objects_integrity_reuses_wiki_judgement(self):
         project = refs.resolve_project(str(self.project_root))
         result = _substrate.put_file(

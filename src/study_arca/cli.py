@@ -271,7 +271,10 @@ def cmd_verify(args) -> int:
     project_ref = None
     project_root = target
     if (target / "record.json").is_file():
-        project_ref = refs.resolve_project(str(target))
+        try:
+            project_ref = refs.resolve_project(str(target))
+        except RefError as exc:
+            raise ProjectError(f"项目记录不可解析：{target}（{exc}）") from exc
         project_root = project_ref.root
 
     if args.install_hooks:

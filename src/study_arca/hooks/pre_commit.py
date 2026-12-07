@@ -17,10 +17,11 @@ import hashlib
 import os
 import subprocess
 import sys
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Iterable
 
 from .. import blob_policy, large_text
+from ..version_control import is_objects_path
 
 SKIP_ENV = "SA_SKIP_HOOKS"
 SKIP_LOG_REL = ".arca/tmp/hook-skips.log"
@@ -82,14 +83,6 @@ def _blob_bytes(root: Path, sha: str) -> bytes | None:
     return result.stdout
 
 
-def _is_objects_path(path: str) -> bool:
-    parts = PurePosixPath(path.replace("\\", "/")).parts
-    return any(
-        parts[index] == "files" and parts[index + 1] == "objects"
-        for index in range(len(parts) - 1)
-    )
-
-
 def _append_skip_log(root: Path, *, reason: str) -> str:
     path = root / SKIP_LOG_REL
     try:
@@ -128,7 +121,7 @@ def check_staged(root: Path) -> list[dict]:
         mode, sha = mode_sha
         if mode == "160000":  # 子模块 gitlink，不是 blob
             continue
-        if _is_objects_path(path):
+        if is_objects_path(path):
             errors.append(
                 {
                     "path": path,

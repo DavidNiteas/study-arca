@@ -128,8 +128,9 @@ def _version_chain_summary(project_root: Path, *, rejected: list[dict] | None = 
     - 直接扫项目内 `**/files/manifest.json`（含项目根页与嵌套 Page），统计
       `storage=objects` 条目与声明字节；
     - large-text 注册数读 `.arca/large-text.json`；
-    - `rejected` 来自批量写器捕获的闸门拒绝（当前 apply 为 fail-stop：一旦拒绝即中止，
-      成功报告通常为 0；字段为将来「跳过被拒项」模式预留）。
+    - `rejected` 来自批量写器捕获的闸门拒绝。**0 = 本轮无闸门拒绝**；apply 为
+      fail-stop，一旦拒绝即中止，不会出现在成功报表里（字段为将来「跳过被拒项」
+      模式预留）。
     """
 
     blobs = 0
@@ -2144,6 +2145,9 @@ def apply(
             item["version_chain"]["large_text_registered"] for item in project_reports
         ),
         "rejected": sum(item["version_chain"]["rejected"] for item in project_reports),
+        "rejected_note": (
+            "0 = 本轮无闸门拒绝；apply 为 fail-stop，拒绝即中止，不会出现在成功报表"
+        ),
     }
     totals["records_complete"] = all(
         item["reconciliation"]["records_complete"] for item in project_reports

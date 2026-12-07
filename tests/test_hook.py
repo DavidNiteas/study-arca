@@ -61,11 +61,35 @@ class HookTests(SessionWorkspaceTest):
         self.assertTrue(Path(runner["python"]).is_file())
         self.assertTrue((hooks / "pre-commit").is_file())
         tracked = self._git("ls-files").stdout.splitlines()
+        # 机制（pre-commit）进 git；本机安装记录（_runner.json）不进
         self.assertIn(".arca/hooks/pre-commit", tracked)
-        self.assertIn(".arca/hooks/_runner.json", tracked)
+        self.assertNotIn(".arca/hooks/_runner.json", tracked)
+        self.assertEqual(
+            self._git(
+                "check-ignore", "-q", ".arca/hooks/_runner.json"
+            ).returncode,
+            0,
+        )
         self.assertEqual(
             self._git("config", "core.hooksPath").stdout.strip(), ".arca/hooks"
         )
+
+    def test_existing_tracked_runner_is_untracked_on_ensure(self):
+        from study_arca import version_control
+
+        runner_rel = ".arca/hooks/_runner.json"
+        self._git("add", "-f", runner_rel)
+        result = self._commit("track runner by force", env=dict(os.environ, SA_SKIP_HOOKS="1"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(runner_rel, self._git("ls-files").stdout.splitlines())
+
+        version_control.ensure_project_git(
+            self.project_root, message="re-ensure untracks runner"
+        )
+        tracked = self._git("ls-files").stdout.splitlines()
+        self.assertNotIn(runner_rel, tracked)
+        self.assertTrue((self.project_root / runner_rel).is_file())
+        self.assertEqual(self._git("check-ignore", "-q", runner_rel).returncode, 0)
 
     # -- 四类拒绝 ----------------------------------------------------------
 
@@ -103,6 +127,18 @@ class HookTests(SessionWorkspaceTest):
         self.assertNotEqual(result.returncode, 0)
         combined = result.stdout + result.stderr
         self.assertIn("files/objects/", combined)
+        self.assertIn("永不进 git", combined)
+        self._reset()
+
+    def test_uppercase_objects_path_is_rejected_even_forced(self):
+        # Windows 大小写不敏感：`Files/Objects/...` 同样属于对象区
+        target = "Files/Objects/AB/CD/" + "c" * 64
+        self._write(target, b"plain text\n")
+        self._stage(target, force=True)
+        result = self._commit("force add uppercase object")
+        self.assertNotEqual(result.returncode, 0)
+        combined = result.stdout + result.stderr
+        self.assertIn("Files/Objects/", combined)
         self.assertIn("永不进 git", combined)
         self._reset()
 
