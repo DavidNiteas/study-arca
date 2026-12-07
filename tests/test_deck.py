@@ -71,19 +71,19 @@ class DeckTests(unittest.TestCase):
                 "id": "s01",
                 "background": "FFFFFF",
                 "elements": [
-                    {"id": "title", "type": "text", "frame": [30, 30, 740, 80], "content_ref": "report/content.json#/texts/s01-title", "size": 28, "color": "111111"},
+                    {"id": "title", "type": "text", "frame": [30, 30, 740, 80], "content_ref": "report/__content__.json#/texts/s01-title", "size": 28, "color": "111111"},
                     {"id": "inline", "type": "text", "frame": [30, 130, 740, 80], "text": "Inline copy", "size": 20, "color": "222222"},
                 ],
             }],
         }
-        content_path = self.p / "legacy/content.json"
+        content_path = self.p / "legacy/__content__.json"
         layout_path = self.p / "legacy/layout.json"
         content_path.parent.mkdir(parents=True)
         content_path.write_text(json.dumps(content), encoding="utf-8")
         layout_path.write_text(json.dumps(layout), encoding="utf-8")
         plan, converted = convert_legacy_deck(
             self.p,
-            "legacy/content.json",
+            "legacy/__content__.json",
             "legacy/layout.json",
             snapshot="a-ir-v1",
             plan_id="a-plan-v1",

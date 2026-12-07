@@ -2,7 +2,7 @@
   "schema": "arca.session-template/1",
   "id": "ftl-material",
   "name": "材料",
-  "description": "材料特征：这个 session 用到一组外部材料。启用后页内必有 `materials` 规范化段落（锚点 materials，标题可自定义）；文件引用格式（FileId / 路径 / sha256）按 skill:material-mount 的惯例（随包提供：resources/skills/material-mount/）。量少用 files/ 平铺，量大用组件 session（材料库）。依赖：任意（以 `entity/features.py` 的 FEATURE_DEPENDS 为准）。",
+  "description": "材料特征：这个 session 用到一组外部材料。启用后页内必有 `materials` 规范化段落（锚点 materials，标题可自定义）；文件引用格式（FileId / 路径 / sha256）按 skill:material-mount 的惯例（随包提供：resources/skills/material-mount/）。量少用 __files__/ 平铺，量大用组件 session（材料库）。依赖：任意（以 `entity/features.py` 的 FEATURE_DEPENDS 为准）。",
   "version": "1",
   "entity_kind": "session",
   "role": "feature",
@@ -14,7 +14,7 @@
       "required": true,
       "page_policy": "inline",
       "title": "材料",
-      "description": "材料逐条登记：材料标识/FileId、一句话摘要、为何相关。原始字节在 files/ 或材料库组件里，本段只做引用与说明。"
+      "description": "材料逐条登记：材料标识/FileId、一句话摘要、为何相关。原始字节在 __files__/ 或材料库组件里，本段只做引用与说明。"
     }
   ],
   "allowed_child_templates": [],

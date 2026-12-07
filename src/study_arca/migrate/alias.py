@@ -6,7 +6,7 @@
 落点与形状
 ----------
 
-- 文件：项目根页的受管 File ``files/legacy-aliases.json``（项目级语义；
+- 文件：项目根页的受管 File ``__files__/legacy-aliases.json``（项目级语义；
   理由：alias 是「本项目内 v0 身份」的映射，随项目迁移/归档，不进 arca 全局）。
 - schema：``sa.legacy-alias/1``::
 
@@ -52,6 +52,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from .. import refs
+from arca_wiki.adapters.filesystem.layout import FILES_DIR
 from ..entity import _substrate
 
 SCHEMA = "sa.legacy-alias/1"
@@ -105,7 +106,7 @@ def _root_page_id(project: refs.ProjectRef) -> str:
     record = refs.read_project_record(project.root)
     page_id = record.get("root_page_id")
     if not isinstance(page_id, str) or not page_id:
-        raise AliasError(f"项目记录缺少 root_page_id：{project.root / 'record.json'}")
+        raise AliasError(f"项目记录缺少 root_page_id：{project.root / refs.PROJECT_RECORD_NAME}")
     return page_id
 
 
@@ -128,7 +129,7 @@ class AliasTable:
 
     @classmethod
     def path_for(cls, project: refs.ProjectRef) -> Any:
-        return project.root / "files" / FILENAME
+        return project.root / FILES_DIR / FILENAME
 
     @classmethod
     def load(cls, project: refs.ProjectRef) -> "AliasTable":

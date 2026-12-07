@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import __version__
-from .refs import RefError
+from .refs import PROJECT_RECORD_NAME, RefError
 from .evidence import lint_project
 from .docx_render import DOCX_AVAILABLE, RenderDependencyError, render_docx
 from .install import (
@@ -276,7 +276,7 @@ def cmd_verify(args) -> int:
         raise ProjectError(f"项目目录不存在：{target}")
     project_ref = None
     project_root = target
-    if (target / "record.json").is_file():
+    if (target / PROJECT_RECORD_NAME).is_file():
         try:
             project_ref = refs.resolve_project(str(target))
         except RefError as exc:
@@ -284,9 +284,9 @@ def cmd_verify(args) -> int:
         project_root = project_ref.root
 
     if args.install_hooks:
-        if not ((project_root / "record.json").is_file() or (project_root / ".git").exists()):
+        if not ((project_root / PROJECT_RECORD_NAME).is_file() or (project_root / ".git").exists()):
             raise ProjectError(
-                "hook 安装需要 v1 项目目录（record.json）或 git 仓库："
+                "hook 安装需要 v1 项目目录（__record__.json）或 git 仓库："
                 f"{project_root}"
             )
         installed = version_control.ensure_hooks(project_root)
@@ -346,7 +346,7 @@ def cmd_verify(args) -> int:
 def cmd_project(args) -> int:
     """`sa project new|list|index|view|check|coverage`。
 
-        `new`/`list` = 最小根页 + record.json；`index` = Space 根页登记索引（ ④，
+        `new`/`list` = 最小根页 + __record__.json；`index` = Space 根页登记索引（ ④，
         只含登记事实）；`view` = 项目根页实体清单，
         `view --space` = Space 级业务汇总；`check` = 项目级体检；
         `coverage` = 收编覆盖矩阵。
@@ -452,7 +452,7 @@ def cmd_file(args) -> int:
         raise ProjectError(f"--input 不是文件：{input_path}")
     if args.target:
         target = Path(args.target)
-        if (target / "record.json").is_file():
+        if (target / PROJECT_RECORD_NAME).is_file():
             space = refs.resolve_project(target).space_ref
         else:
             space = refs.resolve_space(str(target))
@@ -621,7 +621,7 @@ def cmd_session(args) -> int:
             payload = {"status": "ok", "command": "session show", **session_query.show_session(session)}
         elif args.action == "attach":
             if not args.attach_source:
-                raise ProjectError("session attach 需要 <path>（要挂进该页 files/ 的本地文件）")
+                raise ProjectError("session attach 需要 <path>（要挂进该页 __files__/ 的本地文件）")
             session = refs_mod.resolve_session(args.target)
             payload = page_mod.attach_file(
                 session,
@@ -745,7 +745,7 @@ def cmd_narrative(args) -> int:
             }
         elif args.action == "attach":
             if not args.attach_source:
-                raise ProjectError(f"{kind} attach 需要 <path>（要挂进该页 files/ 的本地文件）")
+                raise ProjectError(f"{kind} attach 需要 <path>（要挂进该页 __files__/ 的本地文件）")
             entity = refs_mod.resolve_entity(args.target, kind=kind)
             payload = page_mod.attach_file(
                 entity,
@@ -2188,7 +2188,7 @@ def build_parser() -> argparse.ArgumentParser:
     project = sub.add_parser(
         "project",
         help=(
-            "项目：new 建最小根页 + record.json，list 列出，index 刷新 Space 根页登记索引，"
+            "项目：new 建最小根页 + __record__.json，list 列出，index 刷新 Space 根页登记索引，"
             "view 刷新项目根页实体清单（--space 输出 Space 级业务汇总，只读），check 项目级体检，"
             "coverage 收编覆盖矩阵（只读），large-text 登记超阈值文本"
         ),
@@ -2437,7 +2437,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         default=None,
         metavar="PATH",
-        help="attach：要挂进该页 files/ 的本地文件路径",
+        help="attach：要挂进该页 __files__/ 的本地文件路径",
     )
     session.add_argument(
         "--as", dest="as_name", default=None, help="attach：落盘文件名（缺省用源文件名）"
@@ -2544,7 +2544,7 @@ def build_parser() -> argparse.ArgumentParser:
             nargs="?",
             default=None,
             metavar="PATH",
-            help="attach：要挂进该页 files/ 的本地文件路径",
+            help="attach：要挂进该页 __files__/ 的本地文件路径",
         )
         narrative_cli.add_argument(
             "--as", dest="as_name", default=None, help="attach：落盘文件名（缺省用源文件名）"

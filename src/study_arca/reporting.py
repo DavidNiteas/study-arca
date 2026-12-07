@@ -2,10 +2,10 @@
 
 两种宿主：
 
-- **v1 Project**（`record.json`，session-network 原生体系）：来源可以是 session 的
+- **v1 Project**（`__record__.json`，session-network 原生体系）：来源可以是 session 的
   **commit**（`<project>@<commit>`）、**session 卡**或 session 的**材料 File**
-  （`<session_id>#<filename>`）；报告工作区落 `files/report/rpt-NNNN/`——`files/`
-  子目录不参与 Page/File 扫描（旧 `files/archive/` 遗留切片同样如此），
+  （`<session_id>#<filename>`）；报告工作区落 `__files__/report/rpt-NNNN/`——`__files__/`
+  子目录不参与 Page/File 扫描（旧 `__files__/archive/` 遗留切片同样如此），
   在项目根开可见 `report/` 会触发 `missing_page_meta`。
 - **synthesis 工作区**（`project.json` + `synthesis/ledger.json`）：冻结来源
   （snapshot / material / reference / design_artifact / alignment）与
@@ -28,6 +28,7 @@ from pathlib import Path
 from . import refs
 from . import managed_write
 from . import tempdirs
+from arca_wiki.adapters.filesystem.layout import FILES_DIR
 from .project import ProjectError, load_json, save_json
 
 
@@ -97,18 +98,18 @@ def _workspace_meta(project: Path) -> dict:
 
 
 def _workspace(project: Path) -> dict:
-    """报告宿主：v1 Project（`record.json`）或 synthesis 工作区（`project.json`）。
+    """报告宿主：v1 Project（`__record__.json`）或 synthesis 工作区（`project.json`）。
 
     返回 `{kind, id, name}`；两者都不成立即拒（不猜宿主，避免把报告写进错的地方）。
     """
-    record_file = project / "record.json"
+    record_file = project / refs.PROJECT_RECORD_NAME
     if record_file.is_file():
         record = load_json(record_file, None)
         if not isinstance(record, dict) or record.get("schema") != PROJECT_SCHEMA:
-            raise ProjectError(f"record.json 不是 {PROJECT_SCHEMA}：{record_file}")
+            raise ProjectError(f"__record__.json 不是 {PROJECT_SCHEMA}：{record_file}")
         project_id = record.get("project_id")
         if not isinstance(project_id, str) or not project_id.strip():
-            raise ProjectError(f"record.json 缺少 project_id：{record_file}")
+            raise ProjectError(f"__record__.json 缺少 project_id：{record_file}")
         return {
             "kind": "v1",
             "id": project_id,
@@ -117,7 +118,7 @@ def _workspace(project: Path) -> dict:
     meta = _workspace_meta(project)
     if meta.get("workspace_type") != "synthesis":
         raise ProjectError(
-            "report 需要 v1 Project（record.json）或 synthesis 工作区；"
+            "report 需要 v1 Project（__record__.json）或 synthesis 工作区；"
             f"当前工作区类型：{meta.get('workspace_type') or 'research'}"
         )
     return {
@@ -130,12 +131,12 @@ def _workspace(project: Path) -> dict:
 def _v1_page_context(project: Path) -> tuple["refs.SpaceRef", str] | None:
     """v1 项目的 Page 上下文：`(space_ref, root_page_id)`；非 v1 项目返回 `None`。
 
-    报告是项目级产物，版本化交付物挂到**项目根页**的对象区（`record.json` 的
+    报告是项目级产物，版本化交付物挂到**项目根页**的对象区（`__record__.json` 的
     `root_page_id`）。没有根页（缺字段 / 根页不可解析）时按「无 Page 上下文」拒绝，
     绝不退回写 git 可见路径。
     """
 
-    record_file = project / "record.json"
+    record_file = project / refs.PROJECT_RECORD_NAME
     if not record_file.is_file():
         return None
     record = load_json(record_file, None)
@@ -144,7 +145,7 @@ def _v1_page_context(project: Path) -> tuple["refs.SpaceRef", str] | None:
     root_page_id = record.get("root_page_id")
     if not isinstance(root_page_id, str) or not root_page_id.strip():
         raise ProjectError(
-            "报告需归属于 session/page 才能版本化交付物：record.json 缺少 root_page_id"
+            "报告需归属于 session/page 才能版本化交付物：__record__.json 缺少 root_page_id"
         )
     space_ref = refs.find_ancestor_space(project)
     if space_ref is None:
@@ -157,13 +158,13 @@ def _v1_page_context(project: Path) -> tuple["refs.SpaceRef", str] | None:
 def _object_path(project: Path, sha256: str) -> Path:
     """项目根页对象区路径（root page dir == project root）。"""
 
-    return project / "files" / "objects" / sha256[:2] / sha256[2:4] / sha256
+    return project / FILES_DIR / "objects" / sha256[:2] / sha256[2:4] / sha256
 
 
 def _ensure_report_gitignore(project: Path) -> None:
     """派生件不进 git：对会 git 化的项目增量维护 `.gitignore`。"""
 
-    if not ((project / ".git").exists() or (project / "record.json").is_file()):
+    if not ((project / ".git").exists() or (project / refs.PROJECT_RECORD_NAME).is_file()):
         return
     from . import version_control
 
@@ -232,9 +233,9 @@ def _publish_deliverable(
 
 
 def _report_root(project: Path) -> Path:
-    """报告工作区根：v1 落 `files/report`（不进 Page/File 扫描），旧布局落 `report/`。"""
+    """报告工作区根：v1 落 `__files__/report`（不进 Page/File 扫描），旧布局落 `report/`。"""
     if _workspace(project)["kind"] == "v1":
-        return project / "files" / "report"
+        return project / FILES_DIR / "report"
     return project / "report"
 
 
@@ -545,9 +546,9 @@ def _session_dir(project: Path, session_id: str) -> Path | None:
 
 def _session_card(path: Path) -> dict:
     try:
-        value = json.loads((path / "files" / "session.json").read_text(encoding="utf-8-sig"))
+        value = json.loads((path / FILES_DIR / "session.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
-        raise ProjectError(f"session 卡不可读：{path / 'files' / 'session.json'}（{exc}）") from exc
+        raise ProjectError(f"session 卡不可读：{path / FILES_DIR / 'session.json'}（{exc}）") from exc
     if not isinstance(value, dict):
         raise ProjectError(f"session 卡必须是 JSON 对象：{path}")
     return value
@@ -567,7 +568,7 @@ def _resolve_v1_entity_source(
     directory = _session_dir(project, session_id)
     if directory is None:
         return None, [f"source {source_id} 引用了项目中不存在的 session：{session_id}"]
-    card_file = directory / "files" / "session.json"
+    card_file = directory / FILES_DIR / "session.json"
     if not card_file.is_file():
         return None, [f"source {source_id} 的 session 卡不存在：{card_file}"]
     card = _session_card(directory)
@@ -600,7 +601,7 @@ def _resolve_v1_commit_source(
         return None, [
             f"source {source_id} 的 commit 不可达：{project_spec}@{commit_spec}"
         ]
-    record = load_json(project_ref.root / "record.json", {}) or {}
+    record = load_json(project_ref.root / refs.PROJECT_RECORD_NAME, {}) or {}
     title = record.get("name") or project_ref.project_id
     return {
         "id": source_id,
@@ -615,7 +616,7 @@ def _resolve_v1_commit_source(
 def _resolve_v1_material(
     project: Path, source_id: str, ref: str
 ) -> tuple[dict | None, list[str]]:
-    """v1 材料来源：`<session_id>#<filename>`（Files/manifest.json 的哈希登记）。"""
+    """v1 材料来源：`<session_id>#<filename>`（`__files__/manifest.json` 的哈希登记）。"""
     session_id, separator, filename = ref.partition("#")
     if not separator or not filename:
         return None, [
@@ -625,10 +626,10 @@ def _resolve_v1_material(
     directory = _session_dir(project, session_id)
     if directory is None:
         return None, [f"source {source_id} 引用了项目中不存在的 session：{session_id}"]
-    manifest = load_json(directory / "files" / "manifest.json", {}) or {}
+    manifest = load_json(directory / FILES_DIR / "manifest.json", {}) or {}
     entries = manifest.get("files") if isinstance(manifest, dict) else None
     if not isinstance(entries, list):
-        return None, [f"source {source_id} 的 session 缺少 files/manifest.json"]
+        return None, [f"source {source_id} 的 session 缺少 __files__/manifest.json"]
     entry = next(
         (
             item
@@ -645,7 +646,7 @@ def _resolve_v1_material(
         # objects 条目只在 Page 自持对象区，没有物化副本
         file_path = _object_path(directory, str(entry.get("sha256") or ""))
     else:
-        file_path = directory / "files" / declared
+        file_path = directory / FILES_DIR / declared
     if not file_path.is_file():
         return None, [f"source {source_id} 的材料文件不存在：{file_path}"]
     actual = _digest_file(file_path)

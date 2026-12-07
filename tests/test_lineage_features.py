@@ -136,7 +136,7 @@ class FeatureContractTests(SessionWorkspaceTest):
         )
         self.assertEqual(payload["features"], ["topic", "interactive"])
         self.assertIn("participants", payload["parts"])
-        body = (Path(payload["entity_ref"]) / "index.md").read_text(encoding="utf-8")
+        body = (Path(payload["entity_ref"]) / "__index__.md").read_text(encoding="utf-8")
         self.assertIn("{#participants}", body)
         report = check_mod.check_entity(self.session_ref(payload))
         self.assertEqual(report["status"], "ok", check_mod.report_lines(report))
@@ -155,7 +155,7 @@ class FeatureContractTests(SessionWorkspaceTest):
         self.register(self._entry("stl-with-material", tag="topic", features=["ftl-material@1"]))
         payload = self.instantiate(template_id="stl-with-material", title="带材料", slug="mat")
         session = self.session_ref(payload)
-        index = Path(payload["entity_ref"]) / "index.md"
+        index = Path(payload["entity_ref"]) / "__index__.md"
         text = index.read_text(encoding="utf-8").replace("{#materials}", "")
         index.write_text(text, encoding="utf-8")
         report = check_mod.check_entity(session)

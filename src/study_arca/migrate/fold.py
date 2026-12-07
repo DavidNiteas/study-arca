@@ -4,12 +4,12 @@ preserved zip 的历史使命（迁移期原字节留档）已被原生 session 
 体积是真实成本（两项目 16 棵树 567.6 MB ≈ 折叠前 Space 的 68.5%），而 P7 之后读命令
 不再消费这些字节。因此：
 
-- **删除** ``files/preserved-*.zip`` + ``files/preserved-*.manifest.json`` 的**受管字节
+- **删除** ``__files__/preserved-*.zip`` + ``__files__/preserved-*.manifest.json`` 的**受管字节
   与 File 记录**；
 - **保留** preserved session 实体、alias 映射、迁移报告登记——它们仍指向原 file_id /
   sha256，只是语义从「字节在 Space 内」变成「字节在 fixtures 外部仓库，可按
   ``sa migrate fold --restore`` 从 fixtures 确定性重建」；
-- 在项目根页写 ``files/preserved-folded.json``（``sa.preserved-fold/1``）：登记被折叠的
+- 在项目根页写 ``__files__/preserved-folded.json``（``sa.preserved-fold/1``）：登记被折叠的
   标签、原 file_id/sha256、源目录、``include`` 子集过滤维度（``null`` = 全树，
   老登记缺此字段同样按全树处理）、fixture 项目与 fixtures 清单锚点——这是 folded 态
   的唯一权威登记（verify 验「登记存在性 + fixtures 锚点引用」，不再验字节）；
@@ -80,7 +80,7 @@ def _sha256_bytes(payload: bytes) -> str:
 
 
 def folder_ledger_path(project_root: Path) -> Path:
-    return Path(project_root) / "files" / FOLD_FILENAME
+    return Path(project_root) / wiki_layout.FILES_DIR / FOLD_FILENAME
 
 
 def load_fold_ledger(project_root: Path) -> dict[str, Any] | None:
@@ -126,11 +126,11 @@ def ledger_folded_file_ids(project_root: Path) -> set[str]:
 
 
 def _space_projects(space: refs.SpaceRef) -> list[refs.ProjectRef]:
-    """Space 根下的所有项目（与 `list_projects` 同口径：直接子目录 + record.json）。"""
+    """Space 根下的所有项目（与 `list_projects` 同口径：直接子目录 + __record__.json）。"""
 
     projects: list[refs.ProjectRef] = []
     for entry in sorted(space.root.iterdir(), key=lambda item: item.name):
-        if not entry.is_dir() or not (entry / "record.json").is_file():
+        if not entry.is_dir() or not (entry / wiki_layout.PROJECT_RECORD_NAME).is_file():
             continue
         projects.append(refs.resolve_project(str(entry)))
     return projects
@@ -373,7 +373,7 @@ def _read_physical(
     page_rel = page_paths.get(page_id)
     if page_rel is None:
         raise FoldError(f"页 {page_id} 没有物理落点（Page 树与目录映射不一致）")
-    path = space.root / page_rel / "files" / filename
+    path = space.root / page_rel / wiki_layout.FILES_DIR / filename
     if path.is_file():
         return path.read_bytes()
     # M2：二进制 preserved 走 Page 对象区，没有物化副本
@@ -395,7 +395,7 @@ def _unlink_physical(
     page_rel = page_paths.get(page_id)
     if page_rel is None:
         return "no-page-path"
-    path = space.root / page_rel / "files" / filename
+    path = space.root / page_rel / wiki_layout.FILES_DIR / filename
     try:
         os.unlink(path)
         return None
@@ -465,7 +465,7 @@ def fold_preserved(
         record = refs.read_project_record(project.root)
         root_page = record.get("root_page_id")
         if not isinstance(root_page, str) or not root_page:
-            raise FoldError(f"项目记录缺少 root_page_id：{project.root / 'record.json'}")
+            raise FoldError(f"项目记录缺少 root_page_id：{project.root / wiki_layout.PROJECT_RECORD_NAME}")
         existing_ledger = load_fold_ledger(project.root)
         existing_entries = {
             str(entry.get("label")): entry
@@ -984,7 +984,7 @@ def _clear_fold_registration(
     record = refs.read_project_record(project.root)
     root_page = record.get("root_page_id")
     if not isinstance(root_page, str) or not root_page:
-        raise FoldError(f"项目记录缺少 root_page_id：{project.root / 'record.json'}")
+        raise FoldError(f"项目记录缺少 root_page_id：{project.root / wiki_layout.PROJECT_RECORD_NAME}")
     blobs: dict[str, bytes] = {}
     ledger_record = _file_record(model, page_id=root_page, filename=FOLD_FILENAME)
     if ledger_record is not None:

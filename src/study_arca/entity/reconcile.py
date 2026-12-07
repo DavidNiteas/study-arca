@@ -62,7 +62,7 @@ def _resolve_scope(target: Any) -> tuple[str, Any]:
     if target is not None:
         path = Path(str(target))
         if path.is_dir():
-            if (path / "record.json").is_file():
+            if (path / refs.PROJECT_RECORD_NAME).is_file():
                 return "project", refs.resolve_project(str(path))
             return "space", refs.resolve_space(str(path))
         try:

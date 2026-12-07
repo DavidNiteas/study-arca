@@ -1,4 +1,4 @@
-"""迷你网络（P2.5 任务④）：四级各自持 `files/network.json`，复用 P2.3 原语。
+"""迷你网络（P2.5 任务④）：四级各自持 `__files__/network.json`，复用 P2.3 原语。
 
 护栏：
 - sec/ch/bk 各自 init/add_node/link 可用；

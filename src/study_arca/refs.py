@@ -19,7 +19,7 @@
 身份双轨），`SessionRef` 具备落点
 （显式目录或 `project_ref` + id）并能经发现链解析。**Network 定稿**：
 `network_id` 收窄为 `net-YYYYMMDD-<slug>`，每个 session 至多一个网络（单文件
-`files/network.json`，01 §2.9.2），故 id 由所属 session_id 一一派生
+`__files__/network.json`，01 §2.9.2），故 id 由所属 session_id 一一派生
 （:func:`network_id_for_session`），`NetworkRef` 的落点也由 `SessionRef` 推出。
 """
 
@@ -30,6 +30,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
+
+from arca_wiki.adapters.filesystem.layout import FILES_DIR, OBJECTS_DIR_NAME, PROJECT_RECORD_NAME
 
 __all__ = [
     "ARCA_ID_RE",
@@ -102,13 +104,13 @@ ARCA_SCHEMA = "sa.arca/1"
 
 SPACE_META_REL = Path(".wiki") / "space.json"
 
-PROJECT_RECORD_NAME = "record.json"
+
 PROJECT_SCHEMA = "sa.project/1"
 
-SESSION_CARD_REL = Path("files") / "session.json"
+SESSION_CARD_REL = Path(FILES_DIR) / "session.json"
 SESSION_CARD_SCHEMA = "arca.session/1"
 
-NETWORK_REL = Path("files") / "network.json"
+NETWORK_REL = Path(FILES_DIR) / "network.json"
 NETWORK_SCHEMA = "arca.network/1"
 
 
@@ -296,7 +298,7 @@ class ProjectRef:
 
     @property
     def root(self) -> Path:
-        """项目目录的约定位置：`<space>/<project_id>/`（record.json 在其中）。"""
+        """项目目录的约定位置：`<space>/<project_id>/`（__record__.json 在其中）。"""
 
         return self.space_ref.root / self.project_id
 
@@ -357,13 +359,13 @@ class SessionRef:
 
     @property
     def card_path(self) -> Path:
-        """Session 卡的物理位置：`<session>/files/session.json`（File 权威）。"""
+        """Session 卡的物理位置：`<session>/__files__/session.json`（File 权威）。"""
 
         return self.root / SESSION_CARD_REL
 
     @property
     def network_path(self) -> Path:
-        """推理网络的物理位置：`<session>/files/network.json`（File 权威，01 §2.9.2）。"""
+        """推理网络的物理位置：`<session>/__files__/network.json`（File 权威，01 §2.9.2）。"""
 
         return self.root / NETWORK_REL
 
@@ -430,13 +432,13 @@ class EntityRef:
 
     @property
     def card_path(self) -> Path:
-        """实体卡的物理位置：`<entity>/files/<kind>.json`（File 权威）。"""
+        """实体卡的物理位置：`<entity>/__files__/<kind>.json`（File 权威）。"""
 
-        return self.root / "files" / ENTITY_CARD_FILES[self.kind]
+        return self.root / FILES_DIR / ENTITY_CARD_FILES[self.kind]
 
     @property
     def network_path(self) -> Path:
-        """迷你网络的物理位置：`<entity>/files/network.json`（01 §2.9.2/§2.9.3）。"""
+        """迷你网络的物理位置：`<entity>/__files__/network.json`（01 §2.9.2/§2.9.3）。"""
 
         return self.root / NETWORK_REL
 
@@ -452,7 +454,7 @@ class NetworkRef:
     """推理网络引用：`network_id`（`net-YYYYMMDD-slug`）+ 可选所属实体。
 
     Network 住在某个实体（session/section/chapter/book）的 Page 组内（01 §2.9.2：
-    单文件 `files/network.json`），`network_id` 由宿主 `entity_id` 派生
+    单文件 `__files__/network.json`），`network_id` 由宿主 `entity_id` 派生
     （:func:`network_id_for_entity`），落点同样由 :class:`SessionRef` /
     :class:`EntityRef` 推出；独立网络（无宿主）只做值校验，不解析落点。
     """
@@ -470,7 +472,7 @@ class NetworkRef:
 
     @property
     def network_path(self) -> Path:
-        """网络的物理位置：`<session>/files/network.json`（File 权威）。"""
+        """网络的物理位置：`<session>/__files__/network.json`（File 权威）。"""
 
         if self.session_ref is None:
             raise RefError(
@@ -569,7 +571,7 @@ def entity_kind_for_id(value: str) -> str | None:
 def network_id_for_entity(entity_id: str) -> str:
     """`entity_id` → 所属 `network_id`（四级对称：`<前缀>-` 换 `net-`，日期与 slug 原样）。
 
-    每个实体至多一个网络（单文件 `files/network.json`，01 §2.9.2/§2.9.3），所以网络 id
+    每个实体至多一个网络（单文件 `__files__/network.json`，01 §2.9.2/§2.9.3），所以网络 id
     是宿主实体 id 的确定性派生而非独立命名。
     """
 
@@ -586,7 +588,7 @@ def network_id_for_entity(entity_id: str) -> str:
 def network_id_for_session(session_id: str) -> str:
     """`session_id` → 所属 `network_id`。
 
-        每个 session 至多一个网络（单文件 `files/network.json`，01 §2.9.2），所以网络 id
+        每个 session 至多一个网络（单文件 `__files__/network.json`，01 §2.9.2），所以网络 id
         是 session id 的确定性派生而非独立命名——同一 session 永远指向同一网络，网络也
         永远能反查到所属 session（`network.json` 的 `session_id` 字段）。
     """
@@ -643,7 +645,7 @@ def read_arca_meta(root: Path) -> ArcaRef:
 
 
 def read_project_record(root: Path) -> dict[str, Any]:
-    """读项目目录的 `record.json`（校验 schema；只读，不改写）。"""
+    """读项目目录的 `__record__.json`（校验 schema；只读，不改写）。"""
 
     root = _as_path(root, "project root")
     record_path = root / PROJECT_RECORD_NAME
@@ -768,7 +770,7 @@ def find_ancestor_arca(start: Path | None = None) -> ArcaRef | None:
 
 
 def find_ancestor_project(start: Path | None = None) -> ProjectRef | None:
-    """自 start 向上找最近带 `record.json` 的项目目录，再用祖先 Space 组引用。"""
+    """自 start 向上找最近带 `__record__.json` 的项目目录，再用祖先 Space 组引用。"""
 
     start = _as_path(start or Path.cwd(), "start")
     for candidate in _ancestors(start):
@@ -916,7 +918,7 @@ def resolve_project(
     start: Path | None = None,
     cache_path: Path | None = None,
 ) -> ProjectRef:
-    """Project 解析：显式项目目录/`project_id` > 祖先 `record.json`。
+    """Project 解析：显式项目目录/`project_id` > 祖先 `__record__.json`。
 
     给 `project_id` 时必须能确定所属 Space（显式 `space` 或祖先 Space）。
     """
@@ -956,11 +958,17 @@ def resolve_project(
     return ProjectRef(space_ref=space_ref, project_id=project_id)
 
 
-_SESSION_SCAN_SKIP = frozenset({"files", ".wiki", "templates", "__pycache__", ".git"})
+_SESSION_SCAN_SKIP = frozenset({".wiki", "templates", ".git"})
+
+
+def _is_structural_dir(name: str) -> bool:
+    """页面根固有结构：`__xxx__`（与 wiki 扫描同一规则）。"""
+
+    return name.startswith("__") and name.endswith("__")
 
 
 def read_session_card(root: Path) -> dict[str, Any]:
-    """读 `<session>/files/session.json`（只读；完整字段校验在 `study_arca.session.card`）。"""
+    """读 `<session>/__files__/session.json`（只读；完整字段校验在 `study_arca.session.card`）。"""
 
     card_path = root / SESSION_CARD_REL
     if not card_path.is_file():
@@ -979,14 +987,14 @@ def read_session_card(root: Path) -> dict[str, Any]:
 
 
 def read_entity_card(root: Path) -> dict[str, Any]:
-    """读任一级实体的卡（按 `files/<kind>.json` 的 schema 反推种类）。
+    """读任一级实体的卡（按 `__files__/<kind>.json` 的 schema 反推种类）。
 
     只做「是不是某个实体、是哪一级」的最小判定；完整字段校验在
     `study_arca.entity.card`（值层不重复业务校验）。
     """
 
     for kind in ENTITY_KINDS:
-        card_path = root / "files" / ENTITY_CARD_FILES[kind]
+        card_path = root / FILES_DIR / ENTITY_CARD_FILES[kind]
         if not card_path.is_file():
             continue
         data = _read_json(card_path)
@@ -1003,7 +1011,7 @@ def read_entity_card(root: Path) -> dict[str, Any]:
             raise RefError(f"{card_path} 的 {id_field} 形态非法：{entity_id!r}")
         return dict(data)
     raise RefError(
-        "不是四级实体（缺 files/session.json|section.json|chapter.json|book.json）："
+        "不是四级实体（缺 __files__/session.json|section.json|chapter.json|book.json）："
         f"{root}"
     )
 
@@ -1033,11 +1041,11 @@ def _session_ref_at(root: Path) -> SessionRef:
 
 
 def iter_entity_dirs(project_root: Path, kind: str) -> list[Path]:
-    """递归列出项目根页子树下某一级实体的根目录（含对应 `files/<kind>.json`）。
+    """递归列出项目根页子树下某一级实体的根目录（含对应 `__files__/<kind>.json`）。
 
     session 的直接持有子 session 住在父 session 目录内（01 §2.9.1 嵌套），故必须递归；
     叙事级实体是项目下的一级实体（与 session 同层），递归同样成立（不误伤：
-    判定键是**本级**卡文件名）。附属文件区 `files/`、底座标记 `.wiki/`、模板区
+    判定键是**本级**卡文件名）。附属文件区 `__files__/`、底座标记 `.wiki/`、模板区
     `templates/`、点目录都不进入。
     """
 
@@ -1046,7 +1054,7 @@ def iter_entity_dirs(project_root: Path, kind: str) -> list[Path]:
 
     import os
 
-    marker = Path("files") / ENTITY_CARD_FILES[kind]
+    marker = Path(FILES_DIR) / ENTITY_CARD_FILES[kind]
     found: list[Path] = []
     if not Path(project_root).is_dir():
         return found
@@ -1054,7 +1062,9 @@ def iter_entity_dirs(project_root: Path, kind: str) -> list[Path]:
         dirnames[:] = sorted(
             name
             for name in dirnames
-            if name not in _SESSION_SCAN_SKIP and not name.startswith(".")
+            if name not in _SESSION_SCAN_SKIP
+            and not name.startswith(".")
+            and not _is_structural_dir(name)
         )
         here = Path(current)
         if (here / marker).is_file():
@@ -1063,7 +1073,7 @@ def iter_entity_dirs(project_root: Path, kind: str) -> list[Path]:
 
 
 def iter_session_dirs(project_root: Path) -> list[Path]:
-    """递归列出项目根页子树下的 session 根目录（含 `files/session.json` 的目录）。
+    """递归列出项目根页子树下的 session 根目录（含 `__files__/session.json` 的目录）。
 
      起委托 :func:`iter_entity_dirs`（四级同一扫描口径，session 只是其中一级）。
     """
@@ -1072,7 +1082,7 @@ def iter_session_dirs(project_root: Path) -> list[Path]:
 
 
 def find_ancestor_session(start: Path | None = None) -> SessionRef | None:
-    """自 start 向上找最近带 `files/session.json` 的目录（session 根页）。"""
+    """自 start 向上找最近带 `__files__/session.json` 的目录（session 根页）。"""
 
     start = _as_path(start or Path.cwd(), "start")
     for candidate in _ancestors(start):
@@ -1107,7 +1117,7 @@ def resolve_entity(
         start_dir = _as_path(start or Path.cwd(), "start")
         for candidate in _ancestors(start_dir):
             if any(
-                (candidate / "files" / ENTITY_CARD_FILES[item]).is_file()
+                (candidate / FILES_DIR / ENTITY_CARD_FILES[item]).is_file()
                 for item in ENTITY_KINDS
             ):
                 found = _entity_ref_at(candidate)
@@ -1151,7 +1161,7 @@ def resolve_entity(
             f"按 ID 解析实体需要所属项目：{text}（显式给项目或在项目内执行）"
         )
     direct = project_ref.root / text
-    if (direct / "files" / ENTITY_CARD_FILES[resolved_kind]).is_file():
+    if (direct / FILES_DIR / ENTITY_CARD_FILES[resolved_kind]).is_file():
         return _entity_ref_at(direct)
     matches = [
         path
@@ -1174,7 +1184,7 @@ def resolve_session(
     project: ProjectRef | str | Path | None = None,
     start: Path | None = None,
 ) -> SessionRef:
-    """Session 解析：显式 session 目录 / `session_id`（+ 所属项目）/ 祖先 `files/session.json`。
+    """Session 解析：显式 session 目录 / `session_id`（+ 所属项目）/ 祖先 `__files__/session.json`。
 
     按 id 解析时在其项目子树内递归查找（直接持有的子 session 不在项目根下），
     命中多个即报错（id 在项目内应唯一）。

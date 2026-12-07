@@ -102,11 +102,11 @@ class RefValueTests(unittest.TestCase):
         self.assertEqual(session.root, Path("/tmp/space/p-20261130-demo/ses-20261130-demo"))
         self.assertEqual(
             session.card_path,
-            Path("/tmp/space/p-20261130-demo/ses-20261130-demo/files/session.json"),
+            Path("/tmp/space/p-20261130-demo/ses-20261130-demo/__files__/session.json"),
         )
         self.assertEqual(
             session.network_path,
-            Path("/tmp/space/p-20261130-demo/ses-20261130-demo/files/network.json"),
+            Path("/tmp/space/p-20261130-demo/ses-20261130-demo/__files__/network.json"),
         )
         self.assertEqual(network.network_path, session.network_path)
         with self.assertRaises(RefError):
@@ -314,7 +314,7 @@ class DiscoveryChainTests(unittest.TestCase):
         empty.mkdir()
         with self.assertRaises(RefError):
             refs.read_project_record(empty)
-        (empty / "record.json").write_text(json.dumps({"schema": "wrong"}), encoding="utf-8")
+        (empty / "__record__.json").write_text(json.dumps({"schema": "wrong"}), encoding="utf-8")
         with self.assertRaises(RefError):
             refs.read_project_record(empty)
 

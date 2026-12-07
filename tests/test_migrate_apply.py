@@ -38,7 +38,7 @@ def _record_bytes(space_ref, file_id: str) -> bytes:
         from arca_wiki.adapters.filesystem import objects as wiki_objects
 
         return wiki_objects.get(str(space_ref.root), page_rel, record.sha256)
-    return (space_ref.root / page_rel / "files" / record.path).read_bytes()
+    return (space_ref.root / page_rel / "__files__" / record.path).read_bytes()
 
 
 def _write(path: Path, data) -> None:
@@ -176,7 +176,7 @@ class ApplySyntheticTests(_ApplyBase):
         meta_docs = [doc for doc in documents if doc["category"] == "project-meta"]
         self.assertEqual([doc["path"] for doc in meta_docs], ["project.json"])
         nodes = []
-        for net_path in self.project_ref.root.glob("**/files/network.json"):
+        for net_path in self.project_ref.root.glob("**/__files__/network.json"):
             for node in json.loads(net_path.read_text(encoding="utf-8"))["nodes"]:
                 if (node.get("props") or {}).get("legacy_domain") == "v0-doc":
                     nodes.append(node)
@@ -256,7 +256,7 @@ class ApplySyntheticTests(_ApplyBase):
             "group", "findings", kind="aggregate-anchor"
         )
         entity = self._entity(findings_id)
-        network = json.loads((entity.root / "files" / "network.json").read_text(encoding="utf-8"))
+        network = json.loads((entity.root / "__files__" / "network.json").read_text(encoding="utf-8"))
         node = next(item for item in network["nodes"] if item["props"].get("legacy_id") == "c-001")
         self.assertEqual(node["type"], "structured")
         self.assertEqual(node["props"]["confidence"], "medium")
@@ -270,14 +270,14 @@ class ApplySyntheticTests(_ApplyBase):
         )
         self.assertIsNotNone(component_id)
         component = self._entity(component_id)
-        self.assertTrue((component.root / "files" / "research__artifacts__a-001__note.md").is_file())
+        self.assertTrue((component.root / "__files__" / "research__artifacts__a-001__note.md").is_file())
 
     def test_material_network_node(self):
         component_id = AliasTable.load(self.project_ref).resolve(
             "group", "materials", kind="materials-component"
         )
         component = self._entity(component_id)
-        network = json.loads((component.root / "files" / "network.json").read_text(encoding="utf-8"))
+        network = json.loads((component.root / "__files__" / "network.json").read_text(encoding="utf-8"))
         nodes = [node for node in network["nodes"] if node["props"].get("legacy_id") == "a-001"]
         self.assertEqual(len(nodes), 1)
         self.assertEqual(nodes[0]["type"], "material")

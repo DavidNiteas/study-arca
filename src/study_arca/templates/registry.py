@@ -8,7 +8,7 @@
 ```
 
 项目级目录名用 `.templates` 的原因（实现约束，非设计偏好）：Project 目录本身是 Space
-里的一个 Page 目录，承载层把它的**每个可见子目录**都当作 Page 扫（缺 `page.json` 即
+里的一个 Page 目录，承载层把它的**每个可见子目录**都当作 Page 扫（缺 `__page__.json` 即
 `missing_page_meta` 结构错误，整棵 Space 不可用）。点号开头的条目被底座扫描显式跳过，
 因此项目级模板只能藏在点目录里；arca 根不是 Space，`templates/` 可以直接放。
 

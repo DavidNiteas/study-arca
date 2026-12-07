@@ -112,7 +112,7 @@ class PreserveTreeTests(SessionWorkspaceTest):
     def test_registered_as_managed_files(self):
         source = self._source()
         result = preserve_tree(self.project, ".", label="v0-test", source_root=source)
-        root_page = json.loads((self.project_root / "record.json").read_text(encoding="utf-8"))[
+        root_page = json.loads((self.project_root / "__record__.json").read_text(encoding="utf-8"))[
             "root_page_id"
         ]
         archive_record = _substrate.page_file_record(

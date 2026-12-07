@@ -60,7 +60,7 @@ def list_entities(project: ProjectRef, kind: EntityKind = SESSION) -> dict[str, 
 
             print(
                 f"[WARN] 跳过无法读取的 {kind.name} 卡："
-                f"{root / 'files' / kind.card_filename}（{exc}）",
+                f"{root / refs.FILES_DIR / kind.card_filename}（{exc}）",
                 file=sys.stderr,
             )
             continue

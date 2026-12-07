@@ -1,7 +1,7 @@
-"""M3-A · 旧数据兼容：历史 `archive{}` 卡字段与 `files/archive/vN.json` 切片。
+"""M3-A · 旧数据兼容：历史 `archive{}` 卡字段与 `__files__/archive/vN.json` 切片。
 
 存量项目（含 hub 迁移实例）可能仍带 v0 归档残留。load 必须容忍、save 丢弃字段；
-`files/archive/` 下的旧切片按普通文本文件存在，不参与语义、不报未登记。
+`__files__/archive/` 下的旧切片按普通文本文件存在，不参与语义、不报未登记。
 """
 
 from __future__ import annotations
@@ -39,13 +39,13 @@ class LegacyArchiveCompatTests(SessionWorkspaceTest):
             payload=(json.dumps(legacy, ensure_ascii=False, indent=2) + "\n").encode(),
             media_type="application/json",
         )
-        slice_path = self.session.root / "files" / "archive" / "v1.json"
+        slice_path = self.session.root / "__files__" / "archive" / "v1.json"
         slice_path.parent.mkdir(parents=True, exist_ok=True)
         slice_path.write_text('{"schema":"arca.archive/1"}\n', encoding="utf-8")
 
     def test_legacy_load_tolerates_and_save_drops(self):
         self._write_legacy()
-        # load 必须容忍 archive 字段与 files/archive/ 子目录（无结构错误）
+        # load 必须容忍 archive 字段与 __files__/archive/ 子目录（无结构错误）
         model, _paths = _substrate.load_model(self.project.space_ref)
         loaded = card_mod.load_card(self.session)
         self.assertEqual(loaded["archive"]["current"], "v1")
@@ -56,7 +56,7 @@ class LegacyArchiveCompatTests(SessionWorkspaceTest):
         cleaned = card_mod.load_card(self.session)
         self.assertNotIn("archive", cleaned)
         self.assertNotIn("archived_at", cleaned["lifecycle_inputs"])
-        self.assertTrue((self.session.root / "files" / "archive" / "v1.json").is_file())
+        self.assertTrue((self.session.root / "__files__" / "archive" / "v1.json").is_file())
 
         # 保存后 manifest 与字节一致（无 file_hash_mismatch）
         reloaded, _ = _substrate.load_model(self.project.space_ref)

@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
+from .refs import PROJECT_RECORD_NAME
+
 #: 默认 large-text 阈值：1 MiB（项目级可配 `git.large_text_threshold_bytes`）
 DEFAULT_LARGE_TEXT_THRESHOLD = 1 << 20
 
@@ -134,10 +136,10 @@ def _load_mapping(path: Path) -> Mapping[str, Any] | None:
 
 
 def git_settings(project_root: Path | str) -> dict[str, Any]:
-    """读项目级 `git.*` 配置：`project.json` 优先，其次 `record.json`。"""
+    """读项目级 `git.*` 配置：`project.json` 优先，其次 `__record__.json`。"""
 
     root = Path(project_root)
-    for name in ("project.json", "record.json"):
+    for name in ("project.json", PROJECT_RECORD_NAME):
         data = _load_mapping(root / name)
         if data is None:
             continue

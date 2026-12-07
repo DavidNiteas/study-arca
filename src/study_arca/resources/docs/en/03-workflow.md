@@ -8,7 +8,7 @@ lands) and the command surface grouped by purpose.
 | Domain | Produce | Location |
 |---|---|---|
 | Framing | question, audience, scope, deadline, acceptance; principal investigator approval | topic session body and materials |
-| Survey | search paths, source registry, raw materials | `{#survey}` + `source` nodes + `files/` (blobs in objects) |
+| Survey | search paths, source registry, raw materials | `{#survey}` + `source` nodes + `__files__/` (blobs in objects) |
 | Analysis | conclusions, evidence, conflicts, gaps | `{#conclusions}` + `structured`/`dispute`/`gap` nodes + `basis`/`contradiction` edges |
 | Discussion | multi-party transcripts, feedback handling | child session (`{#participants}`) or `{#progress}` |
 | Presentation | view definition, output formats, versioned material | `view-` session + `sa report` / `sa deck` |
@@ -28,7 +28,7 @@ All commands are `sa <group> <action>`; `sa --version` prints the version,
 |---|---|
 | `sa arca init <dir> [--name] [--space <short>]` | create arca (pure container; `--space` creates the first Space) |
 | `sa space create <arca> --name <short>` | create a Space and register the member |
-| `sa project new <space> --title --slug` | create a project (root page + `record.json` + `.git` baseline) |
+| `sa project new <space> --title --slug` | create a project (root page + `__record__.json` + `.git` baseline) |
 | `sa project list <space>` | list projects (with structure errors/orphans) |
 | `sa project view <project>` / `--space <space>` | project entity list (managed write) / read-only Space summary |
 | `sa project check <project>` | project health check |

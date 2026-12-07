@@ -12,7 +12,7 @@ Each of the six documents covers one area; read the one that matches your task.
 |---|---|---|
 | [00 · Getting started](00-getting-started.md) | install, doctor, arca/Space/Project, templates, first session, git version chain | first use |
 | [01 · Core concepts](01-concepts.md) | arca / Space / Project / entities / templates / networks / **commit versions** / Page-owned blobs / citations | you want the "why" |
-| [02 · Project layout](02-project-layout.md) | real on-disk layout (`.git`, `.arca/`, `files/objects/`) | finding files / scripting |
+| [02 · Project layout](02-project-layout.md) | real on-disk layout (`.git`, `.arca/`, `__files__/objects/`) | finding files / scripting |
 | [03 · Workflow](03-workflow.md) | daily loop and command surface by purpose | day-to-day work |
 | [04 · Migration](04-migration.md) | importing legacy workspaces (`research/cycle.json` or synthesis) | moving existing work |
 
@@ -40,6 +40,6 @@ Chinese docs are under `docs/` with the same chapter and command structure.
 - Quote paths containing spaces; examples use PowerShell. In bash, replace the backtick
   continuation with `\`.
 - Write only through the CLI. Hand-editing managed JSON (cards, `network.json`,
-  `files/manifest.json`) breaks hashes; `sa * check` / `sa verify` will report it.
+  `__files__/manifest.json`) breaks hashes; `sa * check` / `sa verify` will report it.
 - **A version is every commit of the project's git repository.** There is no other
   version entity. Deliverables and citations pin a commit; archive/release are gone.

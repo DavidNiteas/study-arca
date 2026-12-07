@@ -39,7 +39,7 @@ class VersionVerifyTests(SessionWorkspaceTest):
 
     def _root_page_id(self) -> str:
         record = json.loads(
-            (self.project_root / "record.json").read_text(encoding="utf-8")
+            (self.project_root / "__record__.json").read_text(encoding="utf-8")
         )
         return record["root_page_id"]
 
@@ -97,7 +97,7 @@ class VersionVerifyTests(SessionWorkspaceTest):
         )
 
     def test_tracked_objects_path_is_an_error(self):
-        relative = "files/objects/ab/cd/" + "b" * 64
+        relative = "__files__/objects/ab/cd/" + "b" * 64
         path = self.project_root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"object")
@@ -148,7 +148,7 @@ class VersionVerifyTests(SessionWorkspaceTest):
         self.assertTrue(fresh.is_file())
 
     def test_uppercase_objects_path_is_an_error(self):
-        relative = "Files/Objects/AB/CD/" + "d" * 64
+        relative = "__FILES__/Objects/AB/CD/" + "d" * 64
         path = self.project_root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"plain text\n")
@@ -165,7 +165,7 @@ class VersionVerifyTests(SessionWorkspaceTest):
     def test_malformed_record_json_returns_clean_error(self):
         target = self.root / "bad-project"
         target.mkdir()
-        (target / "record.json").write_text(
+        (target / "__record__.json").write_text(
             json.dumps({"schema": "sa.project/1", "project_id": "not a valid id"}),
             encoding="utf-8",
         )

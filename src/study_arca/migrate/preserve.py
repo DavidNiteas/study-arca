@@ -7,7 +7,7 @@
 ----
 
 - ``preserve_tree(project_ref, source_dir_rel, *, label)`` 把 ``source_dir_rel``
-  下的文件按**相对路径**打成一个 zip，写进项目根页的 ``files/preserved-<label>.zip``
+  下的文件按**相对路径**打成一个 zip，写进项目根页的 ``__files__/preserved-<label>.zip``
   （受管 File，sha256 寻址；``preserved-bytes`` 语义：只读、不解释）；
 - 同目录写一份 ``preserved-<label>.manifest.json``（``sa.preserved-tree/1``），
   记录源路径、``include`` 过滤维度（``null`` = 全树）、逐文件 sha256/字节数、
@@ -38,6 +38,7 @@ from typing import Any, Iterable, Sequence
 from .. import refs
 from ..entity import _substrate
 from arca_wiki.adapters.filesystem import objects as wiki_objects
+from arca_wiki.adapters.filesystem.layout import FILES_DIR, PROJECT_RECORD_NAME
 
 SCHEMA = "sa.preserved-tree/1"
 ZIP_MEDIA_TYPE = "application/zip"
@@ -92,7 +93,7 @@ def _zip_bytes(entries: Iterable[tuple[str, Path]]) -> bytes:
 def _authoritative_archive_path(project_ref: refs.ProjectRef, sha256: str) -> Path:
     return (
         project_ref.root
-        / "files"
+        / FILES_DIR
         / "objects"
         / sha256[:2]
         / sha256[2:4]
@@ -105,7 +106,7 @@ def _managed_bytes(project_ref: refs.ProjectRef, filename: str, physical: Path) 
 
     if physical.is_file():
         return physical.read_bytes()
-    page_manifest = project_ref.root / "files" / "manifest.json"
+    page_manifest = project_ref.root / FILES_DIR / "manifest.json"
     try:
         index = json.loads(page_manifest.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
@@ -142,7 +143,7 @@ def _reuse_existing(
         `put_file` 的全空间物化；只读 manifest + 校验既有 zip 的 sha。
     """
 
-    page_files = project_ref.root / "files"
+    page_files = project_ref.root / FILES_DIR
     manifest_path = page_files / f"preserved-{slug}.manifest.json"
     zip_path = page_files / f"preserved-{slug}.zip"
     if not manifest_path.is_file():
@@ -221,7 +222,7 @@ def preserve_tree(
     参数
     ----
     project_ref:
-        目标项目（受管文件落在它的根页 ``files/``）。
+        目标项目（受管文件落在它的根页 ``__files__/``）。
     source_dir_rel:
         源目录相对路径。默认相对 ``project_ref.root``；迁移时传 ``source_root``
         指到 fixture 项目根，读 v0 原字节、写 v1 项目。
@@ -274,7 +275,7 @@ def preserve_tree(
     record = refs.read_project_record(project_ref.root)
     page_id = record.get("root_page_id")
     if not isinstance(page_id, str) or not page_id:
-        raise PreserveError(f"项目记录缺少 root_page_id：{project_ref.root / 'record.json'}")
+        raise PreserveError(f"项目记录缺少 root_page_id：{project_ref.root / PROJECT_RECORD_NAME}")
 
     zip_result = _substrate.put_file(
         project_ref.space_ref,
@@ -319,12 +320,12 @@ def preserve_tree(
         "archive_path": str(
             _authoritative_archive_path(project_ref, str(zip_result["sha256"]))
             if zip_result.get("storage") == "objects"
-            else project_ref.root / "files" / zip_name
+            else project_ref.root / FILES_DIR / zip_name
         ),
         "manifest_file_id": manifest_result["file_id"],
         "manifest_sha256": manifest_result["sha256"],
         "manifest": manifest_name,
-        "manifest_path": str(project_ref.root / "files" / manifest_name),
+        "manifest_path": str(project_ref.root / FILES_DIR / manifest_name),
         "updated": zip_result["updated"],
         "reused": False,
         "entries": records,

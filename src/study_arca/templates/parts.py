@@ -19,7 +19,18 @@ PART_RE = re.compile(
 
 
 RESERVED_PAGE_ENTRY_NAMES = frozenset(
-    {"files", ".wiki", "page.json", "index.md", "content.json", "index.manual.md"}
+    {
+        "__files__",
+        ".wiki",
+        "__page__.json",
+        "__index__.md",
+        "__content__.json",
+        "__index__.manual.md",
+        "__record__.json",
+        "__cache__",
+        "__temp__",
+        "__src__",
+    }
 )
 
 

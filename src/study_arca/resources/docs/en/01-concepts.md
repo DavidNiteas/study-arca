@@ -9,7 +9,7 @@ live, and how versions and citations work. After reading it you can interpret
 ```text
 arca     root container: a directory + arca.json (members)      → arca_<name>
 └── Space        carrying unit: a page tree + .wiki/space.json  → space_<name>
-    └── Project  study workspace: root page + record.json + .git → p-<date>-<slug>
+    └── Project  study workspace: root page + __record__.json + .git → p-<date>-<slug>
         └── entities (session / section / chapter / book)        → ses-/task-/view-/sec-/ch-/bk-
 ```
 
@@ -17,9 +17,9 @@ arca     root container: a directory + arca.json (members)      → arca_<name>
   `arca_id`, name and member Spaces; arca is a **pure container** with no default Space.
 - **Space** is the carrying unit (`sa space create`). `.wiki/space.json` records
   `space_id`, `root_page_id` and the default content profile.
-- **Project** is a study workspace (`sa project new`). Identity lives in `record.json`
+- **Project** is a study workspace (`sa project new`). Identity lives in `__record__.json`
   (`sa.project/1`); each project is an **independent git repository**.
-- **Entities** are nodes of the project page tree; each has a card (`files/*.json`) and
+- **Entities** are nodes of the project page tree; each has a card (`__files__/*.json`) and
   body pages.
 
 Space only understands pages; Project and entities are product concepts. The Space root
@@ -30,15 +30,15 @@ page only registers which projects exist; business summaries come from
 
 | Form | Location | Role |
 |---|---|---|
-| Machine truth | `record.json`, `files/*.json` (cards/network/manifest/citations) | verification, retrieval, citation |
-| Human pages | `index.md` and part pages (Markdown) | reading, reports, rendering |
+| Machine truth | `__record__.json`, `__files__/*.json` (cards/network/manifest/citations) | verification, retrieval, citation |
+| Human pages | `__index__.md` and part pages (Markdown) | reading, reports, rendering |
 
 Machine truth wins; `sa * check` / `sa verify` report drift. Hand-editing managed JSON
 outside the body breaks hashes and aliases.
 
 ## 3. Project
 
-Key fields in `record.json`:
+Key fields in `__record__.json`:
 
 ```json
 {
@@ -76,7 +76,7 @@ Key fields in `record.json`:
 
 ## 5. Cards, templates and features
 
-A card is `files/session.json` (`arca.session/1`; narrative levels use
+A card is `__files__/session.json` (`arca.session/1`; narrative levels use
 `arca.section/1`, `arca.chapter/1`, `arca.book/1`):
 
 ```json
@@ -120,7 +120,7 @@ pointing at a page or a section inside a page.
 
 ## 7. Networks
 
-Each entity may have one network (`files/network.json`, `arca.network/1`): nodes + edges.
+Each entity may have one network (`__files__/network.json`, `arca.network/1`): nodes + edges.
 
 ```text
 node types: source | material | structured | session | dispute | gap
@@ -153,14 +153,14 @@ edges:      basis (conclusion → evidence, reverse DAG) | contradiction
 
 | Domain | Contents | Location | In git |
 |---|---|---|---|
-| Text | pages, cards, network, manifest, citation records, large-text registry | `<page>/files/<path>` / root JSON | yes |
-| Blob | attachment bytes (pdf/images/archives/docx/pptx…) | `<page>/files/objects/ab/cd/<sha>` | **no** |
+| Text | pages, cards, network, manifest, citation records, large-text registry | `<page>/__files__/<path>` / root JSON | yes |
+| Blob | attachment bytes (pdf/images/archives/docx/pptx…) | `<page>/__files__/objects/ab/cd/<sha>` | **no** |
 
 - Blobs are **Page-owned**: bytes exist only in the owning Page's object area; the
   manifest records `sha256`/`size`/`storage=objects` and there is no materialized copy.
 - **Zero deduplication**: the same bytes used by two Pages are two objects; within one
   Page the same sha shares one object.
-- `.gitignore` excludes `**/files/objects/`; `sa verify` checks that objects are not
+- `.gitignore` excludes `**/__files__/objects/`; `sa verify` checks that objects are not
   tracked.
 - Restore a damaged object with `sa file restore <project> --page <id> --file <id>
   --input <bytes>`; input bytes must match the manifest declaration.
@@ -174,7 +174,7 @@ edges:      basis (conclusion → evidence, reverse DAG) | contradiction
   pre-commit hook refuse.
 - Registration keys are project-relative path + sha256 + size; a sha change requires
   re-registration.
-- It is not a blob: the file stays in `files/` and enters git.
+- It is not a blob: the file stays in `__files__/` and enters git.
 
 ## 11. Citations, fork and integrity
 
@@ -189,12 +189,12 @@ edges:      basis (conclusion → evidence, reverse DAG) | contradiction
   `--deepcopy` copies bytes, allocates a new FileId and records it in the target
   manifest. A ref shows as `reference-only` in verify and is not broken.
 - **Integrity**: `complete / history-only / broken`. Fold anchors live in
-  `files/folds.json`; only a missing sha listed in `drop` is `history-only`; a missing
+  `__files__/folds.json`; only a missing sha listed in `drop` is `history-only`; a missing
   `keep` is still broken.
 
 ## 12. Reports
 
-- Report workspace: `files/report/rpt-NNNN/`.
+- Report workspace: `__files__/report/rpt-NNNN/`.
   - **Derived** files (`plans/`, `previews/`, HTML under `artifacts/`) are reproducible
     and gitignored.
   - **Deliverables** (docx/pptx binaries) are blobs in the project root Page object

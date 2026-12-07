@@ -54,7 +54,7 @@ class AliasRegistryTests(SessionWorkspaceTest):
 
     def test_table_persists_to_project_files(self):
         register_alias(self.project, "cycle", "q-001", "ses-a", kind="session")
-        path = self.project_root / "files" / "legacy-aliases.json"
+        path = self.project_root / "__files__" / "legacy-aliases.json"
         self.assertTrue(path.is_file())
         data = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(data["schema"], "sa.legacy-alias/1")
@@ -79,7 +79,7 @@ class AliasRegistryTests(SessionWorkspaceTest):
             register_alias(self.project, "cycle", "q-001", "ses-a", kind="")
 
     def test_corrupt_table_is_not_treated_as_empty(self):
-        path = self.project_root / "files" / "legacy-aliases.json"
+        path = self.project_root / "__files__" / "legacy-aliases.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{not json", encoding="utf-8")
         with self.assertRaises(AliasError):

@@ -6,10 +6,10 @@
 
 关键概念
 --------
-- `text_tree_hash(commit)`：commit 下**受跟踪文本文件**（排除 `**/files/objects/`、
+- `text_tree_hash(commit)`：commit 下**受跟踪文本文件**（排除 `**/__files__/objects/`、
   报告派生目录、`**/__cache__/`、`**/__temp__/`、`.arca/logs/`）按 `path` 排序后：
   `sha256("\n".join(f"{path}\\0{blob_sha}"))`。
-- `blobs_at(commit)`：读 commit 下所有 `**/files/manifest.json` 的 `storage=objects`
+- `blobs_at(commit)`：读 commit 下所有 `**/__files__/manifest.json` 的 `storage=objects`
   条目，逐项查**本地**对象区 → `present | folded | missing`；`folded` 只认当前
   `folds.json` 的**可信 drop**（`keep` 不算折叠）。
 """
@@ -25,6 +25,7 @@ from typing import Any, Iterator
 from . import refs
 from .tempdirs import is_cache_or_temp_path
 from .version_control import is_objects_path
+from arca_wiki.adapters.filesystem.layout import FILES_DIR, OBJECTS_DIR_NAME
 
 
 class CommitReaderError(RuntimeError):
@@ -90,8 +91,8 @@ def _tree(root: Path, commit: str) -> list[tuple[str, str, str]]:
 def _is_report_derived(path: str) -> bool:
     parts = [part.casefold() for part in PurePosixPath(path.replace("\\", "/")).parts]
     for index, part in enumerate(parts):
-        if part == "files" and index + 1 < len(parts) and parts[index + 1] == "report":
-            # files/report/<id>/(plans|previews|artifacts)
+        if part == FILES_DIR and index + 1 < len(parts) and parts[index + 1] == "report":
+            # __files__/report/<id>/(plans|previews|artifacts)
             if index + 3 < len(parts) and parts[index + 3] in {
                 "plans",
                 "previews",
@@ -160,19 +161,65 @@ def text_tree_hash(root: str | Path, commit: str) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def is_legacy_layout(root: str | Path, commit: str) -> bool:
+    """commit 是否使用 1.4.0 之前的旧页面布局（无 `__xxx__`）。
+
+    判据**正判据优先**：出现 `__page__.json` 或任意 `__files__/manifest.json` 即新布局，
+    立即返回 False——否则新布局里正常的 `<page>/__files__/index.md`（材料索引）会被
+    basename 匹配误判成旧 `index.md`。
+
+    只有当正判据缺位时，才检查**页根深度**的旧名：根页文件（路径不含 `/`）或父目录带
+    `page.json` 的 `page.json`/`index.md`/`record.json`，以及页根下 `files/manifest.json`
+    / `files/network.json`。命中即视为「历史不可读」。
+    """
+
+    paths = [
+        path.replace("\\", "/")
+        for path, _sha, mode in _tree(Path(root), commit)
+        if mode != "160000"
+    ]
+    path_set = set(paths)
+
+    for path in paths:
+        parts = path.split("/")
+        if parts[-1] == "__page__.json":
+            return False
+        if len(parts) >= 2 and parts[-2] == FILES_DIR and parts[-1] == "manifest.json":
+            return False
+
+    for path in paths:
+        parts = path.split("/")
+        name = parts[-1]
+        parent = "/".join(parts[:-1])
+        is_page_root = not parent or f"{parent}/page.json" in path_set
+        if name == "page.json":
+            return True
+        if name in {"index.md", "record.json"} and is_page_root:
+            return True
+        if (
+            name in {"manifest.json", "network.json"}
+            and len(parts) >= 2
+            and parts[-2] == "files"
+        ):
+            page_dir = "/".join(parts[:-2])
+            if not page_dir or f"{page_dir}/page.json" in path_set:
+                return True
+    return False
+
+
 def _page_rel_for(path: str, filename: str) -> str | None:
-    """`.../<page>/files/<filename>` → `<page>`（根页 `files/<filename>` → `""`）。"""
+    """`.../<page>/__files__/<filename>` → `<page>`（根页 `__files__/<filename>` → `""`）。"""
 
     parts = PurePosixPath(path).parts
-    if len(parts) >= 2 and parts[-2] == "files" and parts[-1] == filename:
+    if len(parts) >= 2 and parts[-2] == FILES_DIR and parts[-1] == filename:
         return "/".join(parts[:-2])
     return None
 
 
 def iter_manifests(root: str | Path, commit: str) -> Iterator[tuple[str, dict]]:
-    """遍历 commit 内所有 `**/files/manifest.json`，产出 `(page_rel, manifest_dict)`。
+    """遍历 commit 内所有 `**/__files__/manifest.json`，产出 `(page_rel, manifest_dict)`。
 
-    根页的 `files/manifest.json` 没有前导目录，`page_rel=""`（不能靠 `"/files/..."` 后缀）。
+    根页的 `__files__/manifest.json` 没有前导目录，`page_rel=""`（不能靠 `"/__files__/..."` 后缀）。
     """
 
     import json
@@ -195,9 +242,9 @@ def iter_manifests(root: str | Path, commit: str) -> Iterator[tuple[str, dict]]:
 
 
 def iter_network_files(root: str | Path, commit: str) -> Iterator[tuple[str, dict]]:
-    """遍历 commit 内所有 `**/files/network.json`，产出 `(page_rel, network_dict)`。
+    """遍历 commit 内所有 `**/__files__/network.json`，产出 `(page_rel, network_dict)`。
 
-    根页 `files/network.json` → `page_rel=""`。
+    根页 `__files__/network.json` → `page_rel=""`。
     """
 
     import json
@@ -263,8 +310,8 @@ def _object_present(root: Path, page_rel: str, sha256: str) -> bool:
     candidate = (
         root
         / page_rel
-        / "files"
-        / "objects"
+        / FILES_DIR
+        / OBJECTS_DIR_NAME
         / sha256[:2]
         / sha256[2:4]
         / sha256
@@ -343,6 +390,7 @@ __all__ = [
     "blobs_at",
     "head_commit",
     "is_git_repo",
+    "is_legacy_layout",
     "iter_manifests",
     "iter_network_files",
     "object_entries",

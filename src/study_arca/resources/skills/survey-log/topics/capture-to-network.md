@@ -4,9 +4,9 @@ survey 段是台账；network 才是「结论为什么成立」的机器可读�
 
 ```text
 1. 抓取     拿到原始字节（下载 / 复制），记录来源坐标
-2. File     字节进 session 的 files/，得到 sha256（材料挂载见 skill:material-mount）
+2. File     字节进 session 的 __files__/，得到 sha256（材料挂载见 skill:material-mount）
 3. survey   在 {#survey} 段登记一行（格式见 register-format）
-4. source   在 files/network.json 加 source 节点；props 记来源 id 与路径
+4. source   在 __files__/network.json 加 source 节点；props 记来源 id 与路径
 5. basis    连边：结论节点 →来源节点（from=结论、to=依据；反向 DAG）
 ```
 

@@ -7,7 +7,7 @@
 - 结构：**反向 DAG**（边从结论指向依据，`from` = 结论、`to` = 依据）——仅 `basis`
   子图要求无环；`contradiction` 是对称冲突的显式登记（双方互指是冗余而非环），
   只禁 self-loop；
-- 存储：单文件 `files/network.json` 在 session 根页组内（File 权威，受管写）；
+- 存储：单文件 `__files__/network.json` 在 session 根页组内（File 权威，受管写）；
 - `session` 节点持**对 session 的引用**（`refs` 里 `kind=session`），不持 session 内容；
 - `props` 是弹性区（业务自由写入的 JSON 对象），schema 不解释其语义。
 
@@ -751,7 +751,7 @@ def network_bytes(data: Mapping[str, Any]) -> bytes:
 
 
 def read_network_text(entity: Any) -> str:
-    """读某个实体的 `files/network.json` 原文（只读；未初始化即报错）。"""
+    """读某个实体的 `__files__/network.json` 原文（只读；未初始化即报错）。"""
 
     if not is_entity_ref(entity):
         raise NetworkError(f"entity 必须是实体引用（SessionRef/EntityRef）：{entity!r}")

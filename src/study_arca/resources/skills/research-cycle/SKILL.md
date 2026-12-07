@@ -20,9 +20,9 @@ description: 在 Study Arca 项目中执行专业调研循环，接手进行中�
 ### 1.1 定位容器
 
 - 读 `arca.json` 的 `members`（或从当前目录向上找最近的 `arca.json`）；不要扫描任意目录。
-- 在 Space 根页 / `index.md` 找 Project（`p-YYYYMMDD-slug/`），读 `record.json` 与 `index.md`。
+- 在 Space 根页 / `__index__.md` 找 Project（`p-YYYYMMDD-slug/`），读 `__record__.json` 与 `__index__.md`。
 - `sa project view <project>`：业务 session 清单、section 与覆盖矩阵；`sa project list <space>` 可列出项目。
-- `sa project view` 是**受管写**：会刷新根页实体清单并改变语义哈希——只读理解时读 `record.json` / 首页磁盘态，不要对只读 fixture 跑它。`sa project view --space` 是只读汇总。
+- `sa project view` 是**受管写**：会刷新根页实体清单并改变语义哈希——只读理解时读 `__record__.json` / 首页磁盘态，不要对只读 fixture 跑它。`sa project view --space` 是只读汇总。
 
 ### 1.2 读在手状态（按 ID，不按目录名猜）
 
@@ -35,20 +35,20 @@ sa network lint <session>          # 结构错误（error）与开放矛盾（in
 sa network trace <session> --node <node>   # 沿 basis 回溯依据链
 ```
 
-- 正文读 `index.md`，按 `{#goal}` `{#progress}` `{#conclusions}` `{#survey}` `{#materials}` `{#participants}` 定位；标题可自定义，锚点才是契约。
-- 材料看 `files/manifest.json`（path + sha256 + storage）；网络 `refs.kind=file` 指向同一哈希。
-- 二进制材料在 `<page>/files/objects/ab/cd/<sha>`，不进 git；小文本在 `files/<path>`。
+- 正文读 `__index__.md`，按 `{#goal}` `{#progress}` `{#conclusions}` `{#survey}` `{#materials}` `{#participants}` 定位；标题可自定义，锚点才是契约。
+- 材料看 `__files__/manifest.json`（path + sha256 + storage）；网络 `refs.kind=file` 指向同一哈希。
+- 二进制材料在 `<page>/__files__/objects/ab/cd/<sha>`，不进 git；小文本在 `__files__/<path>`。
 - 超 1 MiB 的真文本必须在 `.arca/large-text.json` 注册（`sa project large-text`），否则提交被拒。
-- 引用记录在 `files/citations.json`：`{source_project, commit, text_tree_hash, node_ids, blobs[]}`。
+- 引用记录在 `__files__/citations.json`：`{source_project, commit, text_tree_hash, node_ids, blobs[]}`。
 
 ### 1.2.1 接手时三层状态的读法与优先级
 
-1. **先读项目卡**（`record.json` 的 `lifecycle` / `legacy_status`）：项目是否已交付。
+1. **先读项目卡**（`__record__.json` 的 `lifecycle` / `legacy_status`）：项目是否已交付。
    `legacy_status=delivered` 表示研究已交付；`lifecycle` 只有 `active/suspended`。
-2. **再读最近轮的 round_close**（对应轮次 `index.md` 的 `{#progress}` 里 `cycle.round_close` 段）：最后一轮做完没有、它明确列出的「未决」是什么。
+2. **再读最近轮的 round_close**（对应轮次 `__index__.md` 的 `{#progress}` 里 `cycle.round_close` 段）：最后一轮做完没有、它明确列出的「未决」是什么。
 3. **最后看 session 状态**：`sa project view` 的 `by_lifecycle` 常显示大量 `active`——这些是历史承载，不是待办清单。
 
-- 真实例：`p-demo-project-alpha` 的 `record.json` 是 `legacy_status=delivered`，`sa project view` 显示 `active=61`；最近轮 `task-20261101-cycle-round-r-demo-cases-v1` 的 `{#progress}` 已有 `round_close rc-demo-cases`（「机制研究已完成、修订与发布完成」＋未决项）。
+- 真实例：`p-demo-project-alpha` 的 `__record__.json` 是 `legacy_status=delivered`，`sa project view` 显示 `active=61`；最近轮 `task-20261101-cycle-round-r-demo-cases-v1` 的 `{#progress}` 已有 `round_close rc-demo-cases`（「机制研究已完成、修订与发布完成」＋未决项）。
 - 结论：项目已收口，61 个 `active` 是历史承载而非授权待办。**不把 active 旧任务当待办逐个执行**；接手动作是先解读「已完成 / 未决」并等首席研究员授权，不自行开轮或选循环出口。
 
 ### 1.3 建立「我知道什么 / 我缺什么」
@@ -63,9 +63,9 @@ sa network trace <session> --node <node>   # 沿 basis 回溯依据链
 
 迁移项目常同时出现：`network.json` 的 `edges=0`（已登记退化形态）+ 旧证据号（`s-####` 形态）。此时按 `basis` 沿边追溯走不通，改走「alias → manifest → 对象/文件字节」定位，全程只读：
 
-1. 旧号查 alias 表：`<project>/files/legacy-aliases.json`，按 `domain` + `legacy_id` 取 `new_ref`（file_id）。
-2. file_id 查页 manifest：`<page>/files/manifest.json` 的 `files[]`，按 `file_id` 取 `path`、`sha256`、`storage`。
-3. 读字节：`storage=objects` 读 `<page>/files/objects/ab/cd/<sha>`；否则读 `<page>/files/<path>`；sha256 应等于 manifest 声明。
+1. 旧号查 alias 表：`<project>/__files__/legacy-aliases.json`，按 `domain` + `legacy_id` 取 `new_ref`（file_id）。
+2. file_id 查页 manifest：`<page>/__files__/manifest.json` 的 `files[]`，按 `file_id` 取 `path`、`sha256`、`storage`。
+3. 读字节：`storage=objects` 读 `<page>/__files__/objects/ab/cd/<sha>`；否则读 `<page>/__files__/<path>`；sha256 应等于 manifest 声明。
 
 - 只读定位，不补边、不改迁移字节；需要可追溯性时按 09 §3 新增 `basis` / `contradiction` 边。
 
@@ -135,7 +135,7 @@ sa lint <project>              # 仅存量项目
 先按工作域读本 skill 对应段落与命令 `--help`；本 skill 不复制 schema。
 
 - **立项**：话题 session 正文写目的/读者/问题/范围/截至/验收；用户批准原话冻结为材料。未批准的草案不启动正式轮次。
-- **调研**：任务 session 的 `{#survey}` 写检索路径与覆盖；来源登记为 `source` 节点（等级/定位符/发布方/取数时间），材料 `attach` 落 `files/`（blob 自动进 objects）并记哈希。
+- **调研**：任务 session 的 `{#survey}` 写检索路径与覆盖；来源登记为 `source` 节点（等级/定位符/发布方/取数时间），材料 `attach` 落 `__files__/`（blob 自动进 objects）并记哈希。
 - **分析**：结论进 `{#conclusions}` 与 `structured`；冲突进 `dispute` + `contradiction`；依据用 `basis` 边（结论 → 依据）。关键文献与实验写清问题、设计与对照、观察与推理桥梁。
 - **讨论**：子话题 session（`--parent`，`{#participants}`）或 `{#progress}`；引用具体材料哈希/commit，不把讨论当来源。
 - **呈现**：内容冻结（commit）→ 设计意图 → 布局 → 目标软件渲染 → 实际读图 → 按元素 ID 修订 → 重渲染 → 再读图；内容问题回分析，视觉问题留在呈现。PPT 走 [presentation-design 技能](../presentation-design/SKILL.md)；DOCX/HTML 用 `sa document|experience convert|validate|build`，只消费冻结 commit 或引用记录。

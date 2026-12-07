@@ -46,7 +46,7 @@ def _record_bytes(space_ref, filename: str) -> bytes:
     page_rel = page_paths[record.owner_page_id]
     if record.storage == "objects":
         return wiki_objects.get(str(space_ref.root), page_rel, record.sha256)
-    return (space_ref.root / page_rel / "files" / record.path).read_bytes()
+    return (space_ref.root / page_rel / "__files__" / record.path).read_bytes()
 
 
 def _archive_sha(path) -> str:
@@ -82,7 +82,7 @@ class IncludeRestoreFidelityTests(SessionWorkspaceTest):
             kind="preserved",
         )
         self.archive = Path(self.preserved["archive_path"])
-        self.manifest = self.project_root / "files" / self.preserved["manifest"]
+        self.manifest = self.project_root / "__files__" / self.preserved["manifest"]
 
     def _ledger_entry(self) -> dict:
         ledger = load_fold_ledger(self.project_root)
@@ -147,11 +147,11 @@ class LegacyLedgerCompatTests(SessionWorkspaceTest):
             label="v0-full-reference",
             source_root=self.fixture_project,
         )
-        self.subset_archive = self.project_root / "files" / self.subset["archive"]
+        self.subset_archive = self.project_root / "__files__" / self.subset["archive"]
 
     def _rewrite_ledger(self, ledger: dict) -> None:
         root_page = json.loads(
-            (self.project_root / "record.json").read_text(encoding="utf-8")
+            (self.project_root / "__record__.json").read_text(encoding="utf-8")
         )["root_page_id"]
         payload = json.dumps(ledger, ensure_ascii=False, indent=2).encode("utf-8")
         _substrate.put_file(

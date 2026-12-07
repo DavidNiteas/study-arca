@@ -22,6 +22,8 @@ from typing import Any
 
 from . import blob_policy, large_text
 from .project import ProjectError
+from .refs import PROJECT_RECORD_NAME
+from arca_wiki.adapters.filesystem.layout import FILES_DIR
 
 
 class ManagedWriteError(ProjectError):
@@ -43,14 +45,14 @@ class WritePlan:
 
 
 def project_root_for(space_root: str | Path, page_rel: str) -> Path | None:
-    """从 Page 物理落点向上找项目根（含 `record.json`）。"""
+    """从 Page 物理落点向上找项目根（含 `__record__.json`）。"""
 
     base = Path(space_root) / page_rel if page_rel else Path(space_root)
     return large_text.find_project_root(base)
 
 
 def _project_relative(project_root: Path, page_dir: Path, filename: str) -> str:
-    return (page_dir.relative_to(project_root) / "files" / filename).as_posix()
+    return (page_dir.relative_to(project_root) / FILES_DIR / filename).as_posix()
 
 
 def plan_write(
@@ -102,7 +104,7 @@ def guard_plain_write(
 
     - `text`：放行；
     - `large_text`：必须已注册（项目内相对路径 = `relative`）；
-    - `blob`：项目已有 `.git` 或含 `record.json`（必将 git 化的 v1 项目）→ 拒绝；
+    - `blob`：项目已有 `.git` 或含 `__record__.json`（必将 git 化的 v1 项目）→ 拒绝；
       只有真正的临时/非项目目录放行。
     """
 
@@ -120,10 +122,10 @@ def guard_plain_write(
             threshold=threshold,
         )
         return classification
-    # v1 项目（含 `record.json`）一定会被 git 化（可能正处于 `ensure_project_git`
+    # v1 项目（含 `__record__.json`）一定会被 git 化（可能正处于 `ensure_project_git`
     # 之前的迁移窗口）——不能靠「此刻没有 .git」放行，否则随后 `git add -A`
     # 会把 blob 提交。只有真正的临时/非项目目录才放行。
-    if (root / ".git").exists() or (root / "record.json").is_file():
+    if (root / ".git").exists() or (root / PROJECT_RECORD_NAME).is_file():
         raise ManagedWriteError(
             f"二进制文件不允许落进项目 git 可见路径：{relative} "
             f"（{classification.reason}）。版本链下 blob 只能进 Page 自持对象区；"

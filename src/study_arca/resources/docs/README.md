@@ -11,7 +11,7 @@ Study Arca 是一套**研究信息工程**工具：把调研过程中的问题�
 |---|---|---|
 | [00 · 安装与起步](00-安装与起步.md) | 安装、体检、建 arca/Space/Project、模板注册、第一条 session、git 版本链 | 第一次上手 |
 | [01 · 核心概念](01-核心概念.md) | arca / Space / Project / 实体 / 模板 / 网络 / **commit 版本** / Page 自持 blob / 引用 | 想弄清「为什么这样组织」 |
-| [02 · 项目布局](02-项目布局.md) | 磁盘上的真实文件形态（含 `.git`、`.arca/`、`files/objects/`） | 找文件、写脚本、核对形态 |
+| [02 · 项目布局](02-项目布局.md) | 磁盘上的真实文件形态（含 `.git`、`.arca/`、`__files__/objects/`） | 找文件、写脚本、核对形态 |
 | [03 · 工作流](03-工作流.md) | 日常循环与常用命令面（按用途分组） | 日常推进研究 |
 | [04 · 旧工作区导入](04-旧工作区导入.md) | 把旧格式工作区（`research/cycle.json` 或 synthesis 工作区）导入 arca | 从既有工作区搬家 |
 
@@ -37,7 +37,7 @@ Study Arca 是一套**研究信息工程**工具：把调研过程中的问题�
 - 示例中的 ID 与目录名一律用 `demo-` 前缀虚构（如 `demo-project`、
   `ses-20261130-demo-topic`），不对应任何真实数据。
 - 路径含空格时加引号；示例统一用 PowerShell 写法，bash 下把反引号换成 `\` 即可。
-- 写操作只走 CLI；手改受管 JSON（卡、`network.json`、`files/manifest.json`）会破坏
+- 写操作只走 CLI；手改受管 JSON（卡、`network.json`、`__files__/manifest.json`）会破坏
   哈希，`sa * check` / `sa verify` 会如实报出来。
 - **版本 = 项目 git 的每一次 commit**；没有别的版本实体。交付物与引用都钉 commit，
   不再使用 archive/release。

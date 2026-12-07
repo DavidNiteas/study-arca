@@ -123,7 +123,7 @@ class CrossLevelCitationTests(NarrativeWorkspaceTest):
             cites=[{"kind": "section", "id": section["entity_id"]}],
         )
         # 下级实体本身不变（不知道被引用；没有反向字段写回）
-        lower = json.loads(Path(section["entity_ref"], "files", "section.json").read_text(encoding="utf-8"))
+        lower = json.loads(Path(section["entity_ref"], "__files__", "section.json").read_text(encoding="utf-8"))
         self.assertEqual(lower["cites"], [])
         self.assertNotIn("cited_by", lower)
         self.assertEqual(len(book["card"]["cites"]), 1)

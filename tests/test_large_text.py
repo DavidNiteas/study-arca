@@ -14,7 +14,7 @@ from study_arca import large_text as LT
 def _project(tmp_path: Path) -> Path:
     root = tmp_path / "proj"
     root.mkdir()
-    (root / "record.json").write_text(
+    (root / "__record__.json").write_text(
         json.dumps(
             {
                 "schema": "sa.project/1",
@@ -74,11 +74,11 @@ def test_pre_register_missing_path_with_explicit_digest(tmp_path):
     digest = hashlib.sha256(b"pending").hexdigest()
 
     entry = LT.register(
-        "files/pending.md", reason="预登记", project=root, sha256=digest, size=7
+        "__files__/pending.md", reason="预登记", project=root, sha256=digest, size=7
     )["entry"]
 
-    assert entry["path"] == "files/pending.md"
-    assert LT.is_registered(root, "files/pending.md", digest)
+    assert entry["path"] == "__files__/pending.md"
+    assert LT.is_registered(root, "__files__/pending.md", digest)
 
 
 def test_register_rejects_blob_file(tmp_path):
@@ -96,12 +96,12 @@ def test_require_registered_error_has_two_exits_and_command(tmp_path):
     digest = hashlib.sha256(b"x" * 20).hexdigest()
 
     with pytest.raises(LT.LargeTextError) as excinfo:
-        LT.require_registered(root, "files/big.md", digest, size=20, threshold=8)
+        LT.require_registered(root, "__files__/big.md", digest, size=20, threshold=8)
 
     message = str(excinfo.value)
     assert "large-text" in message
     assert "blob" in message
-    assert "sa project large-text files/big.md" in message
+    assert "sa project large-text __files__/big.md" in message
     assert digest in message
     assert excinfo.value.code == "large_text_unregistered"
 

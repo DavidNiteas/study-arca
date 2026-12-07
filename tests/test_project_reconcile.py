@@ -26,7 +26,7 @@ class ProjectReconcileTests(SessionWorkspaceTest):
         self.session = self.session_ref(payload)
         # 受管写一次：catalog + page-baseline 建立
         views.project_view(self.project)
-        self.pages = sorted(self.session.root.rglob("index.md"))
+        self.pages = sorted(self.session.root.rglob("__index__.md"))
         assert len(self.pages) >= 2
 
     def _tamper(self, count: int = 2) -> None:

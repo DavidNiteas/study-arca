@@ -156,7 +156,7 @@ def write_registry(project_root: str | Path, entries: Iterable[LargeTextEntry]) 
 
 
 def find_project_root(start: str | Path) -> Path | None:
-    """从 `start` 向上找最近的含 `record.json` 的项目根。"""
+    """从 `start` 向上找最近的含 `__record__.json` 的项目根。"""
 
     current = Path(start).resolve()
     while True:

@@ -41,6 +41,8 @@ from ..entity.kinds import (
 from ..refs import TEMPLATE_ID_RE
 from .errors import TemplateError
 from .parts import (
+    # 这三个名字本模块已不再使用，但 session/template 与 templates/__init__ 门面经本模块
+    # re-export（保持公开面不变），所以保留导入。
     DIRECTORY_PAGE_POLICIES,
     PART_RE,
     RESERVED_PAGE_ENTRY_NAMES,
@@ -505,7 +507,11 @@ def _check_prefix_role(template_id: str, role: str, *, component: bool) -> None:
 
 
 def validate_structure(template: Template) -> None:
-    """模板自身的结构校验（重复 part、保留目录名、特征段落契约；不含骨架完整性）。"""
+    """模板自身的结构校验（重复 part、特征段落契约；不含骨架完整性）。
+
+    **不再检查「保留目录名」**：`part_dirname` 会把 `_`/`.` 清洗成 `-`（`__files__` → `files`），
+    保留名根本不可能出现在 section 的物理目录名里——那种检查是死代码，不再保留。
+    """
 
     seen: dict[str, Section] = {}
     for section in template.sections:
@@ -513,16 +519,6 @@ def validate_structure(template: Template) -> None:
             raise TemplateError(f"part 重复：{section.part!r}（一个模板里每个 part 只能有一个 section）")
         seen[section.part] = section
 
-    for section in template.sections:
-        if section.page_policy not in DIRECTORY_PAGE_POLICIES:
-            continue
-        dirname = part_dirname(section.part)
-        if dirname in RESERVED_PAGE_ENTRY_NAMES:
-            raise TemplateError(
-                f"section {section.part!r}（page_policy={section.page_policy}）的物理目录名 "
-                f"{dirname!r} 与载体保留名冲突（保留：{', '.join(sorted(RESERVED_PAGE_ENTRY_NAMES))}）；"
-                "会写进底座自己的条目里（如 files/ 附属文件区），请改 section 名"
-            )
     if template.role == "feature" and template.tag is not None:
         from ..entity.features import FEATURE_SECTIONS
 

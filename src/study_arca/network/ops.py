@@ -9,7 +9,7 @@
   在未初始化时以 :class:`NetworkMissingError` 拒绝（避免空文件漂移）；
 - **撤回不删除**：`retract` 只置 `retracted=true` + `retracted_at`，节点与既有边保留
   （历史可追溯）；撤回节点**不可再作新连边端点**，既有入射/出射边由 lint 报 warning；
-- **fork 复制单节点**：跨 session 只读对方 `files/network.json`，复制内容与 props，
+- **fork 复制单节点**：跨 session 只读对方 `__files__/network.json`，复制内容与 props，
   强制写 `forked_from`（源网络/源 session/源节点）+ `forked_at`，并保留原 `created_at`。
 """
 
@@ -23,6 +23,7 @@ from typing import Any, Mapping, Sequence
 from .. import commit_reader
 from ..entity import _substrate as entity_substrate
 from ..refs import is_entity_ref, network_id_for_entity
+from ..refs import FILES_DIR, OBJECTS_DIR_NAME
 from . import _substrate, model
 from .errors import NetworkOpError
 
@@ -74,7 +75,7 @@ def _save(entity: Any, network: Mapping[str, Any]) -> None:
 
 
 def init_network(entity: Any, *, created_at: str | None = None) -> dict[str, Any]:
-    """显式创建空网络（`files/network.json`）；已存在即拒绝（不静默覆盖）。"""
+    """显式创建空网络（`__files__/network.json`）；已存在即拒绝（不静默覆盖）。"""
 
     entity = _require_entity(entity)
     if entity.network_path.exists():
@@ -306,8 +307,8 @@ def _create_node_ref_files(
             object_path = (
                 source_root
                 / str(entry.get("page") or "")
-                / "files"
-                / "objects"
+                / FILES_DIR
+                / OBJECTS_DIR_NAME
                 / sha256[:2]
                 / sha256[2:4]
                 / sha256

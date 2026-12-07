@@ -6,13 +6,13 @@
 
 | page_policy | 物理形态 | 卡的 part 落位 |
 |---|---|---|
-| `inline` | 写进实体根页 `index.md` 的同名 section（`## <部分名>`） | `{page_id: 根页, section: <part>}` |
+| `inline` | 写进实体根页 `__index__.md` 的同名 section（`## <部分名>`） | `{page_id: 根页, section: <part>}` |
 | `own-page` | 实体根页下的独立子页（目录名取 part 末段，如 `goal/`） | `{page_id: 该子页, section: null}` |
 | `sub-pages` | 子页目录容器（占位说明允许的子模板类型；子实体由后续批次创建） | `{page_id: 容器页, section: null}` |
 
 - 每部分生成**说明性占位正文**（如「目标与意图（待填）」+ 模板 description 的指引），
   不预填业务内容；
-- 实体卡写 `files/<kind>.json`（File 权威）——卡只记落位索引，**不复制正文**；
+- 实体卡写 `__files__/<kind>.json`（File 权威）——卡只记落位索引，**不复制正文**；
 - 创建时把模板版本钉进卡（`template_version`）+ 模板文件摘要（`template_sha256`）。
 
 落点：叙事级实体与 session 同层，是**项目根页下的一级实体**
@@ -29,6 +29,7 @@ from typing import Any, Mapping, Sequence
 from arca_wiki.core.errors import CommandRejected
 from arca_wiki.core.identity.ids import mint_id
 from arca_wiki.core.space import commands as wiki_commands
+from arca_wiki.adapters.filesystem.layout import FILES_DIR
 
 from .. import refs
 from .. import managed_write
@@ -109,7 +110,7 @@ def _inline_block(section: template_mod.Section, template: template_mod.Template
 def _section_placeholder(
     section: template_mod.Section, template: template_mod.Template, kind: EntityKind
 ) -> str:
-    """独立子页/容器页的占位正文（页面标题已在 page.json，正文只放指引）。
+    """独立子页/容器页的占位正文（页面标题已在 __page__.json，正文只放指引）。
 
     约定段落若被模板放到独立页，也在正文首行带同样的锚点（人读标题与锚点解耦）。
     """
@@ -602,7 +603,7 @@ def instantiate(
         "root_page_id": root_page_id,
         "pages": pages,
         "parts": payload_parts,
-        "card_path": str(entity_root / "files" / kind.card_filename),
+        "card_path": str(entity_root / FILES_DIR / kind.card_filename),
         "card": card,
     }
     if kind.name == "session":

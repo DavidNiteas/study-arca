@@ -10,8 +10,8 @@ demo-arca/
 ├── arca.json                 # sa.arca/1: arca_id, name, members (Space list)
 ├── research/                 # Space (created by sa space create; init creates none)
 │   ├── .wiki/space.json
-│   ├── index.md
-│   └── page.json
+│   ├── __index__.md
+│   └── __page__.json
 └── templates/                # arca-level template registry
 ```
 
@@ -27,8 +27,8 @@ research/
 │   ├── space.json            # space_id, root_page_id, default content profile
 │   ├── page-baseline.json    # page body baseline from the last managed write
 │   └── catalog.json          # read cache (derived, rebuildable)
-├── index.md                  # Space root page: registers which projects exist
-└── page.json                 # root page metadata
+├── __index__.md                  # Space root page: registers which projects exist
+└── __page__.json                 # root page metadata
 ```
 
 - `.wiki/` is internal carrying-layer state: **read-only**. `catalog.json` is a cache;
@@ -42,7 +42,7 @@ research/
 ```text
 p-20261130-demo-project/
 ├── .git/                     # project git repository: every commit = a version
-├── .gitignore                # ignores **/files/objects/, **/__cache__/, **/__temp__/, .arca/logs/, report derived dirs
+├── .gitignore                # ignores **/__files__/objects/, **/__cache__/, **/__temp__/, .arca/logs/, report derived dirs
 ├── .gitattributes            # * -text (no EOL/encoding conversion)
 ├── .arca/
 │   ├── large-text.json       # sa.large-text/1 registry (in git)
@@ -51,11 +51,11 @@ p-20261130-demo-project/
 │   └── logs/                 # hook skip log (gitignored)
 ├── __cache__/                # business cache (gitignored; no manifest/integrity)
 ├── __temp__/                 # temporary intermediates (gitignored; 24h auto-expiry)
-├── record.json               # sa.project/1: machine identity
-├── index.md                  # project root page
-├── page.json
+├── __record__.json               # sa.project/1: machine identity
+├── __index__.md                  # project root page
+├── __page__.json
 ├── .templates/               # project-level template registry
-├── files/
+├── __files__/
 │   ├── manifest.json         # root page managed-file manifest
 │   ├── objects/ab/cd/<sha>   # root page blob area (not in git)
 │   ├── report/               # report workspace (see §6)
@@ -64,17 +64,17 @@ p-20261130-demo-project/
 └── task-20261130-demo-task/
 ```
 
-- `record.json` is the machine identity; `index.md` is the human entry. On conflict,
-  `record.json` wins and `sa project check` reports it.
+- `__record__.json` is the machine identity; `__index__.md` is the human entry. On conflict,
+  `__record__.json` wins and `sa project check` reports it.
 - `.templates/` is a managed sidecar; `sa project list` lists it in `sidecar_whitelist`.
 
 ## 4. Entity directory
 
 ```text
 ses-20261130-demo-topic/
-├── index.md                  # body (parts may share a page section)
-├── page.json
-├── files/
+├── __index__.md                  # body (parts may share a page section)
+├── __page__.json
+├── __files__/
 │   ├── session.json          # card (schema in §8)
 │   ├── manifest.json         # path + file_id + sha256 + size + storage
 │   ├── network.json          # network (nodes/edges); absent until init
@@ -90,12 +90,12 @@ ses-20261130-demo-topic/
 - Components (material libraries) are session directories with `card.component = true`.
 - Identify entity directories by the level's card filename, not by the directory name.
 
-## 5. Two domains under files/
+## 5. Two domains under __files__/
 
 | Domain | Location | In git | Notes |
 |---|---|---|---|
-| Text | `<page>/files/<path>` | yes | cards/network/small text; large text must be registered |
-| Blob | `<page>/files/objects/ab/cd/<sha>` | **no** | attachment bytes; manifest `storage=objects` |
+| Text | `<page>/__files__/<path>` | yes | cards/network/small text; large text must be registered |
+| Blob | `<page>/__files__/objects/ab/cd/<sha>` | **no** | attachment bytes; manifest `storage=objects` |
 
 - Blobs have no materialized copy.
 - **Zero deduplication**: the same bytes in Page A and Page B are two objects; within a
@@ -111,7 +111,7 @@ ses-20261130-demo-topic/
 ## 6. Report and derived area
 
 ```text
-files/report/rpt-0001/
+__files__/report/rpt-0001/
 ├── plan.json                 # report plan (text, in git)
 ├── manifest.json             # report manifest (text, in git)
 ├── document.json             # report document (text, in git)
@@ -122,9 +122,9 @@ files/report/rpt-0001/
 
 - docx/pptx binaries are **blobs** in the project root Page object area; the report
   manifest records `file_id` + logical name, not a materialized path.
-- `files/outputs/registry.json` is the output registry (text).
+- `__files__/outputs/registry.json` is the output registry (text).
 - Report history is expressed by the project git commit; `sa report archive` is
-  removed. Legacy `files/report/<id>/archives/` and `archive/reports/` directories are
+  removed. Legacy `__files__/report/<id>/archives/` and `archive/reports/` directories are
   kept but no longer written, and are ignored on load.
 
 ## 7. Template skeletons and runtime directories
@@ -134,7 +134,7 @@ Packaged `resources/templates/` is the skeleton source; `sa project new` /
 
 | Skeleton | Contents | Relation to runtime |
 |---|---|---|
-| `project/` | legacy project skeleton (brief/ search/ analysis/ outputs/ report/ publish/ references/ work-orders/ tools/ archive/) | migrated legacy projects use it; v1 projects use root page + record.json |
+| `project/` | legacy project skeleton (brief/ search/ analysis/ outputs/ report/ publish/ references/ work-orders/ tools/ archive/) | migrated legacy projects use it; v1 projects use root page + __record__.json |
 | `report/` | report plan, Markdown draft | used by `sa report init` |
 | `output/` | output requests, Output Plans, Render Layout, registry samples | `sa output init` / `sa deck` / `sa document` |
 | `ppt/` | deck outline, design intent, design case records | copied into projects when designing presentations |
@@ -152,18 +152,18 @@ Built-in templates only provide skeleton pages, part placeholders and skill hook
 |---|---|---|
 | `arca.json` | `sa.arca/1` | root container and members |
 | Space `.wiki/space.json` | `wiki-space/v2` | carrying unit |
-| Project `record.json` | `sa.project/1` | identity + git threshold |
-| `<page>/files/manifest.json` | `wiki-files/v1` or `/v2` | managed file list; v2 when objects/ref exist |
-| `files/session.json` | `arca.session/1` | session card |
-| `files/section.json` | `arca.section/1` | section card |
-| `files/chapter.json` | `arca.chapter/1` | chapter card |
-| `files/book.json` | `arca.book/1` | book card |
-| `files/network.json` | `arca.network/1` | network |
-| `files/folds.json` | `arca-wiki/folds/v1` | fold anchors |
+| Project `__record__.json` | `sa.project/1` | identity + git threshold |
+| `<page>/__files__/manifest.json` | `wiki-files/v1` or `/v2` | managed file list; v2 when objects/ref exist |
+| `__files__/session.json` | `arca.session/1` | session card |
+| `__files__/section.json` | `arca.section/1` | section card |
+| `__files__/chapter.json` | `arca.chapter/1` | chapter card |
+| `__files__/book.json` | `arca.book/1` | book card |
+| `__files__/network.json` | `arca.network/1` | network |
+| `__files__/folds.json` | `arca-wiki/folds/v1` | fold anchors |
 | `.arca/large-text.json` | `sa.large-text/1` | large-text registry |
-| `files/citations.json` | `sa.citations/1` | commit citation records |
+| `__files__/citations.json` | `sa.citations/1` | commit citation records |
 | `.templates/<id>.<ver>.json` | `arca.session-template/1` | registered template |
-| `files/legacy-aliases.json` | `sa.legacy-alias/1` | legacy ID → new reference |
+| `__files__/legacy-aliases.json` | `sa.legacy-alias/1` | legacy ID → new reference |
 
 ## 9. IDs
 
@@ -181,9 +181,9 @@ Slugs are `^[a-z][a-z0-9-]{0,63}$`; use `--date YYYY-MM-DD` to pin the date for 
 ## 10. Do not hand-edit
 
 - `.wiki/**`: Space metadata, cache, baseline.
-- `files/session.json`, `files/network.json`, `files/manifest.json`,
-  `files/folds.json`: managed structures; one changed byte breaks hashes and aliases.
-- `files/objects/**`: written by the product; use `sa file restore` if damaged.
-- `record.json`: project identity; create via CLI.
+- `__files__/session.json`, `__files__/network.json`, `__files__/manifest.json`,
+  `__files__/folds.json`: managed structures; one changed byte breaks hashes and aliases.
+- `__files__/objects/**`: written by the product; use `sa file restore` if damaged.
+- `__record__.json`: project identity; create via CLI.
 - Correct via commands (`write-body`, `network retract`, `file restore`,
   `project reconcile --apply`), which refresh the baseline after a managed write.

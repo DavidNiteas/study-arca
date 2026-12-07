@@ -5,10 +5,10 @@ git **强制启用、不可关闭**：`sa project new` / 迁移建项目都无�
 
 本模块只负责「把项目目录变成一个可提交的 git 仓库」这一层：
 
-- `.gitignore`（增量合并）：忽略 `<page>/files/objects/`（任意深度）、`**/__cache__/`、
+- `.gitignore`（增量合并）：忽略 `<page>/__files__/objects/`（任意深度）、`**/__cache__/`、
   `**/__temp__/`、`.arca/logs/`、报告派生目录，以及 **`.arca/hooks/_runner.json`**
   （本机解释器/安装记录，不进 git）；
-  **不**忽略 manifest / 卡 / 正文 / `record.json` / `.arca/large-text.json` / `pre-commit`；
+  **不**忽略 manifest / 卡 / 正文 / `__record__.json` / `.arca/large-text.json` / `pre-commit`；
 - `.arca/hooks/` 目录 + `core.hooksPath=.arca/hooks`：`pre-commit`（可版本化机制）进 git，
   `_runner.json`（本机事实）被忽略；存量误跟踪的 runner 在下次 ensure 时 `git rm --cached`；
 - 首次 `git init` + 基线提交（缺省身份时用 `-c user.name/email` 兜底，保证基线落地）。
@@ -28,6 +28,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from arca_wiki import fsops
+from arca_wiki.adapters.filesystem.layout import FILES_DIR
 
 GITIGNORE_NAME = ".gitignore"
 GITATTRIBUTES_NAME = ".gitattributes"
@@ -42,7 +43,7 @@ RUNNER_SCHEMA = "sa.hook-runner/1"
 RUNNER_MODULE = "study_arca.hooks.pre_commit"
 #: 受管忽略规则（顺序即追加顺序）。`**/` = 任意深度，覆盖每个 Page 的对象区。
 GITIGNORE_RULES: tuple[str, ...] = (
-    "**/files/objects/",
+    "**/__files__/objects/",
     # 业务缓存与临时区：页面根、不进 git；无 manifest、不参与完整性
     "**/__cache__/",
     "**/__temp__/",
@@ -52,9 +53,9 @@ GITIGNORE_RULES: tuple[str, ...] = (
     ".arca/hooks/_runner.json",
     # 报告派生件（可再生：预览 / 渲染中间物 / layout、plan 缓存 / HTML 渲染结果）。
     # 版本化交付物（docx/pptx/归档 zip）走 Page 对象区，不落这些目录。
-    "**/files/report/*/plans/",
-    "**/files/report/*/previews/",
-    "**/files/report/*/artifacts/",
+    "**/__files__/report/*/plans/",
+    "**/__files__/report/*/previews/",
+    "**/__files__/report/*/artifacts/",
     "report/*/plans/",
     "report/*/previews/",
     "report/*/artifacts/",
@@ -68,7 +69,7 @@ class VersionControlError(RuntimeError):
 
 
 def is_objects_path(path: str | Path) -> bool:
-    """路径是否落在 Page 对象区（`files/objects/` 任意深度）。
+    """路径是否落在 Page 对象区（`__files__/objects/` 任意深度）。
 
     大小写不敏感：Windows 文件系统不区分大小写，`git add -f Files/Objects/...`
     必须同样被判为对象区。hook 与 `sa verify` 共用本函数（不复制口径）。
@@ -76,7 +77,7 @@ def is_objects_path(path: str | Path) -> bool:
 
     parts = [part.casefold() for part in PurePosixPath(str(path).replace("\\", "/")).parts]
     return any(
-        parts[index] == "files" and parts[index + 1] == "objects"
+        parts[index] == FILES_DIR and parts[index + 1] == "objects"
         for index in range(len(parts) - 1)
     )
 
@@ -123,8 +124,8 @@ def ensure_gitignore(project_root: Path | str) -> tuple[str, ...]:
             raise VersionControlError(f"读取 {GITIGNORE_NAME} 失败（{exc.code}）") from exc
         payload = (
             "# --- study-arca 受管（版本链）---\n"
-            "# blob 域不进 git：每个 Page 的 files/objects/ 任意深度\n"
-            "**/files/objects/\n"
+            "# blob 域不进 git：每个 Page 的 __files__/objects/ 任意深度\n"
+            "**/__files__/objects/\n"
             "# 业务缓存与临时区（页面根；无 manifest、不参与完整性）\n"
             "**/__cache__/\n"
             "**/__temp__/\n"
@@ -133,9 +134,9 @@ def ensure_gitignore(project_root: Path | str) -> tuple[str, ...]:
             "# hook 解释器/安装记录（本机事实，不进 git）\n"
             ".arca/hooks/_runner.json\n"
             "# 报告派生件（预览 / 中间物 / plan·layout 缓存）；交付物走对象区\n"
-            "**/files/report/*/plans/\n"
-            "**/files/report/*/previews/\n"
-            "**/files/report/*/artifacts/\n"
+            "**/__files__/report/*/plans/\n"
+            "**/__files__/report/*/previews/\n"
+            "**/__files__/report/*/artifacts/\n"
             "report/*/plans/\n"
             "report/*/previews/\n"
             "report/*/artifacts/\n"

@@ -13,6 +13,7 @@ from typing import Any, Mapping
 
 from arca_wiki.adapters.filesystem import backend as wiki_backend
 from arca_wiki.adapters.filesystem.errors import AdapterRejected
+from arca_wiki.adapters.filesystem.layout import FILES_DIR
 from arca_wiki.core.errors import CommandRejected
 from arca_wiki.core.space import commands as wiki_commands
 
@@ -166,7 +167,7 @@ def write_page_text(
 ) -> dict[str, Any]:
     """受管改写一个 plain Page 的正文（`WriteContent` + 增量物化）。
 
-        这是**派生视图**的写入面：正文属呈现面，不是受管 File——手改 `index.md` 不报错
+        这是**派生视图**的写入面：正文属呈现面，不是受管 File——手改 `__index__.md` 不报错
         （它就是 plain 页的正文权威），下一次受管刷新整体覆盖（命令重刷即覆盖）。
         `expected_revision` 非空即条件写：顶到别人改过的版本就 `revision_conflict` 拒绝。
 
@@ -217,7 +218,7 @@ def put_file(
 ) -> dict[str, Any]:
     """把字节写成一个 Page 的受管 File（`PutFile` + 全量物化）。
 
-    同页同名已存在 → 更新**同一条** File 记录（同一 FileId）：`files/` 物理按文件名落盘，
+    同页同名已存在 → 更新**同一条** File 记录（同一 FileId）：`__files__/` 物理按文件名落盘，
     两条记录同名会写到同一路径，manifest 与实际字节必然错位。
 
     **分类兜底（M2-A P1-1）**：存放域由 :func:`managed_write.plan_write` 决定，调用方

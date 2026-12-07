@@ -408,7 +408,7 @@ def card_bytes(card: Mapping[str, Any], kind: EntityKind = SESSION) -> bytes:
 
 
 def load_card(entity: Any) -> dict[str, Any]:
-    """读并校验某个实体的卡（`<entity>/files/<kind>.json`）。"""
+    """读并校验某个实体的卡（`<entity>/__files__/<kind>.json`）。"""
 
     kind_spec = kind_spec_for(entity)
     card_path = entity.card_path
@@ -456,7 +456,7 @@ def kind_spec_for_schema(schema: Any) -> EntityKind:
 def write_card(entity: Any, card: Mapping[str, Any]) -> Path:
     """受管改写卡的字节（`PutFile` 更新 + 全量物化），返回卡文件路径。
 
-    为什么不直接写文件：卡的字节是受管 File（`files/manifest.json` 记 sha256），
+    为什么不直接写文件：卡的字节是受管 File（`__files__/manifest.json` 记 sha256），
     绕过承载层直写会让整棵 Space 在校验时判为 `file_hash_mismatch`。
     """
 

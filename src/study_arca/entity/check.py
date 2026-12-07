@@ -5,7 +5,7 @@
 | 项 | 来源批次 | 判据 |
 |---|---|---|
 | `card_schema` | | 卡白名单/字段/schema（:func:`study_arca.entity.card.validate_card`） |
-| `card_file_hash` |（手改检测） | 卡的物理字节 sha256 vs `files/manifest.json` 的记录 |
+| `card_file_hash` |（手改检测） | 卡的物理字节 sha256 vs `__files__/manifest.json` 的记录 |
 | `parts` | 初审 P3-4 | 卡里每个 part 的 `page_id` 都要在 Page 树里（**WARN**：卡与物理树不一致） |
 | `cites` | | `cites[]` 方向 + 目标存在性（:mod:`study_arca.entity.cites`） |
 | `network` | | 迷你网络 lint（结构错误 fail / 悬空 refs warn / 开放矛盾 info） |
@@ -31,6 +31,7 @@ from typing import Any, Iterable, Mapping
 
 from .. import refs
 from ..refs import ProjectRef
+from arca_wiki.adapters.filesystem.layout import FILES_DIR
 from . import _substrate, card as card_mod, cites as cites_mod
 from .component import is_component_card
 from .errors import CardError, SessionError
@@ -75,20 +76,20 @@ def _check_card(entity: Any, kind: EntityKind) -> tuple[dict[str, Any], dict[str
 
 
 def _check_file_hash(entity: Any, kind: EntityKind) -> dict[str, Any]:
-    """受管文件哈希：卡字节 sha256 vs `files/manifest.json` 的**声明**（手改卡的唯一可检出点）。
+    """受管文件哈希：卡字节 sha256 vs `__files__/manifest.json` 的**声明**（手改卡的唯一可检出点）。
 
     为什么读 manifest 声明而不是模型的 `FileRecord.sha256`：承载层在 `verify_files`
     失败时，模型里的记录会带**实际**字节摘要（差异只留在 `errors` 里）；体检要的是
     「声明 vs 实际」这一对，直接读声明最不容易被同化。
     """
 
-    manifest_path = entity.root / "files" / "manifest.json"
+    manifest_path = entity.root / FILES_DIR / "manifest.json"
     if not manifest_path.is_file():
         return _item(
             "card_file_hash",
             "card",
             "warn",
-            f"没有 files/manifest.json（{manifest_path}）；卡不在受管文件索引里",
+            f"没有 __files__/manifest.json（{manifest_path}）；卡不在受管文件索引里",
         )
     try:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -454,7 +455,7 @@ def check_project(project: ProjectRef, *, deep: bool = False) -> dict[str, Any]:
 
         1.0.1：另给 `page_baseline` 一项——页面正文 vs「上次受管写背书」的逻辑摘要。
         它不是 `--deep` 专属：正文在 load 时总是全读，`--deep` 只影响 File 字节的口径。
-        偏离（手改或篡改）→ **WARN**，不是 FAIL：plain 页的 `index.md` 就是正文权威，
+        偏离（手改或篡改）→ **WARN**，不是 FAIL：plain 页的 `__index__.md` 就是正文权威，
         手改是产品允许的编辑方式；下一次受管写把当前态背书为新基线。
     """
 
@@ -556,7 +557,7 @@ def _check_preserved_fold(project: ProjectRef) -> dict[str, Any] | None:
     （登记坏了才是问题 → WARN，因为它让外置引用失去可核对性）。
     """
 
-    path = project.root / "files" / "preserved-folded.json"
+    path = project.root / FILES_DIR / "preserved-folded.json"
     if not path.is_file():
         return None
     try:
@@ -591,7 +592,7 @@ def _check_preserved_fold(project: ProjectRef) -> dict[str, Any] | None:
 def _check_page_baseline(page_verify: dict[str, Any] | None) -> dict[str, Any]:
     """页面正文 vs 受管写背书（1.0.1）：偏离是 WARN，不判死。
 
-    为什么不是 FAIL：plain 页的 `index.md` **就是**正文权威，手改是 docs 语义允许的
+    为什么不是 FAIL：plain 页的 `__index__.md` **就是**正文权威，手改是 docs 语义允许的
     编辑方式（下一次受管写会按当前态背书）。本项要消灭的是「静默接受」——偏离必须
     被看见、且说得清是「与上次背书不同」，而不是冒充结构错误。
     """

@@ -42,7 +42,7 @@ class AttachGateTests(SessionWorkspaceTest):
         assert receipt["storage"] == "text"
         record = self._record()
         assert record.storage == "text"
-        assert (self.session.root / "files" / "note.txt").is_file()
+        assert (self.session.root / "__files__" / "note.txt").is_file()
 
     def test_pdf_goes_to_objects(self):
         self._last_name = "evidence.pdf"
@@ -55,7 +55,7 @@ class AttachGateTests(SessionWorkspaceTest):
         # 对象区里确有这份字节
         object_path = (
             self.session.root
-            / "files"
+            / "__files__"
             / "objects"
             / record.sha256[:2]
             / record.sha256[2:4]
@@ -64,9 +64,9 @@ class AttachGateTests(SessionWorkspaceTest):
         assert object_path.is_file()
         assert object_path.read_bytes() == b"%PDF-1.7 binary-ish"
         # M2：不再有物化副本
-        assert not (self.session.root / "files" / "evidence.pdf").exists()
+        assert not (self.session.root / "__files__" / "evidence.pdf").exists()
         manifest = json.loads(
-            (self.session.root / "files" / "manifest.json").read_text(encoding="utf-8")
+            (self.session.root / "__files__" / "manifest.json").read_text(encoding="utf-8")
         )
         entry = next(item for item in manifest["files"] if item["file_id"] == record.file_id)
         assert entry["storage"] == "objects"
@@ -84,14 +84,14 @@ class AttachGateTests(SessionWorkspaceTest):
         assert "blob" in message
         assert "sa project large-text" in message
         # 写入前拒绝：物化视图与对象区都不得出现
-        assert not (self.session.root / "files" / "big.md").exists()
-        objects = self.session.root / "files" / "objects"
+        assert not (self.session.root / "__files__" / "big.md").exists()
+        objects = self.session.root / "__files__" / "objects"
         assert not objects.exists() or not any(objects.rglob("*"))
         # 注册表未被创建
         assert not (self.project_root / ".arca" / "large-text.json").exists()
         # manifest 未登记该文件
         manifest = json.loads(
-            (self.session.root / "files" / "manifest.json").read_text(encoding="utf-8")
+            (self.session.root / "__files__" / "manifest.json").read_text(encoding="utf-8")
         )
         assert all(item["path"] != "big.md" for item in manifest["files"])
 
@@ -99,7 +99,7 @@ class AttachGateTests(SessionWorkspaceTest):
         big = b"x" * (1 << 20) + b"y" * 64
         source = self._source("big.md", big)
         session_rel = self.session.root.relative_to(self.project_root)
-        relative = (session_rel / "files" / "big.md").as_posix()
+        relative = (session_rel / "__files__" / "big.md").as_posix()
         LT.register(
             relative,
             reason="确实需要进 git 的大段摘录",
@@ -113,13 +113,13 @@ class AttachGateTests(SessionWorkspaceTest):
 
         assert receipt["classification"]["kind"] == "large_text"
         assert receipt["storage"] == "text"
-        assert (self.session.root / "files" / "big.md").read_bytes() == big
+        assert (self.session.root / "__files__" / "big.md").read_bytes() == big
 
     def test_registered_sha_change_is_rejected_again(self):
         big = b"x" * (1 << 20) + b"y" * 64
         source = self._source("big.md", big)
         session_rel = self.session.root.relative_to(self.project_root)
-        relative = (session_rel / "files" / "big.md").as_posix()
+        relative = (session_rel / "__files__" / "big.md").as_posix()
         # 注册旧 sha
         LT.register(
             relative,
@@ -143,7 +143,7 @@ class AttachGateTests(SessionWorkspaceTest):
         )
         assert receipt["storage"] == "objects"
 
-        materialised = self.session.root / "files" / "evidence.pdf"
+        materialised = self.session.root / "__files__" / "evidence.pdf"
         assert not materialised.exists(), "blob 不得落物化副本"
         object_relative = Path(receipt["path"]).relative_to(self.project_root).as_posix()
 
@@ -157,10 +157,10 @@ class AttachGateTests(SessionWorkspaceTest):
             )
 
         assert git("check-ignore", "-q", object_relative).returncode == 0, object_relative
-        assert git("check-ignore", "-q", "record.json").returncode == 1
+        assert git("check-ignore", "-q", "__record__.json").returncode == 1
         status = git("status", "--porcelain", "--untracked-files=all").stdout
         assert "evidence.pdf" not in status, "不得有 git 可见的 blob 副本"
-        assert "files/objects" not in status
+        assert "__files__/objects" not in status
 
     # -- P1-1：绕过路径（PutFile 直连 / network / card）也强制分类 -------------
 
@@ -178,19 +178,19 @@ class AttachGateTests(SessionWorkspaceTest):
     def _assert_object_ignored_no_visible_copy(self, record, filename: str) -> None:
         object_path = (
             self.session.root
-            / "files"
+            / "__files__"
             / "objects"
             / record.sha256[:2]
             / record.sha256[2:4]
             / record.sha256
         )
         assert object_path.is_file()
-        assert not (self.session.root / "files" / filename).exists(), "不得有物化副本"
+        assert not (self.session.root / "__files__" / filename).exists(), "不得有物化副本"
         relative = object_path.relative_to(self.project_root).as_posix()
         assert self._git("check-ignore", "-q", relative).returncode == 0, relative
         status = self._git("status", "--porcelain", "--untracked-files=all").stdout
         assert filename not in status, status
-        assert "files/objects" not in status, status
+        assert "__files__/objects" not in status, status
 
     def test_substrate_put_file_overrides_caller_storage_for_blob(self):
         # 调用方显式要求 storage="text"，二进制仍必须被强制进对象区
@@ -252,7 +252,7 @@ class AttachGateTests(SessionWorkspaceTest):
         record = model.files[receipt["file_id"]]
         object_path = (
             self.session.root
-            / "files"
+            / "__files__"
             / "objects"
             / record.sha256[:2]
             / record.sha256[2:4]
@@ -297,7 +297,7 @@ class AttachGateTests(SessionWorkspaceTest):
         record = model.files[receipt["file_id"]]
         object_path = (
             self.session.root
-            / "files"
+            / "__files__"
             / "objects"
             / record.sha256[:2]
             / record.sha256[2:4]

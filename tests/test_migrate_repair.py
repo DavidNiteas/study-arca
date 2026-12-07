@@ -45,7 +45,7 @@ class RepairAliasesTests(SessionWorkspaceTest):
             label="v0-dialect",
             source_root=self.fixture_project,
         )
-        self.root_page = self.read_json(self.project_root / "record.json")["root_page_id"]
+        self.root_page = self.read_json(self.project_root / "__record__.json")["root_page_id"]
 
     # -- 工具 ---------------------------------------------------------------
 
@@ -58,14 +58,14 @@ class RepairAliasesTests(SessionWorkspaceTest):
 
     def alias_payload(self) -> dict:
         return json.loads(
-            (self.project_root / "files" / "legacy-aliases.json").read_text(
+            (self.project_root / "__files__" / "legacy-aliases.json").read_text(
                 encoding="utf-8"
             )
         )
 
     def dangling_count(self) -> int:
         page_rel = self.project_root
-        manifest = json.loads((page_rel / "files" / "manifest.json").read_text(encoding="utf-8"))
+        manifest = json.loads((page_rel / "__files__" / "manifest.json").read_text(encoding="utf-8"))
         file_ids = {row["file_id"] for row in manifest["files"]}
         return sum(
             1
@@ -164,7 +164,7 @@ class RepairAliasesTests(SessionWorkspaceTest):
         # manifest 声明的 zip sha 与 File 记录不一致 → 保留悬空（不瞎指）。
         self._register_dangling()
         page_rel = self.project_root
-        manifest_path = page_rel / "files" / "preserved-v0-dialect.manifest.json"
+        manifest_path = page_rel / "__files__" / "preserved-v0-dialect.manifest.json"
         document = json.loads(manifest_path.read_text(encoding="utf-8"))
         document["sha256"] = "0" * 64
         _substrate.put_file(
@@ -245,7 +245,7 @@ class RepairAliasesTests(SessionWorkspaceTest):
         entry = resolve_entry(self.project, "custom", "c-1", kind="preserved")
         assert entry is not None
         page_files = json.loads(
-            (self.project_root / "files" / "manifest.json").read_text(encoding="utf-8")
+            (self.project_root / "__files__" / "manifest.json").read_text(encoding="utf-8")
         )
         current = next(
             row

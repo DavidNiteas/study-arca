@@ -8,4 +8,4 @@
 - 每个脚本顶部注明：用途、输入、输出、作者、日期。
 - 被第二个项目复用 → 开仓级工单收进 `src/study_arca/`（能力）或 `src/study_arca/resources/skills/`（语义惯例），此处只留薄封装。
 
-新体系项目：脚本的研究目的和输入输出通过 session 正文、network 节点与 `files/manifest.json` 登记；不要求补建工程四件套。存量项目仍可在旧工作区目录里留历史记录。
+新体系项目：脚本的研究目的和输入输出通过 session 正文、network 节点与 `__files__/manifest.json` 登记；不要求补建工程四件套。存量项目仍可在旧工作区目录里留历史记录。

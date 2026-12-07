@@ -113,7 +113,7 @@ class AttachFileTests(SessionWorkspaceTest):
         self.assertEqual(
             receipt["sha256"], __import__("hashlib").sha256(source.read_bytes()).hexdigest()
         )
-        self.assertTrue((self.session.root / "files" / "data.json").is_file())
+        self.assertTrue((self.session.root / "__files__" / "data.json").is_file())
         # 受管写一致：load_space 不报 hash mismatch（能 load 即无结构错误）
         model, _paths = entity_substrate.load_model(self.session.project_ref.space_ref)
         record = next(
@@ -122,7 +122,7 @@ class AttachFileTests(SessionWorkspaceTest):
         self.assertEqual(record.sha256, receipt["sha256"])
         self.assertEqual(record.filename, "data.json")
         manifest = json.loads(
-            (self.session.root / "files" / "manifest.json").read_text(encoding="utf-8")
+            (self.session.root / "__files__" / "manifest.json").read_text(encoding="utf-8")
         )
         declared = {item["path"] for item in manifest["files"]}
         self.assertIn("data.json", {Path(p).name for p in declared})
@@ -167,15 +167,15 @@ class AttachFileTests(SessionWorkspaceTest):
         self.assertEqual(record.storage, "objects")
         object_path = (
             self.session.root
-            / "files"
+            / "__files__"
             / "objects"
             / record.sha256[:2]
             / record.sha256[2:4]
             / record.sha256
         )
         self.assertEqual(object_path.read_bytes(), big)
-        # M2：objects 条目不再写 files/<path> 物化副本
-        self.assertFalse((self.session.root / "files" / "big.bin").exists())
+        # M2：objects 条目不再写 __files__/<path> 物化副本
+        self.assertFalse((self.session.root / "__files__" / "big.bin").exists())
 
     def test_attach_to_explicit_page(self):
         model, paths = entity_substrate.load_model(self.session.project_ref.space_ref)
@@ -190,7 +190,7 @@ class AttachFileTests(SessionWorkspaceTest):
         )
         self.assertEqual(receipt["page_id"], root_page)
         self.assertEqual(receipt["filename"], "renamed.txt")
-        self.assertTrue((self.session.root / "files" / "renamed.txt").is_file())
+        self.assertTrue((self.session.root / "__files__" / "renamed.txt").is_file())
 
     def test_attach_missing_source_is_rejected(self):
         with self.assertRaises(SessionError):
@@ -229,8 +229,8 @@ class AttachPathResolutionTests(SessionWorkspaceTest):
         )
         path = Path(receipt["path"])
         self.assertTrue(path.is_file(), f"回执 path 不存在：{path}")
-        self.assertEqual(path, self.session.root / "conclusions" / "files" / "sub.dat")
-        self.assertNotEqual(path, self.session.root / "files" / "sub.dat")
+        self.assertEqual(path, self.session.root / "conclusions" / "__files__" / "sub.dat")
+        self.assertNotEqual(path, self.session.root / "__files__" / "sub.dat")
         # 受管写一致：能 load 且该文件在目标页名下
         model, _paths = entity_substrate.load_model(self.session.project_ref.space_ref)
         record = next(item for item in model.files.values() if item.file_id == receipt["file_id"])
@@ -251,7 +251,7 @@ class AttachPathResolutionTests(SessionWorkspaceTest):
         path = Path(receipt["path"])
         self.assertTrue(path.is_file(), f"回执 path 不存在：{path}")
         self.assertTrue(path.is_relative_to(other_root), path)
-        self.assertEqual(path, other_root / "conclusions" / "files" / "cross.dat")
+        self.assertEqual(path, other_root / "conclusions" / "__files__" / "cross.dat")
 
 
 class PrefixDerivationTests(SessionWorkspaceTest):
@@ -630,7 +630,7 @@ class CliEntryTests(unittest.TestCase):
                 )
         self.assertEqual(code, 0, err.getvalue())
         session_dir = Path(payload["session_ref"])
-        self.assertIn("来自 stdin 的正文", (session_dir / "index.md").read_text(encoding="utf-8"))
+        self.assertIn("来自 stdin 的正文", (session_dir / "__index__.md").read_text(encoding="utf-8"))
 
 
 class NetworkLintIsolatedGapTests(SessionWorkspaceTest):

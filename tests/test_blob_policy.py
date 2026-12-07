@@ -113,7 +113,7 @@ def test_blob_extension_wins_over_size():
 def test_threshold_prefers_project_json_then_record_json(tmp_path):
     project = tmp_path / "proj"
     project.mkdir()
-    (project / "record.json").write_text(
+    (project / "__record__.json").write_text(
         json.dumps({"schema": "sa.project/1", "git": {"large_text_threshold_bytes": 2048}}),
         encoding="utf-8",
     )
@@ -129,7 +129,7 @@ def test_threshold_prefers_project_json_then_record_json(tmp_path):
 def test_invalid_threshold_falls_back_to_default(tmp_path, value):
     project = tmp_path / "proj"
     project.mkdir()
-    (project / "record.json").write_text(
+    (project / "__record__.json").write_text(
         json.dumps({"schema": "sa.project/1", "git": {"large_text_threshold_bytes": value}}),
         encoding="utf-8",
     )

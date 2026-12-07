@@ -53,7 +53,7 @@ ALL_SKILLS = tuple(sorted(EXPECTED_SKILLS + EXPECTED_AGENT_SKILLS))
 REQUIRED_TERMS = {
     "interactive-writing": ("participants", "双方", "多方"),
     "survey-log": ("survey", "basis", "source"),
-    "material-mount": ("materials", "files/", "cmp-materials"),
+    "material-mount": ("materials", "__files__/", "cmp-materials"),
     "minutes-thread": ("section", "主 session", "cites"),
 }
 

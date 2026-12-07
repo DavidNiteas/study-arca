@@ -113,7 +113,7 @@ class ScopedApplyTests(unittest.TestCase):
         session_dirs = list(refs.iter_session_dirs(self.project.root))
         self.assertEqual(len(session_dirs), 3)
         for directory in session_dirs:
-            self.assertTrue((directory / "files" / "session.json").is_file())
+            self.assertTrue((directory / "__files__" / "session.json").is_file())
 
     def test_answer_text_lands_in_question_body(self):
         entity = refs.resolve_entity(
@@ -299,7 +299,7 @@ class ProjectIdentityTests(unittest.TestCase):
     def test_project_id_matches_v0_json_id(self):
         project = self.report["projects"][0]
         self.assertEqual(project["project_id"], PROJECT_BETA_ID)
-        self.assertTrue((self.space.root / project["project_id"] / "record.json").is_file())
+        self.assertTrue((self.space.root / project["project_id"] / "__record__.json").is_file())
         project_ids = sorted(
             path.name for path in self.space.root.iterdir() if path.name.startswith("p-")
         )

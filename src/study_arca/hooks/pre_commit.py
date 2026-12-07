@@ -3,7 +3,7 @@
 git 用 sh 执行 `<project>/.arca/hooks/pre-commit`；该脚本只负责定位解释器，然后把
 控制权交给 `python -m study_arca.hooks.pre_commit`。本模块检查 **staged** 内容：
 
-1. `files/objects/` 下任何 staged 条目 → 拒绝（对象区永不进 git）；
+1. `__files__/objects/` 下任何 staged 条目 → 拒绝（对象区永不进 git）；
 2. 已知 blob 扩展名 → 拒绝（附件走 Page objects）；
 3. 内容嗅探（NUL / 非法 UTF-8）→ 拒绝；
 4. 超阈值文本未注册 → 拒绝（列出 path/size + 两条出路）。
@@ -127,7 +127,7 @@ def check_staged(root: Path) -> list[dict]:
                     "path": path,
                     "reason": "objects_tracked",
                     "detail": (
-                        "Page 对象区（files/objects/）永不进 git；"
+                        "Page 对象区（__files__/objects/）永不进 git；"
                         "请从暂存区移除（git reset -- <path>）"
                     ),
                 }

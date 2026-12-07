@@ -13,7 +13,7 @@
 
 - **纯函数**：:func:`with_suspended` / :func:`with_resumed` —— 只算新卡，不碰磁盘；
 - **操作**：:func:`suspend` / :func:`resume` —— 读卡 → 校验状态迁移 →
-  :func:`card.write_card`（受管写，卡的字节进 `files/manifest.json`，绕过承载层直写会被判
+  :func:`card.write_card`（受管写，卡的字节进 `__files__/manifest.json`，绕过承载层直写会被判
   `file_hash_mismatch`）。
 
 `suspend(note=...)` 可选原因：落卡为 `lifecycle_inputs.suspended_note`（可选键，

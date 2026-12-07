@@ -4,10 +4,10 @@
 
 分层口径：本模块是**entity 层对 Page 的操作面**（不是 session 专属）：
 
-- :func:`attach_file`：把一个本地文件挂进**指定实体的根页**（或显式 PageId）的 `files/`
+- :func:`attach_file`：把一个本地文件挂进**指定实体的根页**（或显式 PageId）的 `__files__/`
   ——读字节 → `PutFile`（受管 File 记录）→ `manifest.json` 随全量物化刷新；返回
   FileId / sha256 / size。同名文件已在该页时**更新同一条 File 记录**（同一 FileId），
-  而不是再插一条记录（`files/` 物理按文件名落盘，两条记录同名会互相覆盖）。
+  而不是再插一条记录（`__files__/` 物理按文件名落盘，两条记录同名会互相覆盖）。
 - :func:`write_body`：受管改写实体某个 part 的正文（条件写：`expected_revision`）。
   inline part 只替换该段的块，不动其他段；独立页 part 整页覆盖。
 - :func:`write_page_text`：`_substrate.write_page_text` 的公开入口（W4「转正」）。
@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import _substrate, card as card_mod
+from arca_wiki.adapters.filesystem.layout import FILES_DIR, OBJECTS_DIR_NAME
 from .features import anchored_parts
 from .kinds import BODY_PART
 from .errors import SessionError
@@ -318,7 +319,7 @@ def attach_file(
     media_type: str | None = None,
     page_id: str | None = None,
 ) -> dict[str, Any]:
-    """把本地文件挂进目标实体根页（或显式 PageId）的 `files/`。
+    """把本地文件挂进目标实体根页（或显式 PageId）的 `__files__/`。
 
     返回 `{file_id, sha256, size, filename, page_id, path, media_type, updated,
     materials_registered}`。同名文件已在该页 → 更新同一条 File 记录（`updated=True`）。
@@ -362,14 +363,14 @@ def attach_file(
         authoritative = (
             space.root
             / page_rel
-            / "files"
-            / "objects"
+            / FILES_DIR
+            / OBJECTS_DIR_NAME
             / digest[:2]
             / digest[2:4]
             / digest
         )
     else:
-        authoritative = space.root / page_rel / "files" / filename
+        authoritative = space.root / page_rel / FILES_DIR / filename
 
     registration = _register_material(
         target,

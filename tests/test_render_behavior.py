@@ -213,7 +213,7 @@ class RenderBehaviorTests(unittest.TestCase):
                 },
             ],
         }
-        content_path = self.project / "report/deck-content.json"
+        content_path = self.project / "report/deck-__content__.json"
         layout_path = self.project / "report/deck-layout.json"
         content_path.parent.mkdir(parents=True, exist_ok=True)
         content_path.write_text(json.dumps(content, ensure_ascii=False), encoding="utf-8")
@@ -221,7 +221,7 @@ class RenderBehaviorTests(unittest.TestCase):
 
         plan, render_layout = convert_legacy_deck(
             self.project,
-            "report/deck-content.json",
+            "report/deck-__content__.json",
             "report/deck-layout.json",
             snapshot="deck-v1",
             plan_id="deck-plan-v1",

@@ -45,6 +45,7 @@ from typing import Any, Iterable
 from .. import refs
 from ..entity import _substrate
 from ..entity.errors import SessionError
+from arca_wiki.adapters.filesystem.layout import FILES_DIR, PROJECT_RECORD_NAME
 from .alias import FILENAME as ALIAS_FILENAME
 from .alias import MEDIA_TYPE as ALIAS_MEDIA_TYPE
 from .alias import SCHEMA as ALIAS_SCHEMA
@@ -71,7 +72,7 @@ def _resolve_targets(
 ) -> tuple[refs.SpaceRef, list[refs.ProjectRef]]:
     """把 ``<space|project>`` 解析成 ``(space, [projects])``。
 
-    - 项目目录（含 ``record.json``）→ 单个项目；
+    - 项目目录（含 ``__record__.json``）→ 单个项目；
     - Space 目录 / 短名 → Space 下全部项目；
     - project_id（``p-YYYYMMDD-...``）→ 按 ID 解析（需在所属 Space 内或可解析）。
     """
@@ -204,7 +205,7 @@ def _read_alias_document(
     page_rel = page_paths.get(root_page)
     if page_rel is None:
         raise RepairError(f"项目根页 {root_page} 没有物理落点（Page 树与目录映射不一致）")
-    path = space.root / page_rel / "files" / ALIAS_FILENAME
+    path = space.root / page_rel / FILES_DIR / ALIAS_FILENAME
     try:
         return path.read_bytes()
     except OSError as exc:
@@ -252,7 +253,7 @@ def repair_aliases(
         record = refs.read_project_record(project.root)
         root_page = record.get("root_page_id")
         if not isinstance(root_page, str) or not root_page:
-            raise RepairError(f"项目记录缺少 root_page_id：{project.root / 'record.json'}")
+            raise RepairError(f"项目记录缺少 root_page_id：{project.root / PROJECT_RECORD_NAME}")
 
         alias_record = next(
             (
@@ -299,7 +300,7 @@ def repair_aliases(
         if page_rel is None:
             raise RepairError(f"项目根页 {root_page} 没有物理落点")
         trees = _tree_index(
-            model, page_id=root_page, files_dir=space.root / page_rel / "files"
+            model, page_id=root_page, files_dir=space.root / page_rel / FILES_DIR
         )
 
         entries = document.get("aliases") or []

@@ -170,28 +170,16 @@ class ReservedDirnameTests(unittest.TestCase):
         sections = template_data()["sections"] + [section(part, policy)]
         return template_data(sections=sections)
 
-    def test_own_page_part_with_reserved_dirname_is_rejected(self):
-        with self.assertRaises(TemplateError) as ctx:
-            template_mod.parse_template(self._with_section("extra.files", "own-page"))
-        message = str(ctx.exception)
-        self.assertIn("保留名", message)
-        self.assertIn("files", message)
-
-    def test_sub_pages_part_with_reserved_dirname_is_rejected(self):
-        with self.assertRaises(TemplateError) as ctx:
-            template_mod.parse_template(self._with_section("extra.files", "sub-pages"))
-        self.assertIn("保留名", str(ctx.exception))
-
     def test_inline_part_with_reserved_dirname_is_allowed(self):
         # inline 不生成独立目录，保留名约束不适用
         template = template_mod.parse_template(self._with_section("extra.files", "inline"))
         self.assertEqual(template.section("extra.files").page_policy, "inline")
 
     def test_dotted_segment_takes_last_segment_only(self):
-        # 目录基名取末段：`extra.page.json` → `json`（不撞底座页级产物，放行）
-        self.assertEqual(template_mod.part_dirname("extra.page.json"), "json")
-        template = template_mod.parse_template(self._with_section("extra.page.json", "own-page"))
-        self.assertEqual(template.section("extra.page.json").page_policy, "own-page")
+        # 目录基名取末段：`extra.example.json` → `json`（不撞底座页级产物，放行）
+        self.assertEqual(template_mod.part_dirname("extra.example.json"), "json")
+        template = template_mod.parse_template(self._with_section("extra.example.json", "own-page"))
+        self.assertEqual(template.section("extra.example.json").page_policy, "own-page")
 
     def test_reserved_entry_names_cover_layout_constants(self):
         """漂移护栏：保留名集合必须覆盖承载层 layout 的页级条目常量。"""

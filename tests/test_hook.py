@@ -120,25 +120,25 @@ class HookTests(SessionWorkspaceTest):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_objects_path_is_rejected_even_forced(self):
-        target = "files/objects/ab/cd/" + "a" * 64
+        target = "__files__/objects/ab/cd/" + "a" * 64
         self._write(target, b"object-bytes")
         self._stage(target, force=True)
         result = self._commit("force add object")
         self.assertNotEqual(result.returncode, 0)
         combined = result.stdout + result.stderr
-        self.assertIn("files/objects/", combined)
+        self.assertIn("__files__/objects/", combined)
         self.assertIn("永不进 git", combined)
         self._reset()
 
     def test_uppercase_objects_path_is_rejected_even_forced(self):
-        # Windows 大小写不敏感：`Files/Objects/...` 同样属于对象区
-        target = "Files/Objects/AB/CD/" + "c" * 64
+        # Windows 大小写不敏感：`__FILES__/Objects/...` 同样属于对象区
+        target = "__FILES__/Objects/AB/CD/" + "c" * 64
         self._write(target, b"plain text\n")
         self._stage(target, force=True)
         result = self._commit("force add uppercase object")
         self.assertNotEqual(result.returncode, 0)
         combined = result.stdout + result.stderr
-        self.assertIn("Files/Objects/", combined)
+        self.assertIn("__FILES__/Objects/", combined)
         self.assertIn("永不进 git", combined)
         self._reset()
 

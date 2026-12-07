@@ -1,6 +1,6 @@
-# 命名与放置（files/ 三档）
+# 命名与放置（__files__/ 三档）
 
-## 少量：files/ 平铺
+## 少量：__files__/ 平铺
 
 - 文件名 = 可读名，保留原扩展名：`demo-conflicts.json`、`2026-11-04-three-networks.md`。
 - 用**能独立看懂**的名字（脱离上下文也知道是什么）：`report-v6.docx` 优于 `final.docx`。
@@ -32,9 +32,9 @@ sa session add-component <宿主-session> --template cmp-materials --title "来�
 
 ```text
 材料库/
-├── files/            原始字节（平铺；再分区就下挂子组件——目录树=session 树）
-├── index.md          自维护索引：每份材料是什么 / 摘要 / 为何相关
-└── files/network.json 材料间关系（版本更新、互相矛盾）
+├── __files__/            原始字节（平铺；再分区就下挂子组件——目录树=session 树）
+├── __index__.md          自维护索引：每份材料是什么 / 摘要 / 为何相关
+└── __files__/network.json 材料间关系（版本更新、互相矛盾）
 ```
 
 宿主页只写「材料见 来源材料库#FileId」——**复杂度封在库内**。组件随宿主同步生命周期，
@@ -43,6 +43,6 @@ sa session add-component <宿主-session> --template cmp-materials --title "来�
 ## 反模式
 
 - 不建「材料清单页」手工登记：清单就是 `{#materials}` 段或组件
-  `index.md`，不要另起一个 Page 当台账。
+  `__index__.md`，不要另起一个 Page 当台账。
 - 为每个文件建一个子 session：session 是业务身份单位，不是文件夹。
 - 把大二进制（PDF/PPT）塞进正文：正文只放引用与说明，字节进 File。

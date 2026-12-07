@@ -3,7 +3,7 @@
 四段检查（不替代 hook，而是 hook 之外的兜底）：
 
 1. 已跟踪文件中的 blob（同一 `blob_policy` 分类器）；
-2. `files/objects/` 是否被 git 跟踪（对象区永不进 git）；
+2. `__files__/objects/` 是否被 git 跟踪（对象区永不进 git）；
 3. 未注册的超阈值文本（`large_text` 注册表）；
 4. 每个 objects 条目的对象是否存在且 sha 匹配——**复用 wiki 的 integrity 结果**，
    不在 arca 侧重复实现判定。
@@ -118,7 +118,7 @@ def _project_prefixes(project_id: str) -> tuple[str, str]:
 def _inspect_objects(project_root: Path, *, deep: bool) -> tuple[dict, list[str]]:
     """复用 wiki integrity：按 Page 过滤到本项目，汇总对象缺失/损坏。"""
 
-    if not (project_root / "record.json").is_file():
+    if not (project_root / refs.PROJECT_RECORD_NAME).is_file():
         return {
             "state": "skipped",
             "reason": "not_v1_project",
@@ -287,7 +287,7 @@ def inspect_version_chain(
             f"已跟踪 blob：{item['path']}（{item['reason']}，{item['size']} bytes）"
         )
     for path in objects_tracked:
-        errors.append(f"files/objects/ 被 git 跟踪：{path}")
+        errors.append(f"__files__/objects/ 被 git 跟踪：{path}")
     for path in derived_tracked:
         errors.append(f"__cache__/__temp__ 被 git 跟踪：{path}")
     for item in unregistered:

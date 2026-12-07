@@ -24,7 +24,7 @@
    （根页/项目根页可能被业务写过导语）。为什么不用 HTML 注释：plain 页把 Raw HTML 判为
    「声明外语法」（`degraded_syntax` notice），视图一刷新就给整棵 Space 的 notice 添噪音；
    H6 是纯 Markdown 无损子集，生成块对承载层完全透明。
-2. **正文不是受管 File**：手改 `index.md`（或整块删掉）**不报错**——它就是 plain 页的
+2. **正文不是受管 File**：手改 `__index__.md`（或整块删掉）**不报错**——它就是 plain 页的
    正文权威；下一次 `project index` / `project view` 受管重刷即覆盖生成块。
 3. **幂等**：同一状态两次生成，字节一致（无时间戳、无随机、一切列表排序）；这是
 「投影永不手写」的确定性精神（视图 = 状态的纯函数）。
@@ -50,6 +50,7 @@ from .entity.component import is_component_card
 from .entity.errors import SessionError
 from .entity.kinds import BOOK, CHAPTER, SECTION, SESSION, EntityKind
 from .refs import ProjectRef, SpaceRef
+from arca_wiki.adapters.filesystem.layout import plain_body_rel
 
 
 SPACE_INDEX_BLOCK = "space-index"
@@ -237,7 +238,7 @@ def space_index(
 ) -> dict[str, Any]:
     """生成/刷新 Space 根页正文的项目登记（受管写 Page 正文）。
 
-    只读各项目 `record.json` 的登记字段，**不遍历实体卡**——索引不承载业务状态，
+    只读各项目 `__record__.json` 的登记字段，**不遍历实体卡**——索引不承载业务状态，
     也不再为统计而付出整树加载的代价。
     """
 
@@ -293,7 +294,7 @@ def space_index(
         "page_revision": receipt["page_revision"],
         "content_sha256": receipt["content_sha256"],
         "content_bytes": receipt["content_bytes"],
-        "root_page": f"{relative}/index.md" if relative else "index.md",
+        "root_page": plain_body_rel(relative),
     }
 
 

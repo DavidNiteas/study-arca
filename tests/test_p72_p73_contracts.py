@@ -87,7 +87,7 @@ class CatalogWiringTests(SessionWorkspaceTest):
         card = refs.read_session_card(self.session.root)  # 只读校验可用
         assert card["session_id"] == self.payload["session_id"]
 
-        card_path = self.session.root / "files" / "session.json"
+        card_path = self.session.root / "__files__" / "session.json"
         # 同 JSON 语义、不同字节（尾部多一个换行）→ 手改必须被检出
         card_path.write_bytes(card_path.read_bytes() + b"\n")
         report = check_mod.check_project(self.project)

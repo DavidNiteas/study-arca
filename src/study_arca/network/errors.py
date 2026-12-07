@@ -13,7 +13,7 @@ class NetworkError(Exception):
 
 
 class NetworkMissingError(NetworkError):
-    """网络尚未初始化（`files/network.json` 不存在；显式创建口径）。"""
+    """网络尚未初始化（`__files__/network.json` 不存在；显式创建口径）。"""
 
 
 class NetworkValidationError(NetworkError):

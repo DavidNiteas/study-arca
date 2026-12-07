@@ -2,7 +2,7 @@
 
 护栏：
 - `page_policy` 三形态各自展开正确（inline 落根页 section / own-page 独立子页 / sub-pages 容器）；
-- 卡落 `files/session.json`，parts 指向真实 Page，**卡不复制正文**；
+- 卡落 `__files__/session.json`，parts 指向真实 Page，**卡不复制正文**；
 - 未注册模板拒用（语义错误，不是崩溃）；
 - **版本钉住**：模板升版后既有实例卡/Page 不变，新实例用新版本；
 - 嵌套直接持有：子 session 目录在父目录内、卡记 `parent.mode=direct`；
@@ -42,10 +42,10 @@ class MinimalTemplateTests(SessionWorkspaceTest):
         )
         payload = self.instantiate(template_id="stl-demo", title="演示会话", slug="demo")
         session_dir = self.project_root / "ses-20261130-demo"
-        self.assertTrue((session_dir / "page.json").is_file())
-        self.assertTrue((session_dir / "index.md").is_file())
-        self.assertEqual([child.name for child in session_dir.iterdir() if child.is_dir()], ["files"])
-        body = (session_dir / "index.md").read_text(encoding="utf-8")
+        self.assertTrue((session_dir / "__page__.json").is_file())
+        self.assertTrue((session_dir / "__index__.md").is_file())
+        self.assertEqual([child.name for child in session_dir.iterdir() if child.is_dir()], ["__files__"])
+        body = (session_dir / "__index__.md").read_text(encoding="utf-8")
         for title in ("摘要", "正文", "目标与意图", "规划与进展", "结论与产出"):
             self.assertIn(f"## {title}（待填）", body)
         for part in card_mod.SKELETON_PARTS:
@@ -77,23 +77,23 @@ class PagePolicyExpansionTests(SessionWorkspaceTest):
         self.session_dir = self.project_root / "ses-20261130-survey"
 
     def test_tree_layout(self):
-        self.assertTrue((self.session_dir / "index.md").is_file())
-        self.assertTrue((self.session_dir / "files" / "session.json").is_file())
-        self.assertTrue((self.session_dir / "progress" / "page.json").is_file())
-        self.assertTrue((self.session_dir / "progress" / "index.md").is_file())
-        self.assertTrue((self.session_dir / "conclusions" / "page.json").is_file())
-        self.assertTrue((self.session_dir / "archive" / "page.json").is_file())
+        self.assertTrue((self.session_dir / "__index__.md").is_file())
+        self.assertTrue((self.session_dir / "__files__" / "session.json").is_file())
+        self.assertTrue((self.session_dir / "progress" / "__page__.json").is_file())
+        self.assertTrue((self.session_dir / "progress" / "__index__.md").is_file())
+        self.assertTrue((self.session_dir / "conclusions" / "__page__.json").is_file())
+        self.assertTrue((self.session_dir / "archive" / "__page__.json").is_file())
 
     def test_inline_sections_land_in_root_page(self):
-        body = (self.session_dir / "index.md").read_text(encoding="utf-8")
+        body = (self.session_dir / "__index__.md").read_text(encoding="utf-8")
         self.assertIn("## 摘要（待填）", body)
         self.assertIn("## 目标与意图（待填）", body)
         self.assertIn("一页以内说清前因后果", body)  # 模板级指引
 
     def test_own_page_and_container_placeholders(self):
-        conclusions = (self.session_dir / "conclusions" / "index.md").read_text(encoding="utf-8")
+        conclusions = (self.session_dir / "conclusions" / "__index__.md").read_text(encoding="utf-8")
         self.assertIn("（待填）结论与产出", conclusions)
-        progress = (self.session_dir / "progress" / "index.md").read_text(encoding="utf-8")
+        progress = (self.session_dir / "progress" / "__index__.md").read_text(encoding="utf-8")
         self.assertIn("子 session 承载", progress)
         self.assertIn("stl-round", progress)
 
@@ -118,7 +118,7 @@ class PagePolicyExpansionTests(SessionWorkspaceTest):
         # 卡里没有正文：所有 part 描述符只有 page_id/section
         for descriptor in card["parts"].values():
             self.assertEqual(set(descriptor), {"page_id", "section"})
-        manifest = self.read_json(self.session_dir / "files" / "manifest.json")
+        manifest = self.read_json(self.session_dir / "__files__" / "manifest.json")
         self.assertEqual([item["path"] for item in manifest["files"]], ["session.json"])
 
     def test_payload_reports_pages_and_parts(self):
@@ -170,7 +170,7 @@ class VersionPinningTests(SessionWorkspaceTest):
         self.register(template_data(version="1"))
         old = self.instantiate(template_id="stl-demo", title="旧实例", slug="old")
         old_dir = Path(old["session_ref"])
-        old_card_bytes = (old_dir / "files" / "session.json").read_bytes()
+        old_card_bytes = (old_dir / "__files__" / "session.json").read_bytes()
 
         self.register(
             template_data(
@@ -188,7 +188,7 @@ class VersionPinningTests(SessionWorkspaceTest):
 
         self.assertEqual(old["template_version"], "1")
         self.assertEqual(new["template_version"], "2")
-        self.assertEqual((old_dir / "files" / "session.json").read_bytes(), old_card_bytes)
+        self.assertEqual((old_dir / "__files__" / "session.json").read_bytes(), old_card_bytes)
         self.assertFalse((old_dir / "goal").exists(), "旧实例的 Page 树不随模板演进改写")
         self.assertTrue((Path(new["session_ref"]) / "goal").is_dir())
 
@@ -310,8 +310,8 @@ class QueryTests(SessionWorkspaceTest):
         self.register()
         self.instantiate(template_id="stl-demo", title="好的", slug="good")
         broken = self.project_root / "ses-20261130-broken"
-        (broken / "files").mkdir(parents=True)
-        (broken / "files" / "session.json").write_text("{}", encoding="utf-8")
+        (broken / "__files__").mkdir(parents=True)
+        (broken / "__files__" / "session.json").write_text("{}", encoding="utf-8")
 
         import contextlib
         import io

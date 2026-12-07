@@ -81,7 +81,7 @@ def card_bytes(card: Mapping[str, Any]) -> bytes:
 
 
 def load_card(session: Any) -> dict[str, Any]:
-    """读并校验某个 session 的卡（`<session>/files/session.json`）。"""
+    """读并校验某个 session 的卡（`<session>/__files__/session.json`）。"""
 
     return _card.load_card(session)
 

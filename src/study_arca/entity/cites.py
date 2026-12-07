@@ -45,9 +45,9 @@ def _exists(
             return False
         if any(path.name == entity_id for path in refs.iter_entity_dirs(root, kind)):
             return True
-        return (root / entity_id / "files" / refs.ENTITY_CARD_FILES[kind]).is_file()
+        return (root / entity_id / refs.FILES_DIR / refs.ENTITY_CARD_FILES[kind]).is_file()
     other = project_ref.space_ref.root / project_id
-    return (other / entity_id / "files" / refs.ENTITY_CARD_FILES[kind]).is_file()
+    return (other / entity_id / refs.FILES_DIR / refs.ENTITY_CARD_FILES[kind]).is_file()
 
 
 def check(

@@ -16,6 +16,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from . import refs
+from arca_wiki.adapters.filesystem.layout import FILES_DIR
 from .cycle import load_cycle
 from .project import ProjectError, load_json, save_json
 from .research_ir import validate_research_ir
@@ -38,15 +40,15 @@ def _now() -> str:
 
 
 def _record(project: Path) -> dict:
-    """v1 Project 记录（`record.json`；不存在返回空对象）。"""
-    value = load_json(project / "record.json", {}) or {}
+    """v1 Project 记录（`__record__.json`；不存在返回空对象）。"""
+    value = load_json(project / refs.PROJECT_RECORD_NAME, {}) or {}
     if value.get("schema") != PROJECT_SCHEMA:
         return {}
     return value
 
 
 def _workspace_kind(project: Path) -> str:
-    """`v1`（record.json）/ `synthesis` / `research`（缺省）。"""
+    """`v1`（__record__.json）/ `synthesis` / `research`（缺省）。"""
     if _record(project):
         return "v1"
     meta = load_json(project / "project.json", {}) or {}
@@ -225,7 +227,7 @@ def validate_registry(project: Path | str, data: dict) -> list[str]:
     if not isinstance(data, dict) or data.get("schema") != SCHEMA:
         return ["未知输出登记 schema"]
     if data.get("project") != _workspace_id(project):
-        errors.append("输出登记 project 与 project.json / record.json 不一致")
+        errors.append("输出登记 project 与 project.json / __record__.json 不一致")
     records = data.get("records")
     if not isinstance(records, list):
         return errors + ["records 必须是数组"]
@@ -284,10 +286,10 @@ def validate_registry(project: Path | str, data: dict) -> list[str]:
 
 
 def registry_path(project: Path | str) -> Path:
-    """登记落点：v1 落 `files/outputs/`（不进 Page 扫描），旧布局落 `outputs/`。"""
+    """登记落点：v1 落 `__files__/outputs/`（不进 Page 扫描），旧布局落 `outputs/`。"""
     project = Path(project)
     if _record(project):
-        return project / "files/outputs/registry.json"
+        return project / FILES_DIR / "outputs/registry.json"
     return project / "outputs/registry.json"
 
 
@@ -322,7 +324,7 @@ def init_registry(project: Path | str) -> Path:
     project = Path(project).resolve()
     project_id = _workspace_id(project)
     if not project_id:
-        raise ProjectError("不是有效项目目录（缺 project.json 或 record.json）")
+        raise ProjectError("不是有效项目目录（缺 project.json 或 __record__.json）")
     path = registry_path(project)
     if path.exists():
         load_registry(project)

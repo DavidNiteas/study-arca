@@ -92,7 +92,7 @@ def test_clean_project_temp_covers_root_and_nested_page_temp(tmp_path):
 def test_is_cache_or_temp_path():
     assert tempdirs.is_cache_or_temp_path("a/__cache__/x")
     assert tempdirs.is_cache_or_temp_path("a/__TEMP__/x")
-    assert not tempdirs.is_cache_or_temp_path("a/files/objects/x")
+    assert not tempdirs.is_cache_or_temp_path("a/__files__/objects/x")
 
 
 class TempCleanCliTests(SessionWorkspaceTest):

@@ -2,7 +2,7 @@
 
 覆盖：
 - `sa arca init` → `sa space create` → `sa project new/list` 端到端（单行 JSON 输出）；
-- arca.json / record.json 的 schema 与字段（**无 kind**、**无 v0 逻辑子树**）；
+- arca.json / __record__.json 的 schema 与字段（**无 kind**、**无 v0 逻辑子树**）；
 - `sa new` 别名：弃用提示 + 语义转发；
 - 8 个无等价旧入口：调用即报错（退出码 1）+ 指引文案。
 """
@@ -158,7 +158,7 @@ class ProjectCliTests(CliTestCase):
         project_id = payload["project_id"]
         self.assertRegex(project_id, r"^p-\d{8}-demo$")
         project_root = self.space_root / project_id
-        record = json.loads((project_root / "record.json").read_text(encoding="utf-8"))
+        record = json.loads((project_root / "__record__.json").read_text(encoding="utf-8"))
         self.assertEqual(
             set(record),
             {
@@ -180,10 +180,10 @@ class ProjectCliTests(CliTestCase):
             1 << 20,
             "M2：项目级阈值缺省 1 MiB",
         )
-        self.assertNotIn("kind", record, "A17：kind 退役，不得写进 record.json")
-        # 最小根页：有 page.json/index.md，但没有 v0 逻辑子树模板
-        self.assertTrue((project_root / "page.json").is_file())
-        self.assertTrue((project_root / "index.md").is_file())
+        self.assertNotIn("kind", record, "A17：kind 退役，不得写进 __record__.json")
+        # 最小根页：有 __page__.json/__index__.md，但没有 v0 逻辑子树模板
+        self.assertTrue((project_root / "__page__.json").is_file())
+        self.assertTrue((project_root / "__index__.md").is_file())
         self.assertFalse((project_root / "01-Brief").exists(), "v0 逻辑子树模板已废（01 §2.9）")
 
     def test_project_list_reports_projects(self):
@@ -368,7 +368,7 @@ class ArcaRefinementTests(CliTestCase):
         self.assertIn("--force 不会改写", err)
 
     def test_project_list_warns_on_broken_record(self):
-        """P3-6：坏 record.json 不静默跳过——stderr 告警但不中断列表。"""
+        """P3-6：坏 __record__.json 不静默跳过——stderr 告警但不中断列表。"""
 
         arca_root, _ = self.make_arca()
         space_root = arca_root / "research"
@@ -379,11 +379,11 @@ class ArcaRefinementTests(CliTestCase):
         self.assertEqual(code, 0, err)
         broken = space_root / "p-20260101-broken"
         broken.mkdir()
-        (broken / "record.json").write_text('{"schema": "sa.project/1"}', encoding="utf-8")
+        (broken / "__record__.json").write_text('{"schema": "sa.project/1"}', encoding="utf-8")
         code, out, err = self.run_cli(["project", "list", str(space_root)])
         self.assertEqual(code, 0)
         self.assertIn("[WARN]", err)
-        self.assertIn("record.json", err)
+        self.assertIn("__record__.json", err)
         self.assertEqual(self.single_json(out)["count"], 1)
 
 
@@ -400,7 +400,7 @@ class LegacyEntryTests(CliTestCase):
         self.assertEqual(payload["command"], "project new")
         self.assertIn("[DEPRECATED]", err)
         self.assertIn("sa project new", err)
-        projects = [p for p in space_root.iterdir() if (p / "record.json").is_file()]
+        projects = [p for p in space_root.iterdir() if (p / "__record__.json").is_file()]
         self.assertEqual(len(projects), 1)
 
     def test_sa_new_program_flag_is_gone(self):

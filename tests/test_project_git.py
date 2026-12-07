@@ -24,12 +24,12 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
 def _seed_project(tmp_path: Path) -> Path:
     root = tmp_path / "proj"
     root.mkdir()
-    (root / "record.json").write_text(
+    (root / "__record__.json").write_text(
         json.dumps({"schema": "sa.project/1", "project_id": "p-20261130-demo"}),
         encoding="utf-8",
     )
-    (root / "page.json").write_text('{"schema": "wiki-page/v1"}', encoding="utf-8")
-    (root / "index.md").write_text("# 根页\n", encoding="utf-8")
+    (root / "__page__.json").write_text('{"schema": "wiki-page/v1"}', encoding="utf-8")
+    (root / "__index__.md").write_text("# 根页\n", encoding="utf-8")
     return root
 
 
@@ -43,23 +43,23 @@ def test_ensure_project_git_creates_repo_baseline_and_ignores(tmp_path):
     assert report["commit"]
     assert (root / ".git").is_dir()
     assert (root / ".arca" / "hooks").is_dir()
-    assert (root / ".gitignore").read_text(encoding="utf-8").find("**/files/objects/") >= 0
+    assert (root / ".gitignore").read_text(encoding="utf-8").find("**/__files__/objects/") >= 0
     assert _git(root, "config", "core.hooksPath").stdout.strip() == VC.HOOKS_PATH_CONFIG
     assert _git(root, "status", "--porcelain").stdout.strip() == ""
 
     tracked = set(_git(root, "ls-files").stdout.splitlines())
-    assert "record.json" in tracked
-    assert "page.json" in tracked
-    assert "index.md" in tracked
+    assert "__record__.json" in tracked
+    assert "__page__.json" in tracked
+    assert "__index__.md" in tracked
     assert ".gitignore" in tracked
 
-    object_path = root / "session" / "files" / "objects" / "ab" / "cd" / ("a" * 64)
+    object_path = root / "session" / "__files__" / "objects" / "ab" / "cd" / ("a" * 64)
     object_path.parent.mkdir(parents=True)
     object_path.write_bytes(b"blob")
     assert _git(root, "check-ignore", "-q", object_path.relative_to(root).as_posix()).returncode == 0
     # 文本域不得被忽略
-    assert _git(root, "check-ignore", "-q", "record.json").returncode == 1
-    assert _git(root, "check-ignore", "-q", "page.json").returncode == 1
+    assert _git(root, "check-ignore", "-q", "__record__.json").returncode == 1
+    assert _git(root, "check-ignore", "-q", "__page__.json").returncode == 1
 
 
 def test_ensure_project_git_is_idempotent(tmp_path):
@@ -83,7 +83,7 @@ def test_gitignore_merge_preserves_user_lines_and_is_idempotent(tmp_path):
 
     assert added == VC.GITIGNORE_RULES
     assert text.startswith("# 用户规则\ndrafts/\n")
-    assert "**/files/objects/" in text
+    assert "**/__files__/objects/" in text
     assert "**/__cache__/" in text
     assert "**/__temp__/" in text
     assert ".arca/logs/" in text
@@ -99,7 +99,7 @@ def test_gitignore_backfills_new_rules_in_old_project(tmp_path):
 
     root = _seed_project(tmp_path)
     (root / ".gitignore").write_text(
-        "# 旧项目\n**/files/objects/\n.arca/tmp/\n", encoding="utf-8"
+        "# 旧项目\n**/__files__/objects/\n.arca/tmp/\n", encoding="utf-8"
     )
 
     added = VC.ensure_gitignore(root)
@@ -108,7 +108,7 @@ def test_gitignore_backfills_new_rules_in_old_project(tmp_path):
     assert "**/__cache__/" in added
     assert "**/__temp__/" in added
     assert ".arca/logs/" in added
-    assert text.startswith("# 旧项目\n**/files/objects/\n.arca/tmp/\n")
+    assert text.startswith("# 旧项目\n**/__files__/objects/\n.arca/tmp/\n")
     assert "**/__cache__/" in text and "**/__temp__/" in text and ".arca/logs/" in text
     assert VC.ensure_gitignore(root) == ()
 
@@ -145,25 +145,25 @@ def test_gitattributes_merge_preserves_user_lines_and_is_idempotent(tmp_path):
 
 
 def test_guard_rejects_blob_in_v1_dir_without_git(tmp_path):
-    """P2-1：目录含 record.json（必将 git 化）即拒绝 blob，即使此刻没有 .git。"""
+    """P2-1：目录含 __record__.json（必将 git 化）即拒绝 blob，即使此刻没有 .git。"""
     import pytest as _pytest
 
     from study_arca.managed_write import ManagedWriteError, guard_plain_write
 
     root = tmp_path / "v1-no-git"
     root.mkdir()
-    (root / "record.json").write_text(
+    (root / "__record__.json").write_text(
         json.dumps({"schema": "sa.project/1", "project_id": "p-20261130-demo"}),
         encoding="utf-8",
     )
     with _pytest.raises(ManagedWriteError):
         guard_plain_write(
             root,
-            "files/report/rpt-0001/artifacts/report.docx",
+            "__files__/report/rpt-0001/artifacts/report.docx",
             "report.docx",
             b"PK\x03\x04",
         )
-    assert not (root / "files").exists()
+    assert not (root / "__files__").exists()
 
 
 def test_missing_git_is_hard_error(monkeypatch):

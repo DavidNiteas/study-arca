@@ -93,6 +93,43 @@ class CitesRevisionTest(NarrativeWorkspaceTest):
         self.assertIn("不存在", str(caught.exception))
         self.assertEqual(self.cites_of(self.section), [])
 
+    def test_add_cross_project_session(self):
+        """跨项目 cite：目标 session 在另一个项目里，存在性必须走 `__files__` 定位。
+
+        回归 P1：`_exists` 曾用字面量 `"files"` 拼卡路径，跨项目叙事级 cite-add
+        永远报「目标不存在」。本用例先在同 Space 下建第二个项目并实例化 session，
+        再让本节引用它（带 `project_id`）。
+        """
+
+        from session_support import FIXED_DATE, template_data
+
+        from study_arca import arca as arca_ops
+        from study_arca.session import instantiate as session_instantiate
+        from study_arca.session import registry as registry_mod
+        from study_arca.session import template as template_mod
+
+        payload = arca_ops.new_project(
+            self.space_root, title="跨项目", slug="cross", date=FIXED_DATE
+        )
+        other_project = refs.resolve_project(str(self.space_root / payload["project_id"]))
+        registry_mod.TemplateRegistry(project=other_project).register(
+            template_mod.parse_template(template_data())
+        )
+        other = session_instantiate.instantiate(
+            other_project,
+            template_id="stl-demo",
+            title="外部会话",
+            slug="foreign",
+            date=FIXED_DATE,
+        )
+        spec = f"session:{other['session_id']}:{payload['project_id']}"
+        result = cites_mod.add(self.section, [spec])
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["cites"][0]["project_id"], payload["project_id"])
+        # 存在性确实解析到同一目标：重复 spec 判重复（而不是又一次「不存在」）
+        with self.assertRaises(NarrativeError):
+            cites_mod.add(self.section, [spec])
+
     def test_add_requires_a_spec(self):
         with self.assertRaises(NarrativeError):
             cites_mod.add(self.section, [])

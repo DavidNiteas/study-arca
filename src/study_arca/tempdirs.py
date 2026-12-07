@@ -1,12 +1,13 @@
 """三类字节中的 cache / temp 落位与过期清理（storage-classes S1+S2）。
 
-落位（页面根，与 `files/` 并列）：
+落位（页面根，与 `__files__/` 并列）：
 
 - `__cache__/`：业务缓存。**不自动清理**，由每个业务提供自己的 clean。
 - `__temp__/`：临时中间物。**按时间过期自动清理**（默认 24h）。
 
-两者都不进 git、不进 manifest、不参与完整性判定；页面扫描把二者当附属区跳过
-（见 `arca_wiki.adapters.filesystem.layout.NON_PAGE_DIRS`）。
+两者都不进 git、不进 manifest、不参与完整性判定；页面扫描把 `__xxx__` 目录
+（含 `__files__`/`__cache__`/`__temp__`/`__src__`）当固有结构跳过
+（见 `arca_wiki.adapters.filesystem.layout.NON_PAGE_DIR_PREFIX`）。
 """
 
 from __future__ import annotations
@@ -23,10 +24,8 @@ CACHE_DIR = layout.CACHE_DIR
 TEMP_DIR = layout.TEMP_DIR
 DEFAULT_MAX_AGE = timedelta(hours=24)
 
-#: 递归找页面 `__temp__` 时不再下钻的目录（附属区/控制区，不是 Page）。
-_WALK_SKIP = frozenset(
-    {layout.FILES_DIR, layout.CACHE_DIR, layout.TEMP_DIR, ".git", ".wiki", ".arca"}
-)
+#: 递归找页面 `__temp__` 时不再下钻的目录（. 开头与 `__xxx__` 都是固有结构）。
+_WALK_SKIP = frozenset({".git", ".wiki", ".arca"})
 
 
 def page_temp_dir(page_root: str | Path) -> Path:
@@ -164,6 +163,10 @@ def iter_temp_dirs(project_root: str | Path):
         if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
             continue
         if entry.name in _WALK_SKIP or entry.name.startswith("."):
+            continue
+        if entry.name.startswith(layout.NON_PAGE_DIR_PREFIX) and entry.name.endswith(
+            layout.NON_PAGE_DIR_SUFFIX
+        ):
             continue
         if _is_reparse(entry.path):
             continue

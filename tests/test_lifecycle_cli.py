@@ -163,7 +163,7 @@ class CheckCliTests(LifecycleCliCase):
         self.assertIn("== session", err)
 
     def test_hand_edited_card_exits_1(self):
-        path = self.session_dir / "files" / "session.json"
+        path = self.session_dir / "__files__" / "session.json"
         path.write_bytes(path.read_bytes() + b"\n")
         code, out, err = self.run_cli(["session", "check", str(self.session_dir)])
         self.assertEqual(code, 1)
@@ -187,7 +187,7 @@ class CheckCliTests(LifecycleCliCase):
         self.assertEqual(report["command"], "project check")
         self.assertEqual(report["counts"]["ok"], 4)
 
-        page = self.session_dir / "files" / "session.json"
+        page = self.session_dir / "__files__" / "session.json"
         page.write_bytes(page.read_bytes() + b"\n")
         code, out, err = self.run_cli(["project", "check", str(self.project_root)])
         self.assertEqual(code, 1)

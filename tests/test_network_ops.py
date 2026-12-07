@@ -2,7 +2,7 @@
 
 护栏：
 - **显式创建**：`session new` 不建网络；未初始化时原语以结构化错误拒绝；
-- **受管写**：`files/network.json` 是受管 File（manifest 记 sha256），手改会被抓；
+- **受管写**：`__files__/network.json` 是受管 File（manifest 记 sha256），手改会被抓；
 - **反向 DAG**：成环 / self-loop 在 link 层就拒（不是等到 lint）；
 - **撤回不删除**：retracted 标记 + 历史边保留，撤回节点不再接受新连边；
 - **fork 可追溯**：复制内容 + props + refs，保留原 created_at，强制写 forked_from/forked_at，
@@ -326,7 +326,7 @@ class ForkCoordinatesTests(NetworkWorkspaceTest):
         # 来源坐标可唯一定位：project_id + session_id 能还原源网络路径（目录层次为证）
         self.assertEqual(
             self.other_session.network_path.parts[-4:],
-            ("p-20261130-other", "ses-20261130-demo", "files", "network.json"),
+            ("p-20261130-other", "ses-20261130-demo", "__files__", "network.json"),
         )
 
     def test_fork_requires_source_project_coordinate(self):

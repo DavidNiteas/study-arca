@@ -3,7 +3,7 @@
 `02-施工路线图.md`。
 
 - 元类不变量（代码对应校验器）：两类节点 + 两类边 + 反向 DAG + 单文件
-  `files/network.json` + 跨 session 走 fork；
+  `__files__/network.json` + 跨 session 走 fork；
 - :mod:`study_arca.network.model`：schema 常量、载入校验、节点/边构造；
 - :mod:`study_arca.network.ops`：init / add_node / link / retract / fork；
 - :mod:`study_arca.network.lint`：结构错误 + 提示 + 开放矛盾清单；

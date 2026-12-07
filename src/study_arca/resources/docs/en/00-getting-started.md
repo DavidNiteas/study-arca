@@ -64,7 +64,7 @@ Or create it later:
 sa space create .\demo-arca --name research
 ```
 
-This creates `demo-arca/research/` (with `.wiki/space.json`, `index.md`, `page.json`)
+This creates `demo-arca/research/` (with `.wiki/space.json`, `__index__.md`, `__page__.json`)
 and registers the Space in `arca.json`'s `members`. `space_id` looks like
 `space_research`.
 
@@ -106,12 +106,12 @@ warnings.
 sa project new .\demo-arca\research --title "Demo study" --slug demo-project
 ```
 
-This creates `p-20261130-demo-project/` with `record.json` (`sa.project/1`) and the root
-page `index.md`. The project is **forced into git**: `sa project new` creates `.git`,
+This creates `p-20261130-demo-project/` with `__record__.json` (`sa.project/1`) and the root
+page `__index__.md`. The project is **forced into git**: `sa project new` creates `.git`,
 writes `.gitignore` / `.gitattributes`, installs the pre-commit hook, and makes a
 baseline commit.
 
-- `.gitignore` ignores `**/files/objects/` (blob area), `**/__cache__/`, `**/__temp__/`,
+- `.gitignore` ignores `**/__files__/objects/` (blob area), `**/__cache__/`, `**/__temp__/`,
   `.arca/logs/`, report-derived dirs.
 - `.gitattributes` contains `* -text`; local `core.autocrlf=false`: no line-ending
   conversion, so large-text registration and hook checks agree.
@@ -135,10 +135,10 @@ sa session attach <session> .\demo-source.pdf --as demo-source.pdf
 
 - Keep part anchors in the Markdown (e.g. `## 正文 {#body}`, `## 目标 {#goal}`); titles
   may change, anchors may not. Missing anchors produce `sa session check` warnings.
-- `attach` mounts the file under the page's `files/` and returns `file_id` + `sha256`.
+- `attach` mounts the file under the page's `__files__/` and returns `file_id` + `sha256`.
   Binaries (pdf/images/archives…) go to the Page object area
-  `<page>/files/objects/ab/cd/<sha>` and **never enter git**; small text stays in
-  `files/` and enters git.
+  `<page>/__files__/objects/ab/cd/<sha>` and **never enter git**; small text stays in
+  `__files__/` and enters git.
 - Text above the threshold (default 1 MiB, per-project configurable) must be registered
   with `sa project large-text <path> --reason "…"`; otherwise writes/commits are refused.
 
@@ -189,7 +189,7 @@ sa verify .\demo-arca\research\p-20261130-demo-project
 
 In addition to the existing project check, `sa verify` inspects text/blob separation:
 
-- tracked blobs / `files/objects/` tracked by git / unregistered large text;
+- tracked blobs / `__files__/objects/` tracked by git / unregistered large text;
 - every objects entry exists and matches its sha (reuses integrity judgement);
 - a non-blocking warn for `core.autocrlf` and `.gitattributes * -text`.
 

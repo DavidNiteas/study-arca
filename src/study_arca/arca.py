@@ -25,6 +25,7 @@ from typing import Any
 
 from arca_wiki.adapters.filesystem import backend as wiki_backend
 from arca_wiki.adapters.filesystem.errors import AdapterRejected
+from arca_wiki.adapters.filesystem.layout import PAGE_META_NAME
 from arca_wiki import fsops as wiki_fsops
 from arca_wiki.core.identity.ids import mint_id, validate_space_id
 from arca_wiki.core.space import commands as wiki_commands
@@ -407,7 +408,7 @@ def new_project(
     start: Path | None = None,
     cache_path: Path | None = None,
 ) -> dict[str, Any]:
-    """建项目 = 最小根页（wiki Page）+ `record.json`（`sa.project/1`）。
+    """建项目 = 最小根页（wiki Page）+ `__record__.json`（`sa.project/1`）。
 
     **不建旧式逻辑子树模板**；**不写 kind 字段**（kind 概念已移除）。
 
@@ -516,7 +517,7 @@ def new_project(
 def _rollback_page(space: SpaceRef, page_id: str) -> str:
     """尽力撤销一次刚建的根页（失败路径专用）：`RemovePage` + `save(prune=True)`。
 
-    为什么用 prune：新页的 `page.json`/`index.md` 已在盘上，不 prune 的话目录还在，
+    为什么用 prune：新页的 `__page__.json`/`__index__.md` 已在盘上，不 prune 的话目录还在，
     下次同名 `project new` 会误报「项目已存在」。prune 只删固定布局里的受管文件名
     （不碰用户文件；有用户文件的目录 rmdir 失败会留目录 + `prune_failed` 提示）。
     """
@@ -543,7 +544,7 @@ def list_projects(
     verify_files: bool = True,
     deep: bool = False,
 ) -> dict[str, Any]:
-    """列出 Space 内带 `record.json` 的项目（只读；按 project_id 排序）。
+    """列出 Space 内带 `__record__.json` 的项目（只读；按 project_id 排序）。
 
         ``verify_files=False``：纯只读清单（`project list` / 视图）跳过逐文件哈希回读
         ；结构错误、sidecar 统计不受影响。写路径与体检保持默认 True。
@@ -553,14 +554,14 @@ def list_projects(
 
         侧车约定：
 
-        - **`record.json` 与 `.templates/` 是项目 Page 目录里允许的非 Page 条目**。承载层会为
-          前者报 `page_dir_unexpected_entry`（观察级 notice，不阻断），业务层知道它是预期噪音——
-          本函数如实分类并计数（`notices.expected_sidecar` / `notices.unexpected`），而不是
-          假装看不见或让噪声无界增长；
-        - **快照不含 `record.json`**（它不是 Page 结构对象，语义投影只含 pages/files/relations/
+        - **`__record__.json` 与 `.templates/` 是项目 Page 目录里允许的非 Page 条目**。前者已在
+          承载层 `KNOWN_PAGE_ENTRIES` 中，**不再**产生 `page_dir_unexpected_entry`；后者被点号
+          规则跳过——预期侧车噪声实测为 0。本函数仍如实分类并计数（`notices.expected_sidecar` /
+          `notices.unexpected`），而不是假装看不见或让噪声无界增长；
+        - **快照不含 `__record__.json`**（它不是 Page 结构对象，语义投影只含 pages/files/relations/
           aliases）：从快照还原出来的项目目录**没有** record，`project_id` 与 record 由 arca 层
           受管重建（§2.2 身份双轨：project_id 归 arca 管）——这是显式约定，不是「碰巧没删」；
-        - **删 Page 场景**：record 还在、page.json 已没 → 该目录下次 `load_space` 报
+        - **删 Page 场景**：record 还在、__page__.json 已没 → 该目录下次 `load_space` 报
           `missing_page_meta`（整棵 Space 不可用）。本函数在**不依赖可用模型**的前提下把这种
           孤儿 record 列出来（`orphans[].kind = record_without_page`），并给出恢复路径；
           record 指向的 `root_page_id` 不在 Page 树里时同样报告（`root_page_missing`）。
@@ -613,7 +614,7 @@ def list_projects(
                 )
                 continue
             root_page_id = record.get("root_page_id")
-            page_present = (entry / "page.json").is_file()
+            page_present = (entry / PAGE_META_NAME).is_file()
             root_ok = bool(
                 page_present
                 and model is not None
@@ -641,7 +642,7 @@ def list_projects(
                         "path": str(record_path),
                         "project_dir": str(entry),
                         "hint": (
-                            "项目 Page 已不存在：删掉该 record.json（项目作废）或恢复 page.json/"
+                            "项目 Page 已不存在：删掉该 __record__.json（项目作废）或恢复 __page__.json/"
                             "Page（目录里有非受管条目时承载层会报 missing_page_meta，整棵 Space 不可用）"
                         ),
                     }
@@ -689,7 +690,7 @@ def list_projects(
 
 
 def _is_sidecar_subject(subject: str) -> bool:
-    """notice 的 subject 是否指向预期侧车条目（`<项目目录>/record.json` 之类）。"""
+    """notice 的 subject 是否指向预期侧车条目（`<项目目录>/__record__.json` 之类）。"""
 
     if not subject:
         return False

@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from arca_wiki.adapters.filesystem import backend as wiki_backend
+from arca_wiki.adapters.filesystem.layout import FILES_DIR, PROJECT_RECORD_NAME
 from arca_wiki.core.errors import CommandRejected
 from arca_wiki.core.identity.ids import mint_id
 from arca_wiki.core.space import commands as wiki_commands
@@ -125,7 +126,7 @@ def _now() -> str:
 def _version_chain_summary(project_root: Path, *, rejected: list[dict] | None = None) -> dict:
     """迁移后的版本链汇总：blob 数 / objects 字节数 / large-text 注册数 / 被拒数。
 
-    - 直接扫项目内 `**/files/manifest.json`（含项目根页与嵌套 Page），统计
+    - 直接扫项目内 `**/__files__/manifest.json`（含项目根页与嵌套 Page），统计
       `storage=objects` 条目与声明字节；
     - large-text 注册数读 `.arca/large-text.json`；
     - `rejected` 来自批量写器捕获的闸门拒绝。**0 = 本轮无闸门拒绝**；apply 为
@@ -135,7 +136,7 @@ def _version_chain_summary(project_root: Path, *, rejected: list[dict] | None = 
 
     blobs = 0
     objects_bytes = 0
-    for manifest_path in sorted(project_root.rglob("files/manifest.json")):
+    for manifest_path in sorted(project_root.rglob(f"{FILES_DIR}/manifest.json")):
         if ".git" in manifest_path.parts:
             continue
         try:
@@ -240,7 +241,7 @@ def _ensure_project(
     stamp, slug = _project_date_slug(plan_project, None)
     expected_id = f"p-{stamp:%Y%m%d}-{slug}"
     root = space.root / expected_id
-    if (root / "record.json").is_file():
+    if (root / PROJECT_RECORD_NAME).is_file():
         return refs.resolve_project(root), False, stamp
     payload = arca_ops.new_project(
         space, title=plan_project.get("title") or v0_id, slug=slug, date=stamp
@@ -267,10 +268,10 @@ def _sync_project_legacy_status(
     metadata: dict | None = None,
     cold_storage: list[dict] | None = None,
 ) -> dict | None:
-    """把源项目状态写进 ``record.json`` 的 ``legacy_status`` + ``lifecycle``。
+    """把源项目状态写进 ``__record__.json`` 的 ``legacy_status`` + ``lifecycle``。
 
         v1 Project 还没有 lifecycle 字段，最小侵入落点是 record 扩展
-        （``record.json`` 是项目 sidecar，不进 Space 语义投影，故不影响快照哈希）。
+        （``__record__.json`` 是项目 sidecar，不进 Space 语义投影，故不影响快照哈希）。
      A1/B：同一 sidecar 再承载 ``v0_metadata``（12 字段结构化 props）与
         ``v0_cold_storage``（archive 冷存储指针）。幂等：值相同不重写。
     """
@@ -891,7 +892,7 @@ class _BatchWriter:
             root = self.roots.get(entity_id)
             if root is None:
                 return False
-            path = self.disk_roots.get(entity_id, root) / "files" / network_ops.model.FILENAME
+            path = self.disk_roots.get(entity_id, root) / FILES_DIR / network_ops.model.FILENAME
             if not path.is_file():
                 return False
             network = json.loads(path.read_text(encoding="utf-8"))
@@ -915,7 +916,7 @@ class _BatchWriter:
             root = self.roots[entity_id]
             disk_root = self.disk_roots.get(entity_id, root)
             page_id = self._page_id(root)
-            file_path = disk_root / "files" / network_ops.model.FILENAME
+            file_path = disk_root / FILES_DIR / network_ops.model.FILENAME
             if file_path.is_file():
                 network = json.loads(file_path.read_text(encoding="utf-8"))
                 record = next(
@@ -977,7 +978,7 @@ class _BatchWriter:
             "file_id": file_id,
             "sha256": digest,
             "filename": name,
-            "path": str(root / "files" / name),
+            "path": str(root / FILES_DIR / name),
             "updated": existing is not None,
             "sha_mismatch": bool(expected_sha256) and expected_sha256 != digest,
         }
@@ -1331,8 +1332,8 @@ def _reconcile_material_paths(
 
     if component is None:
         return
-    candidates = [Path(component.root) / "files" / "manifest.json"]
-    candidates.extend(project.root.rglob(f"{component.entity_id}/files/manifest.json"))
+    candidates = [Path(component.root) / FILES_DIR / "manifest.json"]
+    candidates.extend(project.root.rglob(f"{component.entity_id}/{FILES_DIR}/manifest.json"))
     manifest_path = next((path for path in candidates if path.is_file()), None)
     if manifest_path is None:
         return
@@ -1355,7 +1356,7 @@ def _reconcile_material_paths(
                 relative = by_id.get(item.get("file_id"))
                 if not relative:
                     continue
-                item["path_on_disk"] = str(page_dir / "files" / relative)
+                item["path_on_disk"] = str(page_dir / FILES_DIR / relative)
                 item["filename"] = str(relative).split("/")[-1]
 
 

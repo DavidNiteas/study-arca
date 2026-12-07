@@ -2,11 +2,12 @@
 
 护栏：
 
-- `record.json` / `.templates` 是项目 Page 目录里**允许**的非 Page 条目——承载层仍报
-  `page_dir_unexpected_entry`（观察级），业务层把它归类为预期噪音并计数（噪声实测）；
+- `__record__.json` / `.templates` 是项目 Page 目录里**允许**的非 Page 条目——前者已在
+  承载层 `KNOWN_PAGE_ENTRIES` 中，**不再**产生 `page_dir_unexpected_entry`（预期侧车噪声
+  实测为 0）；后者被点号规则跳过；
 - 预期外条目 → `[WARN]` 且进 `notices.unexpected`（不假装看不见）；
-- 快照不含 `record.json`（语义投影只有 pages/files/relations/aliases）；
-- 删 Page 场景：record 还在但没有 page.json → 列出孤儿记录并给出恢复路径（不再以
+- 快照不含 `__record__.json`（语义投影只有 pages/files/relations/aliases）；
+- 删 Page 场景：record 还在但没有 __page__.json → 列出孤儿记录并给出恢复路径（不再以
   「下次 load 报 missing_page_meta」的形式静默烂掉）。
 """
 
@@ -54,26 +55,20 @@ class ProjectSidecarTests(unittest.TestCase):
     def test_record_json_is_expected_sidecar_noise(self):
         payload, err = self.list_projects()
         self.assertEqual(payload["count"], 1)
-        self.assertEqual(
-            [notice["code"] for notice in payload["notices"]["expected_sidecar"]],
-            ["page_dir_unexpected_entry"],
-        )
-        self.assertEqual(
-            [notice["subject"] for notice in payload["notices"]["expected_sidecar"]],
-            [f"{self.project_root.name}/record.json"],
-        )
+        # `__record__.json` 已是承载层已知条目：不再产生 page_dir_unexpected_entry。
+        self.assertEqual(payload["notices"]["expected_sidecar"], [])
         self.assertEqual(payload["notices"]["unexpected"], [], "白名单内不报预期外条目")
         self.assertEqual(payload["orphans"], [])
-        self.assertEqual(payload["sidecar_whitelist"], [".templates", "record.json"])
+        self.assertEqual(payload["sidecar_whitelist"], [".templates", "__record__.json"])
         self.assertEqual(payload["structure_errors"], [])
         self.assertNotIn("[WARN]", err, "预期侧车噪声不该刷 WARN")
-        # 噪声实测：每个项目目录恰好 1 条（record.json；.templates 被点号规则跳过）
-        self.assertEqual(len(payload["notices"]["expected_sidecar"]), 1)
+        # 噪声实测：每个项目目录 0 条（__record__.json 已是已知条目；.templates 被点号规则跳过）
+        self.assertEqual(len(payload["notices"]["expected_sidecar"]), 0)
 
     def test_templates_dir_stays_out_of_notice_noise(self):
         (self.project_root / ".templates").mkdir()
         payload, _err = self.list_projects()
-        self.assertEqual(len(payload["notices"]["expected_sidecar"]), 1)
+        self.assertEqual(len(payload["notices"]["expected_sidecar"]), 0)
         self.assertEqual(payload["notices"]["unexpected"], [])
 
     def test_unexpected_entry_is_reported(self):
@@ -101,7 +96,7 @@ class ProjectSidecarTests(unittest.TestCase):
             "created_at": "2026-01-01T00:00:00+00:00",
             "legacy": False,
         }
-        (orphan_dir / "record.json").write_text(
+        (orphan_dir / "__record__.json").write_text(
             json.dumps(record), encoding="utf-8"
         )
         payload, err = self.list_projects()
@@ -118,7 +113,7 @@ class ProjectSidecarTests(unittest.TestCase):
     def test_root_page_missing_is_reported(self):
         record = refs.read_project_record(self.project_root)
         record["root_page_id"] = "page_ghost"
-        (self.project_root / "record.json").write_text(
+        (self.project_root / "__record__.json").write_text(
             json.dumps(record), encoding="utf-8"
         )
         payload, err = self.list_projects()
@@ -138,9 +133,9 @@ class ProjectSidecarTests(unittest.TestCase):
         )
         semantics = document.semantics
         filenames = [entry["filename"] for entry in semantics["files"]]
-        self.assertNotIn("record.json", filenames, "record.json 不是 Page 结构对象，不进语义投影")
+        self.assertNotIn("__record__.json", filenames, "__record__.json 不是 Page 结构对象，不进语义投影")
         self.assertTrue(
-            all("record.json" not in page["title"] for page in semantics["pages"])
+            all("__record__.json" not in page["title"] for page in semantics["pages"])
         )
         self.assertEqual(document.scope, f"subtree:{record['root_page_id']}")
 

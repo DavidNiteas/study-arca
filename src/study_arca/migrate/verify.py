@@ -23,6 +23,7 @@ from typing import Any
 
 from .. import refs
 from arca_wiki.adapters.filesystem import objects as wiki_objects
+from arca_wiki.adapters.filesystem.layout import FILES_DIR, PROJECT_RECORD_NAME
 from .alias import AliasError, AliasTable
 from .fold import FoldError, load_fold_ledger
 from .report import validate_report
@@ -92,10 +93,10 @@ def _entity_paths(project_root: Path) -> dict[str, Path]:
 
 
 def _file_index(project_root: Path) -> dict[str, tuple[Path, dict]]:
-    """file_id → (页面目录, manifest 条目)：扫项目内全部 ``files/manifest.json``。"""
+    """file_id → (页面目录, manifest 条目)：扫项目内全部 ``__files__/manifest.json``。"""
 
     index: dict[str, tuple[Path, dict]] = {}
-    for manifest_path in project_root.rglob("files/manifest.json"):
+    for manifest_path in project_root.rglob(f"{FILES_DIR}/manifest.json"):
         page_dir = manifest_path.parent.parent
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -110,7 +111,7 @@ def _file_index(project_root: Path) -> dict[str, tuple[Path, dict]]:
 def _find_entry(project_root: Path, filename: str) -> tuple[Path, dict] | None:
     """按文件名在项目内定位 manifest 条目（``--restore`` 会重新 mint file_id）。"""
 
-    for manifest_path in project_root.rglob("files/manifest.json"):
+    for manifest_path in project_root.rglob(f"{FILES_DIR}/manifest.json"):
         page_dir = manifest_path.parent.parent
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -129,7 +130,7 @@ def _entry_bytes(project_root: Path, page_dir: Path, entry: dict) -> bytes:
         space_root = project_root.parent
         page_rel = page_dir.relative_to(space_root).as_posix()
         return wiki_objects.get(str(space_root), page_rel, str(entry.get("sha256") or ""))
-    return (page_dir / "files" / str(entry.get("path") or "")).read_bytes()
+    return (page_dir / FILES_DIR / str(entry.get("path") or "")).read_bytes()
 
 
 def _resolve_fixture_project(fixture_root: Path, *candidates: Any) -> str | None:
@@ -293,7 +294,7 @@ def verify_report(
         v0_id = project.get("v0_project_id")
         project_id = project.get("project_id")
         project_root = space.root / str(project_id)
-        if not (project_root / "record.json").is_file():
+        if not (project_root / PROJECT_RECORD_NAME).is_file():
             layers["L1"].append(
                 _item("L1", f"project:{v0_id}", "fail", f"项目不存在：{project_root}")
             )

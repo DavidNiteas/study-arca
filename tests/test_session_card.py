@@ -163,7 +163,7 @@ class CardShapeTests(unittest.TestCase):
 
 
 class CardFileTests(unittest.TestCase):
-    """`load_card` 读 `<session>/files/session.json`。"""
+    """`load_card` 读 `<session>/__files__/session.json`。"""
 
     def setUp(self) -> None:
         import tempfile
@@ -171,10 +171,10 @@ class CardFileTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.session_root = Path(self.tmp.name) / "ses-20261130-demo"
-        (self.session_root / "files").mkdir(parents=True)
+        (self.session_root / "__files__").mkdir(parents=True)
 
     def _write(self, card: dict) -> None:
-        (self.session_root / "files" / "session.json").write_bytes(card_mod.card_bytes(card))
+        (self.session_root / "__files__" / "session.json").write_bytes(card_mod.card_bytes(card))
 
     def test_load_card_reads_and_validates(self):
         card = make_card()
@@ -189,7 +189,7 @@ class CardFileTests(unittest.TestCase):
     def test_load_card_rejects_tampered_card(self):
         card = make_card()
         card["status"] = "closed"
-        (self.session_root / "files" / "session.json").write_text(
+        (self.session_root / "__files__" / "session.json").write_text(
             __import__("json").dumps(card, ensure_ascii=False), encoding="utf-8"
         )
         with self.assertRaises(CardError):

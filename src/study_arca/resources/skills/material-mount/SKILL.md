@@ -21,12 +21,12 @@ PDF、导出件）。启用材料标签后 schema 只保证页内存在 `{#mater
 ## 核心口径
 
 ```text
-少量（≲ 数份）  → files/ 平铺，materials 段逐条引用
+少量（≲ 数份）  → __files__/ 平铺，materials 段逐条引用
 中量（数十份）   → 前缀命名（临时方案；数百份即不可读，别当长期解）
-大量（数百份）   → 组件 session（材料库）：files/ + index.md + files/network.json
+大量（数百份）   → 组件 session（材料库）：__files__/ + __index__.md + __files__/network.json
 ```
 
-**files/ 真子目录不可用**（当前后端：files/ 顶层平铺 + basename 匹配是硬约束）。
+**__files__/ 真子目录不可用**（当前后端：__files__/ 顶层平铺 + basename 匹配是硬约束）。
 需要「目录树」时，那棵树就是 session 树：下挂子组件。
 
 ## 与其他 skill 的分工

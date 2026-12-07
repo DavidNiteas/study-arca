@@ -52,7 +52,7 @@ class ProjectNewAtomicTests(unittest.TestCase):
 
     def test_record_is_complete_json_and_no_tmp_left(self):
         payload = self.new(title="Demo", slug="demo")
-        record_path = self.space_root / payload["project_id"] / "record.json"
+        record_path = self.space_root / payload["project_id"] / "__record__.json"
         record = json.loads(record_path.read_text(encoding="utf-8"))
         self.assertEqual(record["project_id"], payload["project_id"])
         self.assertEqual(record["root_page_id"], payload["root_page_id"])
@@ -100,7 +100,7 @@ class ProjectNewAtomicTests(unittest.TestCase):
         with patch.object(arca_ops, "_write_json_atomic", side_effect=OSError("boom")):
             with self.assertRaises(arca_ops.ArcaError):
                 self.new(title="Demo", slug="demo")
-        self.assertEqual(list(self.space_root.rglob("record.json")), [])
+        self.assertEqual(list(self.space_root.rglob("__record__.json")), [])
         self.assertEqual(list(self.space_root.rglob("*.tmp")), [])
 
     def test_cli_reports_duplicate_as_project_error(self):

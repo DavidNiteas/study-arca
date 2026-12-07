@@ -1,13 +1,13 @@
 """P6.2b：报告编排域的 v1 原生链（session-network → commit → 报告 → 输出登记）。
 
 与 `test_reporting.py`（v0 synthesis 存量链）互补：本文件只用 v1 Project
-（`record.json` + session + network + git commit），验证：
+（`__record__.json` + session + network + git commit），验证：
 
-- 报告落点 `files/report/rpt-NNNN/` 不污染 Space 模型（`sa project check` 仍 ok）；
+- 报告落点 `__files__/report/rpt-NNNN/` 不污染 Space 模型（`sa project check` 仍 ok）；
 - 来源三类：`commit:<project>@<commit>` / `session:<session>` / `material:<session>#<file>`；
 - 哈希钉版本（发 v2 不改变已绑定 v1 的报告）与篡改检出；
 - DOCX / HTML / PPTX 内容级断言；
-- 统一登记落 `files/outputs/registry.json`，output 记 `source_basis`。
+- 统一登记落 `__files__/outputs/registry.json`，output 记 `source_basis`。
 """
 
 from __future__ import annotations
@@ -210,7 +210,7 @@ class ReportV1Tests(SessionWorkspaceTest):
     # -- 落点与来源 --------------------------------------------------------
 
     def test_v1_report_workspace_lives_under_files(self):
-        self.assertTrue(str(self.plan_file).startswith(str(self.project_root / "files/report")))
+        self.assertTrue(str(self.plan_file).startswith(str(self.project_root / "__files__/report")))
         self.assertFalse((self.project_root / "report").exists())
         self.assertFalse((self.project_root / "outputs").exists())
         self.assertEqual(reporting.report_status(self.project_root)["workspace"], "v1")
@@ -227,8 +227,8 @@ class ReportV1Tests(SessionWorkspaceTest):
         document_file = reporting.build_report_document(self.project_root, self.report_id)
         document = json.loads(document_file.read_text(encoding="utf-8"))
         digests = {item["id"]: item for item in document["source_digests"]}
-        card_file = self.session.root / "files/session.json"
-        material_file = self.session.root / "files/source-note.md"
+        card_file = self.session.root / "__files__/session.json"
+        material_file = self.session.root / "__files__/source-note.md"
         self.assertEqual(digests["s-0001"]["kind"], "commit")
         self.assertEqual(
             digests["s-0001"]["sha256"],
@@ -279,7 +279,7 @@ class ReportV1Tests(SessionWorkspaceTest):
     def test_material_tamper_is_detected(self):
         plan = self._write_plan()
         self.assertEqual(reporting.validate_report_plan(self.project_root, plan), [])
-        (self.session.root / "files/source-note.md").write_text("tampered\n", encoding="utf-8")
+        (self.session.root / "__files__/source-note.md").write_text("tampered\n", encoding="utf-8")
         errors = reporting.validate_report_plan(self.project_root, plan)
         self.assertTrue(any("哈希与 manifest 不一致" in error for error in errors), errors)
 
@@ -352,7 +352,7 @@ class ReportV1Tests(SessionWorkspaceTest):
     def test_no_page_context_rejects_deliverable_without_visible_write(self):
         from study_arca.project import ProjectError
 
-        record_file = self.project_root / "record.json"
+        record_file = self.project_root / "__record__.json"
         record = json.loads(record_file.read_text(encoding="utf-8"))
         record.pop("root_page_id", None)
         record_file.write_text(json.dumps(record), encoding="utf-8")
@@ -390,11 +390,11 @@ class ReportV1Tests(SessionWorkspaceTest):
             self.assertTrue(object_path.is_file())
             relative = object_path.relative_to(self.project_root).as_posix()
             self.assertEqual(self._git("check-ignore", "-q", relative).returncode, 0, relative)
-            self.assertFalse(relative.startswith("files/report/"))
+            self.assertFalse(relative.startswith("__files__/report/"))
         status = self._git("status", "--porcelain", "--untracked-files=all").stdout
         self.assertNotIn(".docx", status)
         self.assertNotIn(".pptx", status)
-        self.assertNotIn("files/objects", status)
+        self.assertNotIn("__files__/objects", status)
         self.assertNotIn("/plans/", status)
         self.assertNotIn("/previews/", status)
         self.assertNotIn("/artifacts/", status)
@@ -432,7 +432,7 @@ class ReportV1Tests(SessionWorkspaceTest):
         self.assertNotIn("contact-sheet.png", status)
 
     def test_legacy_archives_dirs_are_tolerated(self):
-        """存量归档目录保留但不再写入：v1 的 `files/report/<id>/archives/` 与旧项目的
+        """存量归档目录保留但不再写入：v1 的 `__files__/report/<id>/archives/` 与旧项目的
         `archive/reports/` 都在 load 时被忽略，不报未登记，也不改写既有字节。"""
         self._write_plan()
         archives = reporting.report_dir(self.project_root, self.report_id) / "archives"
@@ -507,11 +507,11 @@ class ReportV1Tests(SessionWorkspaceTest):
         text = stdout.getvalue()
         for fmt in formats:
             self.assertIn(f"{fmt}.artifact:", text)
-            self.assertIn("files/objects", text)
+            self.assertIn("__files__/objects", text)
         status = self._git("status", "--porcelain", "--untracked-files=all").stdout
         for fmt in formats:
             self.assertNotIn(f".{fmt}", status)
-        self.assertNotIn("files/objects", status)
+        self.assertNotIn("__files__/objects", status)
 
     def test_registers_into_files_outputs_registry_with_source_basis(self):
         self._write_plan()
@@ -519,7 +519,7 @@ class ReportV1Tests(SessionWorkspaceTest):
         output_id = reporting.register_report_output(self.project_root, self.report_id, "html")
         self.assertEqual(output_id, "o-rpt-0001-html")
         path = registry_path(self.project_root)
-        self.assertEqual(path, self.project_root / "files/outputs/registry.json")
+        self.assertEqual(path, self.project_root / "__files__/outputs/registry.json")
         data = json.loads(path.read_text(encoding="utf-8"))
         record = next(item for item in data["records"] if item["id"] == output_id)
         self.assertIn(

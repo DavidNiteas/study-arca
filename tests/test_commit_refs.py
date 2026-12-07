@@ -77,10 +77,17 @@ class CommitRefsTests(SessionWorkspaceTest):
         assert result.returncode == 0, result.stderr
         return self._git("rev-parse", "HEAD").stdout.strip()
 
+    def _commit_staged(self, message: str) -> str:
+        result = self._git(
+            "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", message
+        )
+        assert result.returncode == 0, result.stderr
+        return self._git("rev-parse", "HEAD").stdout.strip()
+
     def _source_object(self) -> Path:
         return (
             self.source.root
-            / "files"
+            / "__files__"
             / "objects"
             / self.sha256[:2]
             / self.sha256[2:4]
@@ -90,7 +97,7 @@ class CommitRefsTests(SessionWorkspaceTest):
     def _target_object(self) -> Path:
         return (
             self.target.root
-            / "files"
+            / "__files__"
             / "objects"
             / self.sha256[:2]
             / self.sha256[2:4]
@@ -181,6 +188,86 @@ class CommitRefsTests(SessionWorkspaceTest):
         self.assertEqual(verify["status"], "broken")
         self.assertIn(self.sha256, verify["entries"][0]["missing"])
 
+    def test_legacy_layout_commit_is_unreadable(self):
+        """1.4.0 前的旧布局 commit：verify 标 unreadable，不判 broken。
+
+        commit 必须**真的只有旧布局**——新布局标记（`__page__.json` /
+        `__files__/manifest.json`）只要在同一棵树里，就按正判据算新布局。
+        这里清空索引后只提交 `page.json`，构造一棵纯旧布局的树；cite 记录直接写，
+        因为旧布局 commit 里没有 `__files__/network.json` 可供导入节点。
+        """
+
+        self._git("rm", "-r", "-q", "--cached", ".")
+        (self.project_root / "page.json").write_text("{}", encoding="utf-8")
+        self._git("add", "page.json")
+        legacy = self._commit_staged("legacy layout")
+
+        citation.citations_path(self.target).write_text(
+            json.dumps(
+                {
+                    "schema": citation.CITATIONS_SCHEMA,
+                    "entries": [
+                        {
+                            "schema": citation.RECORD_SCHEMA,
+                            "source_project": self.project_id,
+                            "commit": legacy,
+                            "text_tree_hash": "0" * 64,
+                            "node_ids": ["n-claim-01"],
+                            "blobs": [],
+                            "created_at": "2026-12-07T00:00:00+00:00",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        verify = citation.verify_entity(self.target)
+
+        self.assertEqual(verify["status"], "unreadable")
+        self.assertEqual(verify["entries"][0]["status"], "unreadable")
+        self.assertEqual(verify["entries"][0]["reason"], "legacy_layout")
+
+    def test_unresolvable_project_with_legacy_record_is_unreadable(self):
+        """源项目解析失败但磁盘有旧 `record.json`：判 unreadable，不判 broken。"""
+
+        legacy_project_id = "p-20261207-legacy"
+        legacy_dir = self.space_root / legacy_project_id
+        legacy_dir.mkdir(parents=True)
+        (legacy_dir / "record.json").write_text(
+            json.dumps(
+                {"schema": refs.PROJECT_SCHEMA, "project_id": legacy_project_id}
+            ),
+            encoding="utf-8",
+        )
+        # 直接写 citations.json：_save_records 会先 load 整个 Space 模型，而裸目录
+        # （只有 record.json、没有 __page__.json）会让 Space 模型不可用，干扰本用例。
+        citation.citations_path(self.target).write_text(
+            json.dumps(
+                {
+                    "schema": citation.CITATIONS_SCHEMA,
+                    "entries": [
+                        {
+                            "schema": citation.RECORD_SCHEMA,
+                            "source_project": legacy_project_id,
+                            "commit": self.commit,
+                            "text_tree_hash": "0" * 64,
+                            "node_ids": [],
+                            "blobs": [],
+                            "created_at": "2026-12-07T00:00:00+00:00",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        verify = citation.verify_entity(self.target)
+
+        self.assertEqual(verify["status"], "unreadable")
+        self.assertEqual(verify["entries"][0]["status"], "unreadable")
+        self.assertEqual(verify["entries"][0]["reason"], "legacy_layout")
+
     def test_report_from_commit_source(self):
         from study_arca import reporting
 
@@ -269,7 +356,7 @@ class CommitRefsTests(SessionWorkspaceTest):
 
     def test_cite_includes_root_page_blob(self):
         record = json.loads(
-            (self.project_root / "record.json").read_text(encoding="utf-8")
+            (self.project_root / "__record__.json").read_text(encoding="utf-8")
         )
         root_page_id = record["root_page_id"]
         media_type = (
@@ -295,7 +382,7 @@ class CommitRefsTests(SessionWorkspaceTest):
 
         root_object = (
             self.project_root
-            / "files"
+            / "__files__"
             / "objects"
             / root_sha[:2]
             / root_sha[2:4]

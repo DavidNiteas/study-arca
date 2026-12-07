@@ -42,7 +42,7 @@
       "required": false,
       "page_policy": "inline",
       "title": "版本化材料库",
-      "description": "可选，不强制：量大到平铺不可读时，用 `sa session add-component <view> --template cmp-materials` 下挂组件；每版本一个版本 session（files/ 放该版产物与 previews/），版本 session 卡记 previous 显式血缘。少量产物用本段登记即可。"
+      "description": "可选，不强制：量大到平铺不可读时，用 `sa session add-component <view> --template cmp-materials` 下挂组件；每版本一个版本 session（__files__/ 放该版产物与 previews/），版本 session 卡记 previous 显式血缘。少量产物用本段登记即可。"
     },
     {
       "part": "archive",

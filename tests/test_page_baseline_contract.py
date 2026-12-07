@@ -1,6 +1,6 @@
 """1.0.1 · 页面正文基线接线（arca）：`project check` 必须检出正文偏离。
 
-P7.2 终端追查的缺口：页面正文（plain 页的 `index.md`）没有预期声明，篡改只能被
+P7.2 终端追查的缺口：页面正文（plain 页的 `__index__.md`）没有预期声明，篡改只能被
 「更新记录」不能被「检出」。本文件守最小交付：
 
 - 受管写之后，`project check` 给 `page_baseline: ok`；
@@ -26,7 +26,7 @@ class PageBaselineContractTests(SessionWorkspaceTest):
         self.session = self.session_ref(self.payload)
         # 受管写一次：catalog + page-baseline 都建立
         views.project_view(self.project)
-        self.page_body = self.session.root / "progress" / "index.md"
+        self.page_body = self.session.root / "progress" / "__index__.md"
         assert self.page_body.is_file()
 
     def _item(self, report: dict) -> dict:

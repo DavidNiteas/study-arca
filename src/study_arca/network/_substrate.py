@@ -4,7 +4,7 @@
 import `arca_forge`。本模块把「加载 Space 模型 + 受管写一个附属文件 + 全量物化」
 压成三个函数；network 的业务模块只面向 :class:`~study_arca.refs.SessionRef`（ACL）。
 
-为什么不直写 `files/network.json`：它与 session 卡同属受管 File（`files/manifest.json`
+为什么不直写 `__files__/network.json`：它与 session 卡同属受管 File（`__files__/manifest.json`
 记 sha256），绕过承载层直写会让整棵 Space 在 `load_space` 校验时判 `file_hash_mismatch`。
 """
 

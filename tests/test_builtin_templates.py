@@ -305,9 +305,9 @@ class BuiltinInstantiateTests(SessionWorkspaceTest):
         self.assertEqual(payload["session_id"], "ses-20261130-topic-one")
         self.assertEqual(payload["features"], ["topic"])
         self.assertEqual(
-            [child.name for child in root.iterdir() if child.is_dir()], ["files"]
+            [child.name for child in root.iterdir() if child.is_dir()], ["__files__"]
         )
-        body = (root / "index.md").read_text(encoding="utf-8")
+        body = (root / "__index__.md").read_text(encoding="utf-8")
         for title in ("摘要", "正文", "归档"):
             self.assertIn(f"## {title}", body)
         self.assertEqual(set(payload["parts"]), {"abstract", "body", "archive"})
@@ -317,7 +317,7 @@ class BuiltinInstantiateTests(SessionWorkspaceTest):
             template_id="stp-topic-survey-material", title="带料调研", slug="combo"
         )
         self.assertEqual(payload["features"], ["topic", "survey", "material"])
-        body = (Path(payload["entity_ref"]) / "index.md").read_text(encoding="utf-8")
+        body = (Path(payload["entity_ref"]) / "__index__.md").read_text(encoding="utf-8")
         self.assertIn("{#survey}", body)
         self.assertIn("{#materials}", body)
         from study_arca.entity import query
@@ -334,7 +334,7 @@ class BuiltinInstantiateTests(SessionWorkspaceTest):
         )
         self.assertEqual(payload["session_id"], "ses-20261130-job")
         self.assertEqual(payload["features"], ["topic", "task"])
-        body = (Path(payload["entity_ref"]) / "index.md").read_text(encoding="utf-8")
+        body = (Path(payload["entity_ref"]) / "__index__.md").read_text(encoding="utf-8")
         for anchor in ("goal", "progress", "conclusions"):
             self.assertIn(f"{{#{anchor}}}", body)
         report = check_mod.check_entity(self.session_ref(payload))
@@ -411,7 +411,7 @@ class ComboEntryTests(SessionWorkspaceTest):
         payload = self._instantiate("stp-topic-interactive", "talk")
         self.assertEqual(payload["session_id"], "ses-20261130-talk")
         self.assertEqual(payload["features"], ["topic", "interactive"])
-        body = (Path(payload["entity_ref"]) / "index.md").read_text(encoding="utf-8")
+        body = (Path(payload["entity_ref"]) / "__index__.md").read_text(encoding="utf-8")
         self.assertIn("{#participants}", body)
         report = check_mod.check_entity(self.session_ref(payload))
         self.assertEqual(report["status"], "ok", check_mod.report_lines(report))
@@ -420,7 +420,7 @@ class ComboEntryTests(SessionWorkspaceTest):
         payload = self._instantiate("stp-topic-survey", "probe")
         self.assertEqual(payload["session_id"], "ses-20261130-probe")
         self.assertEqual(payload["features"], ["topic", "survey"])
-        body = (Path(payload["entity_ref"]) / "index.md").read_text(encoding="utf-8")
+        body = (Path(payload["entity_ref"]) / "__index__.md").read_text(encoding="utf-8")
         self.assertIn("{#survey}", body)
         report = check_mod.check_entity(self.session_ref(payload))
         self.assertEqual(report["status"], "ok", check_mod.report_lines(report))
@@ -429,7 +429,7 @@ class ComboEntryTests(SessionWorkspaceTest):
         payload = self._instantiate("stp-task-survey-material", "migrate")
         self.assertEqual(payload["session_id"], "task-20261130-migrate")
         self.assertEqual(payload["features"], ["task", "survey", "material"])
-        body = (Path(payload["entity_ref"]) / "index.md").read_text(encoding="utf-8")
+        body = (Path(payload["entity_ref"]) / "__index__.md").read_text(encoding="utf-8")
         for anchor in ("goal", "progress", "conclusions", "survey", "materials"):
             self.assertIn(f"{{#{anchor}}}", body)
         report = check_mod.check_entity(self.session_ref(payload))

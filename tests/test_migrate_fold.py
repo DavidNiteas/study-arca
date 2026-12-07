@@ -49,7 +49,7 @@ class PreservedFoldTests(SessionWorkspaceTest):
             kind="preserved",
         )
         self.archive = Path(self.preserved["archive_path"])
-        self.manifest = self.project_root / "files" / self.preserved["manifest"]
+        self.manifest = self.project_root / "__files__" / self.preserved["manifest"]
         assert self.archive.is_file() and self.manifest.is_file()
 
     def _ledger(self) -> dict:
@@ -124,7 +124,7 @@ class PreservedFoldTests(SessionWorkspaceTest):
         assert result["folded"] == 1
         assert not self.archive.exists()
         assert not self.manifest.exists()
-        root_page = self.read_json(self.project_root / "record.json")["root_page_id"]
+        root_page = self.read_json(self.project_root / "__record__.json")["root_page_id"]
         assert (
             _substrate.page_file_record(
                 self.project.space_ref, page_id=root_page, filename=self.preserved["archive"]
@@ -185,7 +185,7 @@ class PreservedFoldTests(SessionWorkspaceTest):
         assert "已折叠" in preserved_item["detail"]
 
         # 折叠后 verify 不再要求 zip 字节；但折叠登记缺失要 fail（验登记存在性）
-        ledger_path = self.project_root / "files" / FOLD_FILENAME
+        ledger_path = self.project_root / "__files__" / FOLD_FILENAME
         ledger_path.unlink()
         missing = verify_report(annotated, fixture_root=self.fixtures)
         assert missing["status"] == "fail"
@@ -198,7 +198,7 @@ class PreservedFoldTests(SessionWorkspaceTest):
         assert any("fold-registration-missing" in entry for entry in bad)
 
     def _write_ledger(self, ledger: dict) -> None:
-        path = self.project_root / "files" / FOLD_FILENAME
+        path = self.project_root / "__files__" / FOLD_FILENAME
         path.write_text(json.dumps(ledger, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def test_verify_ok_on_folded_space_with_unannotated_old_report(self):
@@ -330,7 +330,7 @@ class PreservedFoldTests(SessionWorkspaceTest):
         entry = resolve_entry(self.project, "outputs-legacy", "o-x", kind="preserved")
         assert entry is not None and not entry.get("folded")
         # 1.0.5：alias new_ref 更新为回填后重 mint 的新 file_id（alias=指向当前字节）
-        root_page = self.read_json(self.project_root / "record.json")["root_page_id"]
+        root_page = self.read_json(self.project_root / "__record__.json")["root_page_id"]
         rebuilt = _substrate.page_file_record(
             self.project.space_ref, page_id=root_page, filename=self.preserved["archive"]
         )

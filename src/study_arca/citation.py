@@ -1,6 +1,6 @@
 """cite：把「引用归档版本」改为「引用某 commit 的节点集合」（version-chain M3-B）。
 
-引用记录是**文本、进 git**（目标实体页的 `files/citations.json`）：
+引用记录是**文本、进 git**（目标实体页的 `__files__/citations.json`）：
 
 ```json
 {"schema":"sa.citations/1","entries":[
@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 from . import commit_reader, refs
+from arca_wiki.adapters.filesystem.layout import FILES_DIR
 from .entity import _substrate
 from .network import model as network_model
 from .network import ops as network_ops
@@ -53,7 +54,7 @@ def _now() -> str:
 
 
 def citations_path(entity: Any) -> Path:
-    return entity.root / "files" / CITATIONS_FILENAME
+    return entity.root / FILES_DIR / CITATIONS_FILENAME
 
 
 def _page_id_for(space: refs.SpaceRef, entity_root: Path) -> str:
@@ -320,8 +321,27 @@ def _resolve_source_project(entity: Any, project_id: str) -> refs.ProjectRef:
     return commit_reader.resolve_project(project_id, space=space)
 
 
+def _legacy_project_record(entity: Any, project_id: str) -> bool:
+    """解析失败的源项目是否只是「旧布局项目」（磁盘有旧 `record.json`）。
+
+    只做定位，不做读取：`<space>/<project_id>/record.json` 存在即说明该项目是 1.4.0
+    前的布局——它的 commit 与本次布局切换无关，应判 `unreadable` 而不是 `broken`。
+    """
+
+    if not isinstance(project_id, str) or not refs.PROJECT_ID_RE.match(project_id):
+        return False
+    space = getattr(getattr(entity, "project_ref", None), "space_ref", None)
+    if space is None:
+        return False
+    return (space.root / project_id / "record.json").is_file()
+
+
 def verify_entity(entity: Any) -> dict[str, Any]:
-    """校验本实体的 citation 记录：`ok | drifted | broken` + `upstream_ahead`。"""
+    """校验本实体的 citation 记录：`ok | drifted | unreadable | broken` + `upstream_ahead`。
+
+    `unreadable` = 源 commit 属 1.4.0 前旧布局（`reason=legacy_layout`）——历史不可读，
+    不判 broken、不尝试修复。源项目本身解析不到但磁盘有旧 `record.json` 时同样归入此类。
+    """
 
     entries = load_records(entity)
     results: list[dict[str, Any]] = []
@@ -339,9 +359,15 @@ def verify_entity(entity: Any) -> dict[str, Any]:
         try:
             project = _resolve_source_project(entity, str(record.get("source_project")))
         except commit_reader.CommitReaderError as exc:
-            result.update(status="broken", reason=f"project_unresolved: {exc}")
-            results.append(result)
-            overall = "broken"
+            if _legacy_project_record(entity, str(record.get("source_project") or "")):
+                result.update(status="unreadable", reason="legacy_layout")
+                results.append(result)
+                if overall != "broken":
+                    overall = "unreadable"
+            else:
+                result.update(status="broken", reason=f"project_unresolved: {exc}")
+                results.append(result)
+                overall = "broken"
             continue
         root = Path(project.root)
         resolved = commit_reader.resolve_commit(root, str(record.get("commit")))
@@ -349,6 +375,12 @@ def verify_entity(entity: Any) -> dict[str, Any]:
             result.update(status="broken", reason="commit_unreachable")
             results.append(result)
             overall = "broken" if overall != "broken" else overall
+            continue
+        if commit_reader.is_legacy_layout(root, resolved):
+            result.update(status="unreadable", reason="legacy_layout")
+            results.append(result)
+            if overall != "broken":
+                overall = "unreadable"
             continue
         recomputed_hash = commit_reader.text_tree_hash(root, resolved)
         recomputed_blobs = commit_reader.blobs_at(root, resolved)

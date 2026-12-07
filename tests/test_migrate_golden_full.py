@@ -234,7 +234,7 @@ class SyntheticFullApplyTests(unittest.TestCase):
 
         alpha = self.projects[ALPHA_PROJECT]
         alpha_nets = {
-            path: _read_json(path) for path in alpha.root.glob("**/files/network.json")
+            path: _read_json(path) for path in alpha.root.glob("**/__files__/network.json")
         }
         self.assertTrue(
             any(
@@ -255,7 +255,7 @@ class SyntheticFullApplyTests(unittest.TestCase):
 
         beta = self.projects[BETA_PROJECT]
         beta_nets = {
-            path: _read_json(path) for path in beta.root.glob("**/files/network.json")
+            path: _read_json(path) for path in beta.root.glob("**/__files__/network.json")
         }
         self.assertTrue(
             any(
@@ -298,7 +298,7 @@ class SyntheticFullApplyTests(unittest.TestCase):
             target = table.resolve("brief-inbox", legacy_id, kind="session")
             self.assertIsNotNone(target, legacy_id)
             entity = refs.resolve_entity(target, project=project)
-            text = (Path(entity.root) / "index.md").read_text(encoding="utf-8")
+            text = (Path(entity.root) / "__index__.md").read_text(encoding="utf-8")
             for needle in needles:
                 self.assertIn(needle, text, f"{legacy_id} 正文缺 {needle}")
 
@@ -315,7 +315,7 @@ class SyntheticFullApplyTests(unittest.TestCase):
             hashlib.sha256(path.read_bytes()).hexdigest(), sample["sha256"]
         )
         nodes = []
-        for net_path in project.root.glob("**/files/network.json"):
+        for net_path in project.root.glob("**/__files__/network.json"):
             for node in _read_json(net_path)["nodes"]:
                 if (node.get("props") or {}).get("legacy_domain") == "v0-doc":
                     nodes.append(node)
@@ -331,7 +331,7 @@ class SyntheticFullApplyTests(unittest.TestCase):
         metadata = record.get("v0_metadata") or {}
         for field in ("question", "out_of_scope", "acceptance", "owner", "deliverables"):
             self.assertIn(field, metadata)
-        page_text = (alpha.root / "index.md").read_text(encoding="utf-8")
+        page_text = (alpha.root / "__index__.md").read_text(encoding="utf-8")
         for needle in ("问题声明", "范围外", "验收标准", "干系人", "冷存储指针"):
             self.assertIn(needle, page_text)
         # 结构性文件已经并入材料库（2 个 structures 文档）
@@ -359,11 +359,11 @@ class SyntheticFullApplyTests(unittest.TestCase):
         table = AliasTable.load(beta)
         alignment_id = table.resolve("ledger", "g-0002", kind="session")
         entity = refs.resolve_entity(alignment_id, project=beta)
-        body = (Path(entity.root) / "index.md").read_text(encoding="utf-8")
+        body = (Path(entity.root) / "__index__.md").read_text(encoding="utf-8")
         self.assertIn("对齐文档", body)
         self.assertIn("synthesis/alignments/r-0002.md", body)
         networks = [
-            _read_json(path) for path in beta.root.glob("**/files/network.json")
+            _read_json(path) for path in beta.root.glob("**/__files__/network.json")
         ]
         props = [
             node["props"]
@@ -378,12 +378,12 @@ class SyntheticFullApplyTests(unittest.TestCase):
         # 体检（project check）在验收材料里逐项目跑过；这里只做低成本结构断言，
         # 避免全量 check 把回归套件拖到超时。
         for project_id, project in self.projects.items():
-            self.assertTrue((project.root / "record.json").is_file(), project_id)
-            self.assertTrue((project.root / "index.md").is_file(), project_id)
+            self.assertTrue((project.root / "__record__.json").is_file(), project_id)
+            self.assertTrue((project.root / "__index__.md").is_file(), project_id)
             session_dirs = list(refs.iter_entity_dirs(project.root, "session"))
             self.assertGreater(len(session_dirs), 0, project_id)
             for directory in session_dirs[:5]:
-                self.assertTrue((directory / "files" / "session.json").is_file())
+                self.assertTrue((directory / "__files__" / "session.json").is_file())
 
 
 def _entity_project(v0_id: str) -> str:

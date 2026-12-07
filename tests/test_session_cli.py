@@ -160,8 +160,8 @@ class SessionCliTests(CliTestCase):
         self.assertEqual(payload["command"], "session new")
         self.assertRegex(payload["session_id"], r"^ses-\d{8}-demo$")
         session_dir = Path(payload["session_ref"])
-        self.assertTrue((session_dir / "page.json").is_file())
-        self.assertTrue((session_dir / "files" / "session.json").is_file())
+        self.assertTrue((session_dir / "__page__.json").is_file())
+        self.assertTrue((session_dir / "__files__" / "session.json").is_file())
         self.assertEqual(payload["template_version"], "1")
 
     def test_new_with_parent_creates_business_child_session(self):
@@ -178,7 +178,7 @@ class SessionCliTests(CliTestCase):
         )
         parent_dir, child_dir = Path(parent["session_ref"]), Path(child["session_ref"])
         self.assertTrue(parent_dir in child_dir.parents)
-        card = json.loads((child_dir / "files" / "session.json").read_text(encoding="utf-8"))
+        card = json.loads((child_dir / "__files__" / "session.json").read_text(encoding="utf-8"))
         self.assertEqual(card["parent"], {"session_id": parent["session_id"], "mode": "direct"})
         # 子 session 仍进业务清单（不是组件，不透明）
         listing = self.run_ok(["session", "list", str(self.project_root)])
@@ -306,8 +306,8 @@ class SessionCliTests(CliTestCase):
              "--title", "好的", "--slug", "good"]
         )
         broken = self.project_root / "ses-20261130-broken"
-        (broken / "files").mkdir(parents=True)
-        (broken / "files" / "session.json").write_text("{}", encoding="utf-8")
+        (broken / "__files__").mkdir(parents=True)
+        (broken / "__files__" / "session.json").write_text("{}", encoding="utf-8")
         code, out, err = self.run_cli(["session", "list", str(self.project_root)])
         self.assertEqual(code, 0)
         self.assertIn("[WARN]", err)

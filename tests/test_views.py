@@ -163,7 +163,7 @@ class ViewsLibraryTest(NarrativeWorkspaceTest):
     def page_file(self, page_id: str) -> Path:
         model, page_paths = entity_substrate.load_model(self.space())
         relative = page_paths[page_id]
-        return self.space().root / relative / "index.md"
+        return self.space().root / relative / "__index__.md"
 
     # -- Space 根页索引 -----------------------------------------------------
 
@@ -175,7 +175,7 @@ class ViewsLibraryTest(NarrativeWorkspaceTest):
         row = payload["projects"][0]
         self.assertEqual(row["project_id"], self.project.project_id)
         self.assertEqual(row["name"], "Demo Project")
-        self.assertTrue(row["created_at"], "索引只带登记事实：创建时间来自 record.json")
+        self.assertTrue(row["created_at"], "索引只带登记事实：创建时间来自 __record__.json")
         self.assertNotIn("status_line", row, "业务统计列已从根页索引删除")
         self.assertNotIn("totals", row, "业务统计列已从根页索引删除")
 
@@ -188,7 +188,7 @@ class ViewsLibraryTest(NarrativeWorkspaceTest):
         self.assertNotIn("个实体", text, "Space 根页不得出现实体计数")
 
     def test_project_index_does_not_scan_entities(self):
-        """承载层索引只读 record.json：实体卡一次都不加载。"""
+        """承载层索引只读 __record__.json：实体卡一次都不加载。"""
 
         with patch.object(
             views, "_entity_rows", side_effect=AssertionError("index 不应遍历实体")
@@ -467,7 +467,7 @@ class ViewsCliTest(unittest.TestCase):
         payload = self.run_ok(["project", "index", str(self.space_root)])
         self.assertEqual(payload["command"], "project index")
         self.assertEqual(payload["count"], 1)
-        text = (self.space_root / "index.md").read_text(encoding="utf-8")
+        text = (self.space_root / "__index__.md").read_text(encoding="utf-8")
         self.assertIn("sa:generated:space-index:begin", text)
 
     def test_project_view_and_coverage_cli(self):
