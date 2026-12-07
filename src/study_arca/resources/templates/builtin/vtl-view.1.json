@@ -2,7 +2,7 @@
   "schema": "arca.session-template/1",
   "id": "vtl-view",
   "name": "视图",
-  "description": "视图谱系入口（view-，呈）：面向受众的知识重组——定义目标/受众/传达/重点，IR 思路结构，输出格式标签族（PPT/HTML/Word），版本化材料库建议。选择性是视图存在的理由：可节选、可部分披露、组织方式可对调。发布=archive vN（多输出多版本）；同受众迭代=同一 view session 多次输出，目标/受众改变=新 view session。视图通过 `sa session cite <view> --from <上游 session> --version vN` 引用上游知识 session 的归档切片，依据链随覆盖矩阵/网络自动成立。渲染与呈现惯例见 skill:presentation-design（随包提供：resources/skills/presentation-design/）。",
+  "description": "视图谱系入口（view-，呈）：面向受众的知识重组——定义目标/受众/传达/重点，IR 思路结构，输出格式标签族（PPT/HTML/Word），版本化材料库建议。选择性是视图存在的理由：可节选、可部分披露、组织方式可对调。发布=archive vN（多输出多版本）；同受众迭代=同一 view session 多次输出，目标/受众改变=新 view session。视图通过 `sa session cite <view> --from <project>@<commit>` 引用上游知识 session 的内容，依据链随覆盖矩阵/网络自动成立；上游是否已变动用 `sa session cite <view> --verify` 核对。渲染与呈现惯例见 skill:presentation-design（随包提供：resources/skills/presentation-design/）。",
   "version": "1",
   "entity_kind": "session",
   "role": "entry",
@@ -21,7 +21,7 @@
       "required": true,
       "page_policy": "inline",
       "title": "正文 / 思路结构（IR）",
-      "description": "IR 思路结构：叙事线、证据序、组织方式（可对调）。视图是重组不是复制——这里放思路骨架与选材理由，上游全文以归档切片的引用为准，不搬运正文。"
+      "description": "IR 思路结构：叙事线、证据序、组织方式（可对调）。视图是重组不是复制——这里放思路骨架与选材理由，上游全文以 commit 引用指向，不搬运正文。"
     },
     {
       "part": "view-definition",
@@ -50,15 +50,15 @@
       "page_policy": "inline",
       "title": "归档",
       "versioned": true,
-      "description": "视图页：同一受众迭代=同一视图的多次 git commit；目标/受众变了=新视图 session。版本由 commit 承载，不再有归档切片。"
+      "description": "视图页：同一受众迭代=同一视图的多次 git commit；目标/受众变了=新视图 session。版本由 commit 承载。"
     }
   ],
   "constraints": [
     "输出格式标签族 = pptx / html / docx（与 study_arca.output_registry.FORMATS 同源；人读名 PPT / HTML / Word）；组合式多输出，不绑定单一格式。",
-    "同受众迭代 = 同一 view session 的多次 archive 输出（vN）；目标或受众改变 = 新 view session。",
-    "依据链：`sa session cite <view> --from <上游 session> --version vN`（节点级 forked_from）；view 是 session，卡无 cites 字段，跨级引用由叙事级 section/chapter/book 的 cites[] 指向 view。",
+    "同受众迭代 = 同一 view session 的多次 git commit；目标或受众改变 = 新 view session。",
+    "依据链：`sa session cite <view> --from <project>@<commit>`（节点级 forked_from，`--verify` 可核对上游是否变动）；view 是 session，卡无 cites 字段，跨级引用由叙事级 section/chapter/book 的 cites[] 指向 view。",
     "版本化材料库是可选组件（cmp-materials）；本模板只铺骨架，不预建组件。",
-    "视图只重组不改变事实：上游结论以归档切片为准；节选/披露范围必须在视图定义里显式写。"
+    "视图只重组不改变事实：上游结论以 commit 引用为准；节选/披露范围必须在视图定义里显式写。"
   ],
   "allowed_child_templates": []
 }
