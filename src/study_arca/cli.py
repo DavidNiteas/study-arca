@@ -1761,16 +1761,43 @@ def _print_view_report(report: dict) -> None:
         print(f"[view portal][WARN] {warning}", file=sys.stderr)
 
 
+def _print_view_export_report(report: dict) -> None:
+    """`sa view export` 的人读摘要（stderr；stdout 留给单行 JSON）。"""
+
+    print(
+        f"[view export] {report.get('session_id')}：{report.get('format')} 产物"
+        f" {report.get('size')} B → {report.get('object_path')}",
+        file=sys.stderr,
+    )
+    if report.get("out_path"):
+        print(f"[view export] 副本：{report['out_path']}", file=sys.stderr)
+
+
 def cmd_view(args) -> int:
-    """`sa view portal build|open|clean <session>`：view 门户（派生静态站）。"""
+    """`sa view portal build|open|clean|export <session>`：view 门户与产物导出。"""
 
     from . import portal as portal_mod
+    from . import view_export
     from .entity.errors import SessionError as EntitySessionError
 
+    view_command = getattr(args, "view_command", None)
     action = getattr(args, "portal_action", None)
     target = getattr(args, "session", None)
     if not target:
-        raise ProjectError("view portal 需要 <session>（目录或 session_id）")
+        raise ProjectError("view 需要 <session>（目录或 session_id）")
+    if view_command == "export":
+        try:
+            report = view_export.export_view_svg(
+                target,
+                out=getattr(args, "out", None),
+                fmt=getattr(args, "format", view_export.EXPORT_FORMAT),
+            )
+        except (RefError, EntitySessionError) as exc:
+            raise ProjectError(str(exc)) from exc
+        if not getattr(args, "json", False):
+            _print_view_export_report(report)
+        _emit(report)
+        return 0
     try:
         if action == "build":
             report = portal_mod.build_portal(
@@ -2899,7 +2926,7 @@ def build_parser() -> argparse.ArgumentParser:
     render.add_argument("--from", dest="from_file", default=None, help="指定 Markdown 源文件")
     render.set_defaults(func=cmd_render)
 
-    view = sub.add_parser("view", help="view 门户：构建/打开/清理派生静态站（__cache__/portal/）")
+    view = sub.add_parser("view", help="view 门户与产物：构建/打开/清理派生站，导出 SVG 到对象区")
     view_sub = view.add_subparsers(dest="view_command", required=True)
     portal = view_sub.add_parser(
         "portal", help="session 门户：派生静态站（落 <session>/__cache__/portal/）"
@@ -2923,6 +2950,27 @@ def build_parser() -> argparse.ArgumentParser:
                 help="实时校验引用 commit（默认只读静态摘要 not_checked）",
             )
         _leaf.set_defaults(func=cmd_view)
+
+    export = view_sub.add_parser(
+        "export", help="导出 session 产物到 Page 对象区（当前仅 --format svg）"
+    )
+    export.add_argument("session", help="session 目录或 session_id")
+    export.add_argument(
+        "--format",
+        default="svg",
+        choices=["svg"],
+        help="导出格式（当前仅 svg：网络图 → Page 对象区）",
+    )
+    export.add_argument(
+        "--out",
+        default=None,
+        help=(
+            "额外导出副本：项目外（且不在其它 git 仓或 v1 项目内）任意路径；"
+            "项目内仅 __cache__/ 下允许"
+        ),
+    )
+    export.add_argument("--json", action="store_true", help="输出单行 JSON")
+    export.set_defaults(func=cmd_view)
 
     cycle = sub.add_parser("cycle", help="专业研究循环：约定、问题、讨论反馈与呈现记录")
     cycle.add_argument("action", choices=["init", "capture", "apply", "status", "lint"])

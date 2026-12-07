@@ -601,11 +601,53 @@ class BuildReparseTests(PortalV2Base):
             self.skipTest("当前平台无法创建符号链接/硬链接")
 
 
-def _assert_no_duplicate_top_level_classes() -> None:
-    """防回归：同一 `test_*.py` 内顶层类名重复会被后定义静默覆盖（测试丢收集）。
+class CrossPageResolverTests(unittest.TestCase):
+    """V2 复审建议：跨页解析两阶段的定点回归（此前只有临时探针覆盖）。"""
 
-    模块级检查（不是测试用例，不占收集数）：扫描 `tests/test_*.py` 的 AST 顶层 ClassDef，
-    任一文件内重名即抛错，让收集阶段直接失败。
+    @staticmethod
+    def _record(path, filename, owner_page_id, file_id):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            path=path,
+            filename=filename,
+            owner_page_id=owner_page_id,
+            file_id=file_id,
+        )
+
+    def _resolver(self, files_by_page):
+        return portal._PortalAssets(
+            space_root=Path("."),
+            page_paths={},
+            files_by_page=files_by_page,
+            files_by_sha={},
+            assets_root=Path("assets"),
+            out_dir=Path("."),
+            warnings=[],
+        )
+
+    def test_stage1_logical_path_beats_basename_conflict(self):
+        logical_hit = self._record("docs/pic.png", "pic.png", "p-root", "f-logical")
+        basename_hit = self._record(None, "pic.png", "p-progress", "f-basename")
+        resolver = self._resolver(
+            {"p-root": [logical_hit], "p-progress": [basename_hit]}
+        )
+        found = resolver._match_across_pages("../__files__/docs/pic.png", "p-current")
+        self.assertIs(found, logical_hit, "阶段 1 逻辑路径唯一命中必须压过同名 basename")
+
+    def test_stage2_basename_unique_hit(self):
+        basename_hit = self._record(None, "pic.png", "p-progress", "f-basename")
+        resolver = self._resolver({"p-progress": [basename_hit]})
+        found = resolver._match_across_pages("../__files__/docs/pic.png", "p-current")
+        self.assertIs(found, basename_hit, "阶段 2 basename 唯一命中应解析到该记录")
+
+
+def _assert_no_duplicate_test_definitions() -> None:
+    """防回归：同名顶层类 / 同类内重复 `test_*` 方法会被后定义静默覆盖（测试丢收集）。
+
+    模块级检查（不是测试用例，不占收集数）：扫描 `tests/test_*.py` 的 AST——
+    同一文件顶层 `ClassDef` 重名、或同一类内 `test_*` 方法（`FunctionDef`/
+    `AsyncFunctionDef`）重名，任一出现即抛错，让收集阶段直接失败。
     """
 
     tests_dir = Path(__file__).resolve().parent
@@ -615,17 +657,31 @@ def _assert_no_duplicate_top_level_classes() -> None:
             tree = ast.parse(path.read_text(encoding="utf-8-sig"))
         except (OSError, SyntaxError):
             continue
-        names = [node.name for node in tree.body if isinstance(node, ast.ClassDef)]
+        classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
+        names = [node.name for node in classes]
         repeated = sorted({name for name in names if names.count(name) > 1})
         if repeated:
-            duplicates[path.name] = repeated
+            duplicates[f"{path.name}::<module>"] = repeated
+        for class_node in classes:
+            methods = [
+                item.name
+                for item in class_node.body
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and item.name.startswith("test_")
+            ]
+            repeated_methods = sorted(
+                {name for name in methods if methods.count(name) > 1}
+            )
+            if repeated_methods:
+                duplicates[f"{path.name}::{class_node.name}"] = repeated_methods
     if duplicates:
         raise AssertionError(
-            f"测试模块存在同名顶层类（后定义会静默覆盖，测试被丢收集）：{duplicates}"
+            "测试模块存在同名顶层类或同类重复 test_* 方法"
+            f"（后定义会静默覆盖，测试被丢收集）：{duplicates}"
         )
 
 
-_assert_no_duplicate_top_level_classes()
+_assert_no_duplicate_test_definitions()
 
 
 if __name__ == "__main__":

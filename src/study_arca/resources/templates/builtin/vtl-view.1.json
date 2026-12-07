@@ -35,7 +35,7 @@
       "required": true,
       "page_policy": "inline",
       "title": "输出与格式",
-      "description": "输出格式标签族（受控，与 output_registry 同源）：PPT(pptx) / HTML(html) / Word(docx)。逐项声明本视图已产出或计划产出的格式、对应的版本化材料库版本 session 与当前 release；一个视图可多输出，各输出独立归档。"
+      "description": "输出格式标签族（受控，与 output_registry 同源）：PPT(pptx) / HTML(html) / Word(docx)；视图另有两种本地产物标签：SVG(svg) 与门户(portal)。逐项声明本视图已产出或计划产出的格式、对应的版本化材料库版本 session 与当前 release；一个视图可多输出，各输出独立归档。实体产物（docx/pptx/html）走报告/呈现链；SVG 是网络图字节产物，用 `sa view export <session> --format svg` 落本 session Page 对象区（storage=objects，不进 git）；portal 是构建时渲染的派生静态站，用 `sa view portal build <session>` 落 `<session>/__cache__/portal/`（全部派生、可重建、不进 git）。"
     },
     {
       "part": "materials",
@@ -54,7 +54,7 @@
     }
   ],
   "constraints": [
-    "输出格式标签族 = pptx / html / docx（与 study_arca.output_registry.FORMATS 同源；人读名 PPT / HTML / Word）；组合式多输出，不绑定单一格式。",
+    "输出格式标签族 = pptx / html / docx（与 study_arca.output_registry.FORMATS 同源；人读名 PPT / HTML / Word）；视图另有两种本地输出标签：`svg`（网络图字节产物，`sa view export <session> --format svg` → 本 session Page 对象区 `storage=objects`，不进 git）与 `portal`（派生静态站，`sa view portal build` → `<session>/__cache__/portal/`，全部派生、可重建、不进 git）。组合式多输出，不绑定单一格式。",
     "同受众迭代 = 同一 view session 的多次 git commit；目标或受众改变 = 新 view session。",
     "依据链：`sa session cite <view> --from <project>@<commit>`（节点级 forked_from，`--verify` 可核对上游是否变动）；view 是 session，卡无 cites 字段，跨级引用由叙事级 section/chapter/book 的 cites[] 指向 view。",
     "版本化材料库是可选组件（cmp-materials）；本模板只铺骨架，不预建组件。",
