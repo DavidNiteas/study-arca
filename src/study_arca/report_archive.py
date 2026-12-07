@@ -386,11 +386,13 @@ def create_report_archive(
 
     temp_path: Path | None = None
     archive_entry: dict
+    temp_dir = project_path / ".arca" / "tmp" / "report" / report_id
+    temp_dir.mkdir(parents=True, exist_ok=True)
     try:
         with tempfile.NamedTemporaryFile(
             prefix=f".{archive_path.name}.",
             suffix=".tmp",
-            dir=archive_dir,
+            dir=temp_dir,
             delete=False,
         ) as handle:
             temp_path = Path(handle.name)

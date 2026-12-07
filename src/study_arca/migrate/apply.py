@@ -49,6 +49,7 @@ from arca_wiki.core.space import commands as wiki_commands
 from .. import arca as arca_ops
 from .. import refs
 from .. import managed_write
+from .. import large_text
 from ..large_text import LargeTextError
 from ..entity import _substrate
 from ..entity import card as card_mod
@@ -119,6 +120,52 @@ class ApplyError(RuntimeError):
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _version_chain_summary(project_root: Path, *, rejected: list[dict] | None = None) -> dict:
+    """迁移后的版本链汇总：blob 数 / objects 字节数 / large-text 注册数 / 被拒数。
+
+    - 直接扫项目内 `**/files/manifest.json`（含项目根页与嵌套 Page），统计
+      `storage=objects` 条目与声明字节；
+    - large-text 注册数读 `.arca/large-text.json`；
+    - `rejected` 来自批量写器捕获的闸门拒绝（当前 apply 为 fail-stop：一旦拒绝即中止，
+      成功报告通常为 0；字段为将来「跳过被拒项」模式预留）。
+    """
+
+    blobs = 0
+    objects_bytes = 0
+    for manifest_path in sorted(project_root.rglob("files/manifest.json")):
+        if ".git" in manifest_path.parts:
+            continue
+        try:
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        entries = data.get("files") if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("storage") == "objects":
+                blobs += 1
+                size = entry.get("size")
+                if isinstance(size, int) and not isinstance(size, bool):
+                    objects_bytes += size
+    try:
+        registered = len(large_text.read_registry(project_root))
+        registry_error = None
+    except LargeTextError as exc:
+        registered = 0
+        registry_error = str(exc)
+    payload = {
+        "blobs": blobs,
+        "objects_bytes": objects_bytes,
+        "large_text_registered": registered,
+        "rejected": len(rejected or []),
+        "rejected_items": list(rejected or []),
+    }
+    if registry_error:
+        payload["registry_error"] = registry_error
+    return payload
 
 
 def _load_plan(plan: Any) -> dict:
@@ -580,6 +627,8 @@ class _BatchWriter:
         self.networks: dict[str, tuple[dict, str]] = {}
         self.created: set[str] = set()
         self._disk_ids: dict[str, set[str]] = {}
+        #: 闸门拒绝项（M2-B 汇总报表；当前 apply 为 fail-stop，成功路径通常为 0）
+        self.rejected: list[dict] = []
 
 
     def load_model(self) -> tuple[Any, dict[str, str]]:
@@ -688,6 +737,9 @@ class _BatchWriter:
                 self.space.root, self.page_paths.get(page_id, ""), filename, payload
             )
         except LargeTextError as exc:
+            self.rejected.append(
+                {"page_id": page_id, "filename": filename, "reason": str(exc)}
+            )
             raise ApplyError(str(exc)) from exc
         try:
             self.model, _receipt = wiki_commands.apply_command(
@@ -2053,6 +2105,9 @@ def apply(
             "aliases": len(aliases),
             "unmapped": [item["legacy_id"] for item in project_report["low_confidence"]],
         }
+        project_report["version_chain"] = _version_chain_summary(
+            project.root, rejected=writer.rejected
+        )
         project_reports.append(project_report)
 
     totals = {
@@ -2079,6 +2134,16 @@ def apply(
             item["reconciliation"]["preserved_trees"] for item in project_reports
         ),
         "aliases": sum(item["reconciliation"]["aliases"] for item in project_reports),
+    }
+    totals["version_chain"] = {
+        "blobs": sum(item["version_chain"]["blobs"] for item in project_reports),
+        "objects_bytes": sum(
+            item["version_chain"]["objects_bytes"] for item in project_reports
+        ),
+        "large_text_registered": sum(
+            item["version_chain"]["large_text_registered"] for item in project_reports
+        ),
+        "rejected": sum(item["version_chain"]["rejected"] for item in project_reports),
     }
     totals["records_complete"] = all(
         item["reconciliation"]["records_complete"] for item in project_reports

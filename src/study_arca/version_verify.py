@@ -1,0 +1,307 @@
+"""`sa verify` 的版本链侦查（M2-B）：机制之外的独立检查。
+
+四段检查（不替代 hook，而是 hook 之外的兜底）：
+
+1. 已跟踪文件中的 blob（同一 `blob_policy` 分类器）；
+2. `files/objects/` 是否被 git 跟踪（对象区永不进 git）；
+3. 未注册的超阈值文本（`large_text` 注册表）；
+4. 每个 objects 条目的对象是否存在且 sha 匹配——**复用 wiki 的 integrity 结果**，
+   不在 arca 侧重复实现判定。
+
+退出码：`status == "error"`（任一 error）即非 0。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import subprocess
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from . import blob_policy, large_text, refs
+from .entity import _substrate
+
+SCHEMA = "sa.version-chain-verify/1"
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        text=False,
+    )
+
+
+def _tracked(root: Path) -> list[str]:
+    raw = _git(root, "ls-files", "-z").stdout
+    return [os.fsdecode(item) for item in raw.split(b"\0") if item]
+
+
+def _index_entries(root: Path) -> dict[str, tuple[str, str]]:
+    raw = _git(root, "ls-files", "--stage", "-z").stdout
+    entries: dict[str, tuple[str, str]] = {}
+    for record in raw.split(b"\0"):
+        if not record:
+            continue
+        meta, _, path = record.partition(b"\t")
+        fields = meta.split(b" ")
+        if len(fields) != 3 or fields[2] != b"0":
+            continue
+        entries[os.fsdecode(path)] = (
+            fields[0].decode("ascii", "replace"),
+            fields[1].decode("ascii"),
+        )
+    return entries
+
+
+def _index_bytes(root: Path, sha: str) -> bytes | None:
+    result = _git(root, "cat-file", "blob", sha)
+    if result.returncode != 0:
+        return None
+    return result.stdout
+
+
+def _is_objects_path(path: str) -> bool:
+    parts = PurePosixPath(path.replace("\\", "/")).parts
+    return any(
+        parts[index] == "files" and parts[index + 1] == "objects"
+        for index in range(len(parts) - 1)
+    )
+
+
+def _inspect_tracked(
+    root: Path, registry: dict[str, str], threshold: int
+) -> tuple[list[dict], list[str], list[dict], int]:
+    entries = _index_entries(root)
+    tracked_blobs: list[dict] = []
+    objects_tracked: list[str] = []
+    unregistered: list[dict] = []
+    checked = 0
+    for path in _tracked(root):
+        if _is_objects_path(path):
+            objects_tracked.append(path)
+            continue
+        mode_sha = entries.get(path)
+        if mode_sha is None:
+            continue
+        mode, sha = mode_sha
+        if mode == "160000":  # 子模块 gitlink
+            continue
+        data = _index_bytes(root, sha)
+        if data is None:
+            continue
+        checked += 1
+        classification = blob_policy.classify(path, data, threshold_bytes=threshold)
+        if classification.kind == blob_policy.KIND_BLOB:
+            tracked_blobs.append(
+                {
+                    "path": path,
+                    "reason": classification.reason,
+                    "size": classification.size,
+                }
+            )
+        elif classification.kind == blob_policy.KIND_LARGE_TEXT:
+            digest = hashlib.sha256(data).hexdigest()
+            if registry.get(path) != digest:
+                unregistered.append(
+                    {
+                        "path": path,
+                        "size": classification.size,
+                        "sha256": digest,
+                    }
+                )
+    return tracked_blobs, objects_tracked, unregistered, checked
+
+
+def _project_prefixes(project_id: str) -> tuple[str, str]:
+    return project_id, project_id + "/"
+
+
+def _inspect_objects(project_root: Path, *, deep: bool) -> tuple[dict, list[str]]:
+    """复用 wiki integrity：按 Page 过滤到本项目，汇总对象缺失/损坏。"""
+
+    if not (project_root / "record.json").is_file():
+        return {
+            "state": "skipped",
+            "reason": "not_v1_project",
+            "pages": 0,
+            "entries": 0,
+            "missing": [],
+            "mismatch": [],
+        }, []
+    try:
+        project = refs.resolve_project(str(project_root))
+    except refs.RefError as exc:
+        return {
+            "state": "skipped",
+            "reason": f"project_unresolved: {exc}",
+            "pages": 0,
+            "entries": 0,
+            "missing": [],
+            "mismatch": [],
+        }, [f"无法解析项目：{exc}"]
+    try:
+        result = _substrate.load_space_result(
+            project.space_ref, deep=deep, integrity=True
+        )
+    except Exception as exc:  # noqa: BLE001 - 体检要如实报告不可用
+        return {
+            "state": "skipped",
+            "reason": f"space_unavailable: {exc}",
+            "pages": 0,
+            "entries": 0,
+            "missing": [],
+            "mismatch": [],
+        }, [f"Space 模型不可用：{exc}"]
+    errors = [f"{item.code}: {item.message}" for item in result.errors]
+    payload = result.integrity or {}
+    exact, prefix = _project_prefixes(project.project_id)
+    pages = [
+        page
+        for page in payload.get("pages") or []
+        if str(page.get("path") or "") == exact
+        or str(page.get("path") or "").startswith(prefix)
+    ]
+    entries = sum(int(page.get("counts", {}).get("entries") or 0) for page in pages)
+    missing: list[dict] = []
+    mismatch: list[dict] = []
+    broken_pages: list[str] = []
+    history_only: list[dict] = []
+    for page in pages:
+        if page.get("state") == "broken":
+            broken_pages.append(str(page.get("page_id") or page.get("path")))
+        for item in page.get("incomplete") or []:
+            record = {"page": page.get("page_id"), **item}
+            if item.get("state") == "missing":
+                missing.append(record)
+            else:
+                mismatch.append(record)
+        for item in page.get("history_only") or []:
+            history_only.append({"page": page.get("page_id"), **item})
+    if broken_pages:
+        state = "broken"
+    elif history_only:
+        state = "history-only"
+    elif pages:
+        state = "complete"
+    else:
+        state = "skipped"
+    section = {
+        "state": state,
+        "pages": len(pages),
+        "entries": entries,
+        "broken_pages": broken_pages,
+        "missing": missing,
+        "mismatch": mismatch,
+        "history_only": history_only,
+        "reference_only": int(payload.get("reference_only") or 0),
+    }
+    return section, errors
+
+
+def inspect_version_chain(
+    project_root: str | Path, *, deep: bool = False
+) -> dict[str, Any]:
+    """返回 `sa.version-chain-verify/1` 侦查报告。`status=error` 即非 0 退出。"""
+
+    root = Path(project_root).resolve()
+    errors: list[str] = []
+    payload: dict[str, Any] = {
+        "schema": SCHEMA,
+        "project_root": str(root),
+        "status": "ok",
+        "errors": errors,
+        "tracked": {"files": 0, "blobs": [], "objects_tracked": []},
+        "large_text": {"threshold": blob_policy.DEFAULT_LARGE_TEXT_THRESHOLD, "unregistered": []},
+        "objects": {
+            "state": "skipped",
+            "pages": 0,
+            "entries": 0,
+            "missing": [],
+            "mismatch": [],
+        },
+    }
+    if not (root / ".git").exists():
+        errors.append(f"不是 git 仓库（缺 .git）：{root}")
+        payload["status"] = "error"
+        return payload
+
+    threshold = blob_policy.large_text_threshold(root)
+    payload["large_text"]["threshold"] = threshold
+    try:
+        registry = {entry.path: entry.sha256 for entry in large_text.read_registry(root)}
+    except large_text.LargeTextError as exc:
+        errors.append(f"large-text 注册表不可读：{exc}")
+        registry = {}
+    tracked_blobs, objects_tracked, unregistered, checked = _inspect_tracked(
+        root, registry, threshold
+    )
+    payload["tracked"] = {
+        "files": checked,
+        "blobs": tracked_blobs,
+        "objects_tracked": objects_tracked,
+    }
+    payload["large_text"]["unregistered"] = unregistered
+
+    for item in tracked_blobs:
+        errors.append(
+            f"已跟踪 blob：{item['path']}（{item['reason']}，{item['size']} bytes）"
+        )
+    for path in objects_tracked:
+        errors.append(f"files/objects/ 被 git 跟踪：{path}")
+    for item in unregistered:
+        errors.append(
+            f"未注册超阈值文本：{item['path']}（{item['size']} bytes > 阈值 {threshold}）"
+        )
+
+    objects, object_errors = _inspect_objects(root, deep=deep)
+    payload["objects"] = objects
+    errors.extend(object_errors)
+    for item in objects.get("missing") or []:
+        errors.append(
+            f"对象缺失：{item.get('path')}（page {item.get('page')}, file {item.get('file_id')}）"
+        )
+    for item in objects.get("mismatch") or []:
+        errors.append(
+            f"对象字节与 manifest 不符：{item.get('path')}（{item.get('reason')}）"
+        )
+
+    payload["status"] = "error" if errors else "ok"
+    return payload
+
+
+def report_lines(payload: dict[str, Any]) -> list[str]:
+    """人读摘要。"""
+
+    tracked = payload["tracked"]
+    large = payload["large_text"]
+    objects = payload["objects"]
+    lines = [
+        f"== 版本链验证 · {payload['status']} ==",
+        f"  已跟踪文件 {tracked['files']}；tracked blobs {len(tracked['blobs'])}；"
+        f"objects 被跟踪 {len(tracked['objects_tracked'])}；"
+        f"未注册 large-text {len(large['unregistered'])}",
+        f"  对象完整性 {objects.get('state')}（pages {objects.get('pages')} / "
+        f"entries {objects.get('entries')}）",
+    ]
+    for item in tracked["blobs"]:
+        lines.append(f"  ✗ blob {item['path']} [{item['reason']}] {item['size']}B")
+    for path in tracked["objects_tracked"]:
+        lines.append(f"  ✗ objects 被 git 跟踪：{path}")
+    for item in large["unregistered"]:
+        lines.append(
+            f"  ✗ 未注册 large-text {item['path']} {item['size']}B "
+            f"（sa project large-text {item['path']} --reason \"…\" "
+            f"--sha256 {item['sha256']} --size {item['size']}）"
+        )
+    for item in objects.get("missing") or []:
+        lines.append(f"  ✗ 对象缺失 {item.get('path')}")
+    for item in objects.get("mismatch") or []:
+        lines.append(f"  ✗ 对象不符 {item.get('path')} [{item.get('reason')}]")
+    if payload["status"] == "ok":
+        lines.append("  ✓ 文本/blob 分离成立")
+    return lines
+
+
+__all__ = ["SCHEMA", "inspect_version_chain", "report_lines"]

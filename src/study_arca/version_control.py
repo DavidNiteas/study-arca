@@ -16,8 +16,12 @@ M2-B/M4 可复用 :func:`ensure_project_git` 做「确保 git 化」。
 
 from __future__ import annotations
 
+import json
+import os
 import shutil
 import subprocess
+import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +30,10 @@ from arca_wiki import fsops
 GITIGNORE_NAME = ".gitignore"
 HOOKS_REL = ".arca/hooks"
 HOOKS_PATH_CONFIG = ".arca/hooks"
+RUNNER_NAME = "_runner.json"
+HOOK_NAME = "pre-commit"
+RUNNER_SCHEMA = "sa.hook-runner/1"
+RUNNER_MODULE = "study_arca.hooks.pre_commit"
 #: 受管忽略规则（顺序即追加顺序）。`**/` = 任意深度，覆盖每个 Page 的对象区。
 GITIGNORE_RULES: tuple[str, ...] = (
     "**/files/objects/",
@@ -124,8 +132,73 @@ def ensure_gitignore(project_root: Path | str) -> tuple[str, ...]:
     return missing
 
 
-def ensure_hooks(project_root: Path | str) -> None:
-    """建 `.arca/hooks/` 目录并设置 `core.hooksPath`（hook 缺失不阻断 commit）。"""
+def _hook_script() -> str:
+    """生成的 pre-commit sh 脚本（git-for-windows 用 sh 执行）。
+
+    解释器从 `.arca/hooks/_runner.json` 读取（`sed` 提取单行 `"python"` 值）——
+    这样安装记录的路径是唯一真相源；脚本本身不含机器路径，便于跨机器审阅。
+    """
+
+    return r"""#!/bin/sh
+# study-arca managed pre-commit (M2-B) — 不要手改。
+# 机制：从 _runner.json 取解释器，交给 `python -m study_arca.hooks.pre_commit`。
+# 解释器/模块不可用 => fail-closed（拒绝提交并给修复指引）。
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+
+if [ "${SA_SKIP_HOOKS:-}" = "1" ]; then
+  mkdir -p "$ROOT/.arca/tmp" 2>/dev/null || true
+  printf '%s\tSA_SKIP_HOOKS=1\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$ROOT/.arca/tmp/hook-skips.log" 2>/dev/null || true
+  echo "[study-arca] pre-commit 已按 SA_SKIP_HOOKS=1 显式跳过（已写日志）" >&2
+  exit 0
+fi
+
+RUNNER="$ROOT/.arca/hooks/_runner.json"
+PY=$(sed -n 's/.*"python"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$RUNNER" 2>/dev/null | head -n 1)
+PKG=$(sed -n 's/.*"pythonpath"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$RUNNER" 2>/dev/null | head -n 1)
+if [ -n "$PKG" ]; then
+  PYTHONPATH="$PKG"
+  export PYTHONPATH
+fi
+# git/sh 是字节管道：强制 Python UTF-8 模式，避免 Windows 代码页把中文/符号转义
+if [ -z "${PYTHONUTF8:-}" ]; then PYTHONUTF8=1; export PYTHONUTF8; fi
+if [ -z "${PYTHONIOENCODING:-}" ]; then PYTHONIOENCODING=utf-8; export PYTHONIOENCODING; fi
+if [ -z "$PY" ]; then
+  echo "[study-arca] pre-commit: 未记录解释器（.arca/hooks/_runner.json 缺失/损坏）" >&2
+  echo "修复：在项目根执行  sa verify --install-hooks ." >&2
+  exit 1
+fi
+if [ ! -x "$PY" ]; then
+  echo "[study-arca] pre-commit: 解释器不可用：$PY" >&2
+  echo "修复：在项目根执行  sa verify --install-hooks ." >&2
+  exit 1
+fi
+if ! "$PY" -c "import study_arca.hooks.pre_commit" >/dev/null 2>&1; then
+  echo "[study-arca] pre-commit: 无法加载 study_arca（解释器 $PY）" >&2
+  echo "修复：确认该解释器装有所述包，或运行  sa verify --install-hooks ." >&2
+  exit 1
+fi
+exec "$PY" -m study_arca.hooks.pre_commit
+"""
+
+
+def _write_if_changed(path: Path, payload: bytes) -> bool:
+    try:
+        if path.read_bytes() == payload:
+            return False
+    except OSError:
+        pass
+    path.write_bytes(payload)
+    return True
+
+
+def ensure_hooks(project_root: Path | str) -> dict[str, Any]:
+    """安装/刷新受管 hook：`.arca/hooks/{_runner.json,pre-commit,.gitkeep}` + hooksPath。
+
+    - `_runner.json` 记录安装时解释器（唯一真相源）；幂等：解释器/模块不变则不重写
+      （避免每次 `ensure_project_git` 都改文件、把仓库弄脏）。
+    - `pre-commit` 是生成物，内容固定；不存在或不同才写。
+    - hook 进入 git（由 `ensure_project_git` 的 `git add -A` 收录）。
+    """
 
     root = Path(project_root)
     hooks = root / HOOKS_REL
@@ -133,7 +206,57 @@ def ensure_hooks(project_root: Path | str) -> None:
     keep = hooks / ".gitkeep"
     if not keep.exists():
         keep.write_text("", encoding="utf-8")
-    _git(root, "config", "core.hooksPath", HOOKS_PATH_CONFIG)
+
+    interpreter = (sys.executable or shutil.which("python") or "").replace("\\", "/")
+    if not interpreter:
+        raise VersionControlError(
+            "无法确定 Python 解释器路径（sys.executable 为空）；hook 无法安装"
+        )
+    package_root = str(Path(__file__).resolve().parents[1]).replace("\\", "/")
+    runner_path = hooks / RUNNER_NAME
+    installed_at = None
+    try:
+        existing = json.loads(runner_path.read_text(encoding="utf-8"))
+        if (
+            isinstance(existing, dict)
+            and existing.get("schema") == RUNNER_SCHEMA
+            and existing.get("module") == RUNNER_MODULE
+            and existing.get("python") == interpreter
+            and existing.get("pythonpath") == package_root
+        ):
+            installed_at = existing.get("installed_at")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        installed_at = None
+    runner = {
+        "schema": RUNNER_SCHEMA,
+        "module": RUNNER_MODULE,
+        "python": interpreter,
+        # src 布局下未安装到 site-packages 时，hook 需要把包父目录加进 PYTHONPATH
+        "pythonpath": package_root,
+        "installed_at": installed_at
+        or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    runner_payload = (
+        json.dumps(runner, ensure_ascii=False, separators=(",", ":")) + "\n"
+    ).encode("utf-8")
+    runner_written = _write_if_changed(runner_path, runner_payload)
+
+    hook_path = hooks / HOOK_NAME
+    hook_written = _write_if_changed(hook_path, _hook_script().encode("utf-8"))
+    try:
+        os.chmod(hook_path, 0o755)
+    except OSError:
+        pass
+
+    if (root / ".git").exists():
+        _git(root, "config", "core.hooksPath", HOOKS_PATH_CONFIG)
+    return {
+        "hooks_path": HOOKS_PATH_CONFIG,
+        "runner": str(runner_path),
+        "interpreter": interpreter,
+        "runner_written": runner_written,
+        "hook_written": hook_written,
+    }
 
 
 def _commit(root: Path, message: str) -> None:
@@ -180,6 +303,11 @@ def ensure_project_git(
     ensure_hooks(root)
 
     _git(root, "add", "-A")
+    # hook 在 Windows 上不必可执行（git-for-windows 用 sh 执行），但 Linux 检出需要
+    # 可执行位才能触发；显式在索引上标 +x，跨平台都可靠。
+    hook_rel = f"{HOOKS_REL}/{HOOK_NAME}"
+    if (root / HOOKS_REL / HOOK_NAME).is_file():
+        _git(root, "update-index", "--add", "--chmod=+x", hook_rel, check=False)
     committed = False
     status = _git(root, "status", "--porcelain").stdout.strip()
     if commit_pending and status:
@@ -201,6 +329,8 @@ __all__ = [
     "GITIGNORE_RULES",
     "HOOKS_PATH_CONFIG",
     "HOOKS_REL",
+    "HOOK_NAME",
+    "RUNNER_NAME",
     "VersionControlError",
     "ensure_gitignore",
     "ensure_hooks",

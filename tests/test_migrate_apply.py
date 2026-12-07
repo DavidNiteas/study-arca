@@ -319,6 +319,18 @@ class ApplySyntheticTests(_ApplyBase):
         self.assertGreaterEqual(reconciliation["aliases"], 22)
         self.assertEqual(reconciliation["entities_created"], self.report["totals"]["entities_created"])
 
+    def test_version_chain_summary_present(self):
+        project_vc = self.report["projects"][0]["version_chain"]
+        self.assertIn("blobs", project_vc)
+        self.assertIn("objects_bytes", project_vc)
+        self.assertIn("large_text_registered", project_vc)
+        self.assertIn("rejected", project_vc)
+        totals = self.report["totals"]["version_chain"]
+        self.assertGreaterEqual(totals["blobs"], 1, "fixture 含 preserved zip（blob）")
+        self.assertGreater(totals["objects_bytes"], 0)
+        self.assertGreaterEqual(totals["large_text_registered"], 0)
+        self.assertEqual(totals["rejected"], 0)
+
     def test_alias_domains_cover_all_landing_kinds(self):
         domains = self.report["projects"][0]["aliases"]["by_domain"]
         for domain in ("project", "cycle", "work-orders", "work-model", "findings", "outputs", "outputs-legacy", "dialect"):

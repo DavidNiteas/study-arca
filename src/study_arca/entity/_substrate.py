@@ -75,13 +75,16 @@ def deep_verify_requested() -> bool:
 
 
 def load_space_result(
-    space: SpaceRef, *, verify_files: bool = True, deep: bool = False
+    space: SpaceRef, *, verify_files: bool = True, deep: bool = False, integrity: bool = False
 ) -> Any:
     """承载层 `load_space` 的薄入口，返回原始 `LoadResult`。
 
         `catalog_write=True`：本轮结束后把校验结果写回 `.wiki/catalog.json`。产品层所有读
         路径都从这里走，所以「首次 verify 全量建目录、之后 stat 命中」对用户是自动的；
         目录内容不变时 `write_catalog` 不落盘，暖目录上的只读扫描仍然不改任何字节。
+
+        `integrity=True`：额外产出完整性判定（`complete/history-only/broken` 按页汇总 +
+        不完整明细），供 `sa verify` 复用 wiki 的判定，不在 arca 侧重复实现。
     """
 
     space = require_space(space)
@@ -90,6 +93,7 @@ def load_space_result(
         verify_files=verify_files,
         deep=bool(deep) or deep_verify_requested(),
         catalog_write=True,
+        integrity=integrity,
     )
 
 

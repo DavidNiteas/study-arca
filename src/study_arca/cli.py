@@ -257,6 +257,71 @@ def cmd_space(args) -> int:
     return 0
 
 
+def cmd_verify(args) -> int:
+    """`sa verify`：既有项目体检 + 版本链「文本/blob 分离」侦查。"""
+
+    from . import refs, version_control
+    from .entity import check as check_mod
+    from .version_verify import inspect_version_chain, report_lines as vc_report_lines
+
+    raw = args.project
+    target = Path(raw).resolve() if raw else Path.cwd()
+    if raw and not target.exists():
+        raise ProjectError(f"项目目录不存在：{target}")
+    project_ref = None
+    project_root = target
+    if (target / "record.json").is_file():
+        project_ref = refs.resolve_project(str(target))
+        project_root = project_ref.root
+
+    if args.install_hooks:
+        if not ((project_root / "record.json").is_file() or (project_root / ".git").exists()):
+            raise ProjectError(
+                "hook 安装需要 v1 项目目录（record.json）或 git 仓库："
+                f"{project_root}"
+            )
+        installed = version_control.ensure_hooks(project_root)
+        _emit(
+            {
+                "status": "installed",
+                "command": "verify --install-hooks",
+                "project_root": str(project_root),
+                **installed,
+            }
+        )
+        return 0
+
+    check = (
+        check_mod.check_project(project_ref, deep=args.deep)
+        if project_ref is not None
+        else None
+    )
+    version_chain = inspect_version_chain(project_root, deep=args.deep)
+    if args.json:
+        print(
+            json.dumps(
+                {"check": check, "version_chain": version_chain},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        if check is not None:
+            check_mod.print_report(check)
+        else:
+            print(
+                "[sa verify] 非 v1 项目：跳过既有项目体检，仅做版本链侦查",
+                file=sys.stderr,
+            )
+        for line in vc_report_lines(version_chain):
+            print(line, file=sys.stderr)
+    if version_chain["status"] != "ok":
+        return 1
+    if check is not None and check.get("status") == "fail":
+        return 1
+    return 0
+
+
 def cmd_project(args) -> int:
     """`sa project new|list|index|view|check|coverage`。
 
@@ -2157,6 +2222,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="`project reconcile --json`：只输出机器可读 JSON（不打印人读清单）",
     )
     project.set_defaults(func=cmd_project)
+
+    verify = sub.add_parser(
+        "verify",
+        help="版本链侦查：文本/blob 分离 + objects 完整性 + 既有项目体检（hook 之外的兜底）",
+    )
+    verify.add_argument(
+        "project",
+        nargs="?",
+        default=None,
+        help="项目目录（省略则自当前目录向上发现）",
+    )
+    verify.add_argument("--json", action="store_true", help="输出机器可读 JSON")
+    verify.add_argument(
+        "--deep",
+        action="store_true",
+        default=False,
+        help="强制逐文件重哈希（忽略 catalog stat 命中）",
+    )
+    verify.add_argument(
+        "--install-hooks",
+        dest="install_hooks",
+        action="store_true",
+        default=False,
+        help="安装/刷新受管 pre-commit hook（写 .arca/hooks/_runner.json）",
+    )
+    verify.set_defaults(func=cmd_verify)
 
     file_parser = sub.add_parser(
         "file", help="文件对象维护：restore 从输入字节恢复 Page 自持对象"

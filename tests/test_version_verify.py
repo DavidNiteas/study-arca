@@ -1,0 +1,133 @@
+"""M2-B · `sa verify` 版本链侦查（文本/blob 分离 + objects 完整性）。"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+
+from session_support import SessionWorkspaceTest
+
+from study_arca import refs
+from study_arca.cli import main
+from study_arca.entity import _substrate
+
+
+class VersionVerifyTests(SessionWorkspaceTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.git = shutil.which("git")
+        assert self.git
+
+    def _git(self, *args: str):
+        return subprocess.run(
+            [self.git, "-C", str(self.project_root), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+
+    def _verify(self, *extra: str):
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(["verify", str(self.project_root), "--json", *extra])
+        return code, json.loads(out.getvalue()), err.getvalue()
+
+    def _root_page_id(self) -> str:
+        record = json.loads(
+            (self.project_root / "record.json").read_text(encoding="utf-8")
+        )
+        return record["root_page_id"]
+
+    def test_clean_project_passes(self):
+        code, payload, _ = self._verify()
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["version_chain"]["status"], "ok")
+        self.assertEqual(payload["version_chain"]["tracked"]["blobs"], [])
+        self.assertEqual(payload["version_chain"]["tracked"]["objects_tracked"], [])
+        self.assertIsNotNone(payload["check"])
+
+    def test_manually_tracked_png_is_an_error(self):
+        path = self.project_root / "manual.png"
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+        self._git("add", "manual.png")
+        try:
+            code, payload, _ = self._verify()
+        finally:
+            self._git("reset", "-q")
+            path.unlink(missing_ok=True)
+        self.assertNotEqual(code, 0)
+        vc = payload["version_chain"]
+        self.assertEqual(vc["status"], "error")
+        self.assertTrue(any(item["path"] == "manual.png" for item in vc["tracked"]["blobs"]))
+        self.assertTrue(any("已跟踪 blob" in item for item in vc["errors"]))
+
+    def test_unregistered_large_text_is_an_error(self):
+        path = self.project_root / "huge.txt"
+        path.write_bytes(b"x" * ((1 << 20) + 64))
+        self._git("add", "huge.txt")
+        try:
+            code, payload, _ = self._verify()
+        finally:
+            self._git("reset", "-q")
+            path.unlink(missing_ok=True)
+        self.assertNotEqual(code, 0)
+        vc = payload["version_chain"]
+        self.assertTrue(
+            any(item["path"] == "huge.txt" for item in vc["large_text"]["unregistered"])
+        )
+
+    def test_tracked_objects_path_is_an_error(self):
+        relative = "files/objects/ab/cd/" + "b" * 64
+        path = self.project_root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"object")
+        self._git("add", "-f", relative)
+        try:
+            code, payload, _ = self._verify()
+        finally:
+            self._git("reset", "-q")
+            path.unlink(missing_ok=True)
+        self.assertNotEqual(code, 0)
+        vc = payload["version_chain"]
+        self.assertIn(relative, vc["tracked"]["objects_tracked"])
+
+    def test_objects_integrity_reuses_wiki_judgement(self):
+        project = refs.resolve_project(str(self.project_root))
+        result = _substrate.put_file(
+            project.space_ref,
+            page_id=self._root_page_id(),
+            filename="evidence.pdf",
+            payload=b"%PDF-1.7 verify-objects",
+            media_type="application/pdf",
+        )
+        self.assertEqual(result["storage"], "objects")
+
+        code, payload, _ = self._verify()
+        self.assertEqual(code, 0, payload)
+        objects = payload["version_chain"]["objects"]
+        self.assertEqual(objects["state"], "complete")
+        self.assertGreaterEqual(objects["entries"], 1)
+        # 对象区未进 git
+        self.assertEqual(payload["version_chain"]["tracked"]["objects_tracked"], [])
+        self.assertEqual(payload["version_chain"]["tracked"]["blobs"], [])
+
+    def test_install_hooks_recreates_runner_and_script(self):
+        hooks = self.project_root / ".arca" / "hooks"
+        (hooks / "_runner.json").unlink()
+        (hooks / "pre-commit").unlink()
+        out = StringIO()
+        with redirect_stdout(out), redirect_stderr(StringIO()):
+            code = main(
+                ["verify", str(self.project_root), "--install-hooks"]
+            )
+        self.assertEqual(code, 0, out.getvalue())
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["status"], "installed")
+        self.assertTrue((hooks / "_runner.json").is_file())
+        self.assertTrue((hooks / "pre-commit").is_file())
+        self.assertTrue(Path(payload["interpreter"]).is_file())
