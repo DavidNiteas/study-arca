@@ -8,7 +8,7 @@
 - check 按卡 `features` 路由：依赖不成立 → warn；段落标记缺席 → warn；
 - 组件透明：query/view/coverage 对组件零感知（继承宿主身份，不是「排除项」）；
 - 组件 lifecycle 铁律：组件卡无 lifecycle_inputs；状态沿 parent 链派生（多级也可）；
-  suspend/resume/archive_inputs/clear_archive_inputs/publish/cite 全部报错引导宿主；
+  suspend/resume 报错引导宿主；
 - check fail 级：组件卡出现 lifecycle_inputs。
 """
 
@@ -19,6 +19,7 @@ import unittest
 from pathlib import Path
 
 from session_support import FIXED_DATE, SessionWorkspaceTest, section, template_data
+from narrative_support import NarrativeWorkspaceTest
 
 from study_arca import refs, views
 from study_arca.entity import check as check_mod
@@ -27,6 +28,7 @@ from study_arca.entity import instantiate as entity_instantiate
 from study_arca.entity import lifecycle as entity_lifecycle
 from study_arca.entity import query as query_mod
 from study_arca.entity.errors import SessionError
+from study_arca.output_registry import FORMATS
 from study_arca.templates import template as template_mod
 
 
@@ -240,6 +242,109 @@ class ComponentIronLawTests(SessionWorkspaceTest):
         self.assertEqual([row["session_id"] for row in coverage["rows"]], ["ses-20261130-host"])
         report = check_mod.check_project(self.project)
         self.assertEqual(report["counts"]["ok"], 2)  # host + component 都受检（check 不是业务视图）
+
+
+BUILTIN_DIR = (
+    Path(__file__).resolve().parents[1]
+    / "src"
+    / "study_arca"
+    / "resources"
+    / "templates"
+    / "builtin"
+)
+
+
+def builtin_payload(template_id: str) -> dict:
+    path = BUILTIN_DIR / f"{template_id}.1.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+class ViewVocabularyTests(unittest.TestCase):
+    """view 作为第三支谱系根的受控词汇口径（M3-A 从 test_view_lineage 移植）。"""
+
+    def test_view_is_third_lineage_root(self):
+        self.assertEqual(
+            features_mod.FEATURE_ORDER,
+            ("topic", "task", "view", "interactive", "survey", "material"),
+        )
+        self.assertEqual(
+            features_mod.contracted_sections(["view"]),
+            ("view-definition", "view-outputs"),
+        )
+        self.assertEqual(features_mod.FEATURE_DEPENDS["view"], ())
+        self.assertEqual(features_mod.dependency_issues(["view"]), [])
+        self.assertEqual(features_mod.lineage_prefix("view"), "view")
+        for label in sorted(FORMATS):
+            self.assertNotIn(label, features_mod.FEATURE_ORDER)
+
+    def test_anchor_parts_are_single_sourced(self):
+        from study_arca.entity import page as page_mod
+
+        expected = frozenset(features_mod.anchored_parts())
+        self.assertIn("view-definition", expected)
+        self.assertIn("view-outputs", expected)
+        self.assertEqual(entity_instantiate.ANCHOR_PARTS, expected)
+        self.assertEqual(page_mod.ANCHOR_PARTS, expected)
+
+
+class ViewSessionTests(NarrativeWorkspaceTest):
+    """view 是 session：前缀 / 嵌套 / 被 cite / 组件挂载（不含归档语义）。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.register(builtin_payload("vtl-view"), level="arca")
+        self.register(builtin_payload("cmp-materials"), level="arca")
+
+    def new_view(self, *, title: str = "视图：机制入门", slug: str = "mech-primer", parent=None) -> dict:
+        return self.instantiate(
+            template_id="vtl-view",
+            title=title,
+            slug=slug,
+            parent=parent,
+        )
+
+    def test_view_can_be_nested_under_parent_session(self):
+        parent = self.instantiate(template_id="stl-demo", title="父话题", slug="parent-topic")
+        child = self.new_view(title="视图：子交付", slug="child-view", parent=self.session_ref(parent))
+        parent_dir = Path(parent["entity_ref"])
+        child_dir = Path(child["entity_ref"])
+        self.assertIn(parent_dir, child_dir.parents)
+        self.assertEqual(
+            child["card"]["parent"],
+            {"session_id": parent["session_id"], "mode": "direct"},
+        )
+
+    def test_section_can_cite_view_session(self):
+        view = self.new_view()
+        section_payload = self.new_entity(
+            "section",
+            title="发布编排",
+            slug="release-rack",
+            cites=[{"kind": "session", "id": view["session_id"], "note": "收纳视图交付"}],
+        )
+        card = section_payload["card"]
+        self.assertEqual(
+            card["cites"],
+            [{"kind": "session", "id": view["session_id"], "note": "收纳视图交付"}],
+        )
+        report = check_mod.check_entity(self.entity_ref(section_payload))
+        cites_item = next(item for item in report["checks"] if item["name"] == "cites")
+        self.assertEqual(cites_item["status"], "ok", cites_item)
+
+    def test_material_library_component_attaches_to_view(self):
+        view = self.new_view()
+        view_ref = self.session_ref(view)
+        component = entity_instantiate.add_component(
+            view_ref,
+            template_id="cmp-materials",
+            title="版本化材料库",
+            slug="releases",
+            date=FIXED_DATE,
+        )
+        self.assertTrue(component["component"])
+        self.assertIn(Path(view["entity_ref"]), Path(component["entity_ref"]).parents)
+        listed = query_mod.list_sessions(self.project)
+        self.assertEqual([row["session_id"] for row in listed["sessions"]], [view["session_id"]])
 
 
 if __name__ == "__main__":

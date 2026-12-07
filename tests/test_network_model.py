@@ -319,6 +319,48 @@ class NodeValidationTests(unittest.TestCase):
         with self.assertRaises(NetworkValidationError):
             model.validate_network(data)
 
+    def test_forked_from_unknown_field_is_rejected(self):
+        data = network(
+            nodes=[
+                node(
+                    "n-a",
+                    forked_from={
+                        "project_id": "p-20261130-other",
+                        "network_id": "net-20261130-other",
+                        "session_id": "ses-20261130-other",
+                        "node_id": "n-src",
+                        "bogus": "x",
+                    },
+                    forked_at=TS,
+                )
+            ]
+        )
+        self.assertIn("forked_from_unknown_field", error_codes(data))
+
+    def test_forked_from_legacy_archive_keys_are_tolerated(self):
+        base = {
+            "project_id": "p-20261130-other",
+            "network_id": "net-20261130-other",
+            "session_id": "ses-20261130-other",
+            "node_id": "n-src",
+        }
+        for legacy in (
+            {"archive_version": "v1"},
+            {"archive_snapshot": "snap-0001"},
+            {"archive_version": "v1", "archive_snapshot": "snap-0001"},
+        ):
+            with self.subTest(legacy=legacy):
+                data = network(
+                    nodes=[
+                        node(
+                            "n-a",
+                            forked_from={**base, **legacy},
+                            forked_at=TS,
+                        )
+                    ]
+                )
+                self.assertEqual(error_codes(data), [])
+
 
 class EdgeAndDagTests(unittest.TestCase):
     def test_edge_fields_rel_and_endpoints(self):

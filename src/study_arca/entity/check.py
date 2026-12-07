@@ -12,6 +12,7 @@
 | `template` | | 卡钉住的模板摘要 vs 注册表生效摘要（漂移/已不在注册表 → **WARN**） |
 | `features` |R | 卡 `features` 标签：依赖序（互动→话题…）+ 段落锚点存在性（缺席 **WARN**） |
 | `component_lifecycle` |R | 组件卡出现 `lifecycle_inputs` → **FAIL**（状态必须派生自宿主） |
+| `legacy_archive_input` | M3-A | 历史 `archived_at` 输入已忽略 → **WARN**（状态按 active；版本由 commit 表达） |
 | `page_baseline` | 1.0.1 | 页面正文 vs `.wiki/page-baseline.json`（受管写背书）：不一致/未登记/基线缺失 → **WARN**（手改是允许的编辑方式，本项只如实报告偏离） |
 | `preserved_fold` | 1.0.2 | folded 登记存在 → **skipped**（字节已外置，无字节可验；登记损坏才 WARN） |
 
@@ -256,6 +257,27 @@ def _page_has_anchor(content: Any, anchor: str) -> bool:
     return False
 
 
+def _check_legacy_archive_input(card: dict[str, Any]) -> dict[str, Any]:
+    """历史 `archived_at` 输入的可观测降级（warn）：状态按 active 计，版本由 commit 表达。"""
+
+    inputs = card.get("lifecycle_inputs")
+    legacy = isinstance(inputs, Mapping) and inputs.get("archived_at") is not None
+    if legacy:
+        return _item(
+            "legacy_archive_input",
+            "lifecycle",
+            "warn",
+            "历史归档输入已忽略（archived_at 不再派生状态，按 active 计）；"
+            "版本由 git commit 表达",
+        )
+    return _item(
+        "legacy_archive_input",
+        "lifecycle",
+        "ok",
+        "无历史归档输入",
+    )
+
+
 def _check_features(card: dict[str, Any], model: Any) -> dict[str, Any]:
     """特征标签体检：依赖序 + 段落契约（标记存在性，warn 级）。"""
 
@@ -396,6 +418,7 @@ def check_entity(
             ("template", "archive"),
             ("features", "features"),
             ("component_lifecycle", "features"),
+            ("legacy_archive_input", "lifecycle"),
         ):
             checks.append(_item(name, batch, "skipped", "卡不可用，无法检查"))
     else:
@@ -406,6 +429,7 @@ def check_entity(
         checks.append(_check_template(card, project))
         checks.append(_check_features(card, model))
         checks.append(_check_component(card))
+        checks.append(_check_legacy_archive_input(card))
 
     payload: dict[str, Any] = {
         "kind": kind.name,

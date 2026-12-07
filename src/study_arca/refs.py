@@ -21,8 +21,6 @@
 `network_id` 收窄为 `net-YYYYMMDD-<slug>`，每个 session 至多一个网络（单文件
 `files/network.json`，01 §2.9.2），故 id 由所属 session_id 一一派生
 （:func:`network_id_for_session`），`NetworkRef` 的落点也由 `SessionRef` 推出。
-**Archive 定稿**：归档切片是 `files/archive/vN.json`（不可变版本链），引用坐标是
-（发布者/引用者解耦，01 §2.9.1）。
 """
 
 from __future__ import annotations

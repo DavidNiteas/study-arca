@@ -166,6 +166,12 @@ def _validate_part_descriptor(part: str, value: Any) -> None:
 
 
 def _validate_lifecycle_inputs(inputs: Any) -> None:
+    """校验已知 lifecycle 输入；**未知键只读容错**（历史 `archived_at` 等）。
+
+    版本链（M3-A）后生命周期只剩 `active/suspended`：历史 `archived_at` 字段
+    允许出现在旧卡里以免 load 失败，但 `card_bytes` 在任何 save 时丢弃它们。
+    """
+
     if inputs is None:
         return
     if not isinstance(inputs, Mapping):

@@ -67,7 +67,11 @@ EDGE_KEYS = EDGE_REQUIRED_KEYS | EDGE_OPTIONAL_KEYS
 FORKED_FROM_KEYS = frozenset({"project_id", "network_id", "session_id", "node_id"})
 
 
-FORKED_FROM_OPTIONAL_KEYS = frozenset({"commit"})
+#: `commit` 是 version-chain 正式字段；`archive_version`/`archive_snapshot` 是 M3-A 前
+#: 旧节点遗留坐标（只读容忍，M5 后可删）。
+FORKED_FROM_OPTIONAL_KEYS = frozenset(
+    {"commit", "archive_version", "archive_snapshot"}
+)
 
 
 _COMMIT_RE = re.compile(r"^[0-9a-f]{7,64}$")
@@ -293,6 +297,14 @@ def node_issues(node: Any, path: str = "node") -> list[Issue]:
         if not isinstance(forked_from, Mapping):
             push(SEVERITY_ERROR, "forked_from_invalid", f"forked_from 必须是对象：{forked_from!r}", f"{path}.forked_from")
         else:
+            unknown = set(forked_from) - (FORKED_FROM_KEYS | FORKED_FROM_OPTIONAL_KEYS)
+            if unknown:
+                push(
+                    SEVERITY_ERROR,
+                    "forked_from_unknown_field",
+                    f"forked_from 含未知字段：{sorted(unknown)}",
+                    f"{path}.forked_from",
+                )
             missing = FORKED_FROM_KEYS - set(forked_from)
             if missing:
                 push(

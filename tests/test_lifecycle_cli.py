@@ -159,7 +159,7 @@ class CheckCliTests(LifecycleCliCase):
         report = self.single_json(out)
         self.assertEqual(report["command"], "session check")
         self.assertEqual(report["status"], "ok")
-        self.assertEqual(len(report["checks"]), 8)
+        self.assertEqual(len(report["checks"]), 9)
         self.assertIn("== session", err)
 
     def test_hand_edited_card_exits_1(self):

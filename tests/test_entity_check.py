@@ -28,6 +28,7 @@ from pathlib import Path
 
 from narrative_support import NarrativeWorkspaceTest
 
+from study_arca.entity import _substrate
 from study_arca.entity import card as card_mod
 from study_arca.entity import check as check_mod
 
@@ -81,11 +82,32 @@ class CheckTest(NarrativeWorkspaceTest):
                 "template",
                         "features",
                 "component_lifecycle",
+                "legacy_archive_input",
             },
         )
         for name, status in self.statuses(report).items():
             self.assertEqual(status, "ok", f"{name}: {self.item(report, name)['detail']}")
         self.assertEqual(report["kind"], "section")
+
+    def test_legacy_archive_input_is_warn(self):
+        space = self.project.space_ref
+        _model, page_paths = _substrate.load_model(space)
+        rel = _substrate.rel_posix(space.root, self.section.root)
+        page_id = next(pid for pid, path in page_paths.items() if path == rel)
+        card = card_mod.load_card(self.section)
+        card["lifecycle_inputs"]["archived_at"] = "2026-01-01T00:00:00+00:00"
+        _substrate.put_file(
+            space,
+            page_id=page_id,
+            filename="section.json",
+            payload=(json.dumps(card, ensure_ascii=False, indent=2) + "\n").encode(),
+            media_type="application/json",
+        )
+        report = check_mod.check_entity(self.section)
+        item = self.item(report, "legacy_archive_input")
+        self.assertEqual(item["status"], "warn")
+        self.assertIn("git commit", item["detail"])
+        self.assertEqual(report["status"], "warn")
 
     def test_session_without_network_is_ok(self):
         report = check_mod.check_entity(self.session)
@@ -176,6 +198,7 @@ class CheckPartsAndArchiveTests(CheckTest):
                 "card_file_hash",
             "features",
             "component_lifecycle",
+            "legacy_archive_input",
         ):
             self.assertEqual(statuses[name], "skipped", name)
         self.assertEqual(report["status"], "fail")
