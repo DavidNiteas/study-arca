@@ -471,12 +471,38 @@ def cmd_file(args) -> int:
 
 
 def cmd_migrate(args) -> int:
-    """`sa migrate verify <report>` / `fold <space>` / `repair-aliases <space|project>`。
+    """`sa migrate verify <report>` / `fold <space>` / `repair-aliases <space|project>` /
+    `layout-v2 <project>`。
 
         verify = 迁移报告四层复验；fold = 把 Space 内 preserved zip/manifest
         字节折叠到外部 fixtures（1.0.2，幂等；``--restore`` 回填）；repair-aliases =
-        二次 apply 后 preserved alias 悬空修复（按 domain → ``legacy-<domain>`` 树对齐）。
+        二次 apply 后 preserved alias 悬空修复（按 domain → ``legacy-<domain>`` 树对齐）；
+        layout-v2 = 旧页面布局（page.json/files/record.json）→ ``__xxx__`` 薄转换器。
     """
+
+    if args.action == "layout-v2":
+        from .migrate.layout_v2 import LayoutMigrationError, migrate_layout_v2, report_lines
+
+        if not args.target:
+            raise ProjectError("migrate layout-v2 需要项目目录/项目 id")
+        try:
+            result = migrate_layout_v2(
+                args.target,
+                dry_run=args.dry_run,
+                strict=getattr(args, "strict", False),
+            )
+        except LayoutMigrationError as exc:
+            raise ProjectError(str(exc)) from exc
+        if not args.json:
+            for line in report_lines(result):
+                print(line)
+        _emit(result)
+        status = result.get("status")
+        if status == "conflict":
+            return 2
+        if status == "failed":
+            return 1
+        return 0
 
     if args.action == "verify":
         from .migrate.verify import VerifyError, report_lines as verify_lines, verify_report
@@ -2318,15 +2344,16 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "旧工作区导入：verify 读 sa.migration-report/1 做 L0–L3 四层复验（只读）；"
             "fold 把 Space 内 preserved zip/manifest 字节折叠到外部 fixtures（1.0.2）；"
-            "repair-aliases 修复二次 apply 后悬空的 preserved alias（1.0.6）"
+            "repair-aliases 修复二次 apply 后悬空的 preserved alias（1.0.6）；"
+            "layout-v2 旧页面布局 → __xxx__ 薄转换器（1.4.0）"
         ),
     )
-    migrate.add_argument("action", choices=["verify", "fold", "repair-aliases"])
+    migrate.add_argument("action", choices=["verify", "fold", "repair-aliases", "layout-v2"])
     migrate.add_argument(
         "target",
         nargs="?",
         help="verify：migration-report JSON 路径；fold：Space 目录/短名；"
-        "repair-aliases：Space 目录/短名或项目目录",
+        "repair-aliases：Space 目录/短名或项目目录；layout-v2：项目目录/项目 id",
     )
     migrate.add_argument(
         "--report",
@@ -2345,7 +2372,13 @@ def build_parser() -> argparse.ArgumentParser:
         dest="dry_run",
         action="store_true",
         default=False,
-        help="fold / repair-aliases：只列动作，不写字节",
+        help="fold / repair-aliases / layout-v2：只列动作，不写字节",
+    )
+    migrate.add_argument(
+        "--strict",
+        action="store_true",
+        default=False,
+        help="layout-v2：把 unknown[] 也当阻断项（默认只打印不阻断）",
     )
     migrate.add_argument(
         "--restore",
@@ -2365,7 +2398,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="json",
         action="store_true",
         default=False,
-        help="fold / repair-aliases：只输出机器可读 JSON（不打印人读清单）",
+        help="fold / repair-aliases / layout-v2：只输出机器可读 JSON（不打印人读清单）",
     )
     migrate.set_defaults(func=cmd_migrate)
 
