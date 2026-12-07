@@ -186,6 +186,26 @@ def test_legacy_layout_markers_still_detected(tmp_path: Path):
     assert commit_reader.is_legacy_layout(root, commit) is True
 
 
+def test_legacy_material_named_page_meta_is_not_mistaken_for_new_layout(tmp_path: Path):
+    """P3 回归：旧树里恰好有名为 `__page__.json` 的材料文件 → 仍是旧布局。
+
+    正判据若按任意深度 basename 匹配 `__page__.json`，会把 `ses-1/files/__page__.json`
+    （旧布局材料）误判成新布局，从而放过一棵纯旧树。修正后正判据只认页根/项目根位置。
+    """
+
+    root = tmp_path / "legacy-material"
+    root.mkdir()
+    _git(root, "init", "-q")
+    _write(root / "record.json", b"{}")
+    _write(root / "ses-1" / "page.json", b"{}")
+    _write(root / "ses-1" / "index.md", b"# old\n")
+    _write(root / "ses-1" / "files" / "manifest.json", b"{}")
+    # 材料名恰好是 `__page__.json`（旧布局的 files/ 材料区）
+    _write(root / "ses-1" / "files" / "__page__.json", b"material\n")
+    commit = _commit(root, "legacy material")
+    assert commit_reader.is_legacy_layout(root, commit) is True
+
+
 def test_upstream_ahead(repo: Path):
     first = _git(repo, "rev-parse", "HEAD").stdout.strip()
     assert commit_reader.upstream_ahead(repo, first) is False

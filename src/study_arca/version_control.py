@@ -56,6 +56,9 @@ GITIGNORE_RULES: tuple[str, ...] = (
     "**/__files__/report/*/plans/",
     "**/__files__/report/*/previews/",
     "**/__files__/report/*/artifacts/",
+    # 旧顶层 `report/<id>/…` 布局的派生件规则：layout-v2 之后 v1 项目只用
+    # `__files__/report/`，但这两组行**保留**——删除会改变既有项目 `.gitignore`
+    # 的增量合并结果（新项目少拿三条规则），属行为变化，故只注释不改。
     "report/*/plans/",
     "report/*/previews/",
     "report/*/artifacts/",

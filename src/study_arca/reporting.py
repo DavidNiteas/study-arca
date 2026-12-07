@@ -233,7 +233,11 @@ def _publish_deliverable(
 
 
 def _report_root(project: Path) -> Path:
-    """报告工作区根：v1 落 `__files__/report`（不进 Page/File 扫描），旧布局落 `report/`。"""
+    """报告工作区根：v1 落 `__files__/report`（不进 Page/File 扫描），旧布局落 `report/`。
+
+    旧顶层 `report/` 分支是**存量 synthesis 工作区兼容链**（`project.json` +
+    `synthesis/ledger.json`）；layout-v2 只改 v1 页面布局，不触碰它，故保留不改行为。
+    """
     if _workspace(project)["kind"] == "v1":
         return project / FILES_DIR / "report"
     return project / "report"

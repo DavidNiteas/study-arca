@@ -1024,6 +1024,7 @@ def migrate_layout_v2(
                 + "; ".join(dirty.splitlines()[:5]),
             )
         )
+        scan.stats["conflicts"] = len(scan.conflicts)
         result["conflicts"] = scan.conflicts
         result["status"] = STATUS_CONFLICT
         return result
@@ -1037,6 +1038,7 @@ def migrate_layout_v2(
         prepared_edits = _prepare_edits(scan)
     except LayoutMigrationError as exc:
         scan.conflicts.append(_conflict("edit_preflight", ".", str(exc)))
+        scan.stats["conflicts"] = len(scan.conflicts)
         result["conflicts"] = scan.conflicts
         result["status"] = STATUS_CONFLICT
         return result

@@ -51,8 +51,10 @@ p-20261130-demo-project/
 │   └── logs/                 # hook skip log (gitignored)
 ├── __cache__/                # business cache (gitignored; no manifest/integrity)
 ├── __temp__/                 # temporary intermediates (gitignored; 24h auto-expiry)
+├── __src__/                  # source text area (in git; not in manifest; feeds text_tree_hash)
 ├── __record__.json               # sa.project/1: machine identity
 ├── __index__.md                  # project root page
+├── __content__.json              # Rich body authority (optional; absent on Plain pages)
 ├── __page__.json
 ├── .templates/               # project-level template registry
 ├── __files__/
@@ -73,7 +75,9 @@ p-20261130-demo-project/
 ```text
 ses-20261130-demo-topic/
 ├── __index__.md                  # body (parts may share a page section)
+├── __content__.json              # Rich body authority (optional; one of the two)
 ├── __page__.json
+├── __src__/                      # source text area (in git; not in manifest)
 ├── __files__/
 │   ├── session.json          # card (schema in §8)
 │   ├── manifest.json         # path + file_id + sha256 + size + storage
@@ -89,6 +93,25 @@ ses-20261130-demo-topic/
   `{session_id, mode}`.
 - Components (material libraries) are session directories with `card.component = true`.
 - Identify entity directories by the level's card filename, not by the directory name.
+
+### Zero special cases: `__*__` under a page root is inherent structure
+
+The fixed structure of a page root and child sessions are no longer told apart by a
+hand-maintained allow-list, but by one rule: **any `__*__` (double-underscore-wrapped)
+entry under a page root is inherent structure** and is skipped by scans—never treated as
+a Page. Every other directory is a child session; every other file yields a notice (not
+fatal). Adding a new side area only requires naming it `__name__`; there is no list to
+forget to update.
+
+| Name | Role | In git | In manifest | Notes |
+|---|---|---|---|---|
+| `__page__.json` | page metadata | yes | no | identity and metadata; parent derived from physical location |
+| `__index__.md` | Plain body authority / Rich readable projection | yes | no | one body authority per Page |
+| `__content__.json` | Rich body authority (optional) | yes | no | a Plain page carrying it is a structural error |
+| `__files__/` | resident file area | text/manifest yes; `objects/` no | yes | see §5, §6 |
+| `__src__/` | source text area | yes | no | the only versioned side area; feeds `text_tree_hash` |
+| `__cache__/` | business cache | no | no | business-owned `clean`, never auto-expired |
+| `__temp__/` | temporary intermediates | no | no | 24h auto-expiry by default |
 
 ## 5. Two domains under __files__/
 
@@ -107,6 +130,28 @@ ses-20261130-demo-topic/
 | Small (a few) | `attach`; reference them from the `{#materials}` section |
 | Medium (dozens) | filename prefixes (temporary) |
 | Large (hundreds) | child component session (material library, `cmp-materials`) |
+
+### Three byte classes: `__files__` / `__cache__` / `__temp__`
+
+Bytes that stay out of git are split by lifecycle into three classes, with strict rules on
+placement and verification:
+
+| Class | Location | In git | In manifest | Integrity | Decides it stays |
+|---|---|---|---|---|---|
+| **files** (resident) | `<page>/__files__/` (objects under `__files__/objects/`) | text/manifest yes, objects no | yes | yes | version / fold logic |
+| **cache** (business) | `<page>/__cache__/` | no | no | no | business-owned `clean` (app, portal build) |
+| **temp** (temporary) | `<page>/__temp__/` | no | no | no | time (24h auto-expiry) |
+
+- `__cache__/` / `__temp__/` sit beside `__files__/` at the **page root**; they are not
+  Pages, are skipped by page scans, and never enter the manifest.
+- Neither enters git (`.gitignore` has `**/__cache__/`, `**/__temp__/`); `sa verify`
+  asserts that **no tracked file** lives under them (guarding against `git add -f`).
+- `__temp__` is cleaned opportunistically at project-level command entry points (only
+  expired entries under the project root page and each page), plus an explicit
+  `sa temp clean [--older-than Nd]`. Long-running work should use `__cache__`, not
+  `__temp__`, so it is not expired mid-run.
+- `__src__/` is the **only versioned side area**: source text enters git and not the
+  manifest, but is included in `text_tree_hash` (so cite/fork covers code changes).
 
 ## 6. Report and derived area
 

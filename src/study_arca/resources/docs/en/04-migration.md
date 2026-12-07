@@ -166,3 +166,39 @@ The report is an **honest record** of apply (`sa.migration-report/1`), not the p
 | Non-empty `unmapped` | Some old ids did not land; inspect `low_confidence` |
 | Preserved package too large | Use `include_preserved=False` first, fold bytes separately |
 | Alias does not resolve | Run `sa migrate repair-aliases --dry-run` |
+
+## 11. Page layout migration (layout-v2, from 1.4.0)
+
+1.4.0 renames the page-root inherent structure to `__xxx__`: `page.json` → `__page__.json`,
+`index.md` → `__index__.md`, `content.json` → `__content__.json`, project-root
+`record.json` → `__record__.json`, and `files/` → `__files__/`. A legacy-layout project is
+**unreadable by the tools until migrated**, so run the thin converter in place first:
+
+```powershell
+sa migrate layout-v2 <project> --dry-run   # list renames / embedded-path edits / unknown / conflicts; zero writes
+sa migrate layout-v2 <project>             # per-page atomic rename → per-page check → project-root rename → embedded path replace → .gitignore → single commit
+```
+
+- **Detection**: any of `page.json` / `record.json` / `files/manifest.json` means legacy;
+  an existing `__page__.json` makes it an idempotent no-op.
+- **dry-run output** (`sa.layout-migration-plan/1`): `renames[]` / `edits[]` / `unknown[]` /
+  `conflicts[]` plus faithful stats (pages / files / objects / bytes / renames / edits /
+  unknown / conflicts). `--json` prints the machine-readable part.
+- **Safety valves**: a dirty worktree → `conflict/worktree_dirty` (zero changes); unrelated
+  changes are never bundled into the migration commit. `--strict` blocks when `unknown[]`
+  is non-empty.
+- **Embedded old paths** (report plan `source_page`, legacy alias `files/...`, etc.) are
+  replaced only in known path shapes; prose is untouched; undecidable references go to
+  `unknown[]` (printed, non-blocking by default).
+- **Rollback on failure**: an edit-stage failure rolls back the **whole project** per page
+  (reverse renames, restore original bytes of already-written files) and reports
+  `rollback_problems` truthfully.
+
+**Old commits are unreadable (intentional breaking change)**: from 1.4.0,
+`commit_reader` / `cite --verify` only understand the new layout. Citations pointing at
+pre-1.4.0 commits are marked `unreadable` (`reason=legacy_layout`)—never `broken`, never
+repaired. Migration does **not** rewrite history; old commits remain in git but are no
+longer interpreted. The user accepted this breaking change ("retire it early, lose less").
+Reading the new layout uses `__page__.json` / `__files__/manifest.json` as positive markers
+restricted to page-root/project-root positions (avoiding a false negative when an old tree
+happens to contain a material named `__page__.json`).

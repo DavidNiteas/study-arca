@@ -164,7 +164,12 @@ class TemplateParseTests(unittest.TestCase):
 
 
 class ReservedDirnameTests(unittest.TestCase):
-    """P1-1 终修：需要物理目录的部分，末段名不得撞底座保留名（注册即拒）。"""
+    """保留名约束：注册期已不再拒绝撞底座保留名（该检查已删）。
+
+    残留的守护只剩两条：`part_dirname` 取末段基名、`RESERVED_PAGE_ENTRY_NAMES`
+    必须覆盖承载层 layout 的页级条目常量；真正的避让发生在 instantiate 落目录时
+    （`_part_dirname` 带 used 集合、同名追加序号）。
+    """
 
     def _with_section(self, part: str, policy: str) -> dict:
         sections = template_data()["sections"] + [section(part, policy)]

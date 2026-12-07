@@ -188,6 +188,19 @@ class CommitRefsTests(SessionWorkspaceTest):
         self.assertEqual(verify["status"], "broken")
         self.assertIn(self.sha256, verify["entries"][0]["missing"])
 
+        # CLI 退出码：broken → 1
+        import contextlib
+        import io
+
+        from study_arca.cli import main
+
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
+            io.StringIO()
+        ):
+            self.assertEqual(
+                main(["session", "cite", str(self.target.root), "--verify"]), 1
+            )
+
     def test_legacy_layout_commit_is_unreadable(self):
         """1.4.0 前的旧布局 commit：verify 标 unreadable，不判 broken。
 
@@ -227,6 +240,19 @@ class CommitRefsTests(SessionWorkspaceTest):
         self.assertEqual(verify["status"], "unreadable")
         self.assertEqual(verify["entries"][0]["status"], "unreadable")
         self.assertEqual(verify["entries"][0]["reason"], "legacy_layout")
+
+        # CLI 退出码：unreadable → 0（历史不可读不算引用损坏）
+        import contextlib
+        import io
+
+        from study_arca.cli import main
+
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
+            io.StringIO()
+        ):
+            self.assertEqual(
+                main(["session", "cite", str(self.target.root), "--verify"]), 0
+            )
 
     def test_unresolvable_project_with_legacy_record_is_unreadable(self):
         """源项目解析失败但磁盘有旧 `record.json`：判 unreadable，不判 broken。"""

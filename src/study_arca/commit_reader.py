@@ -91,16 +91,11 @@ def _tree(root: Path, commit: str) -> list[tuple[str, str, str]]:
 def _is_report_derived(path: str) -> bool:
     parts = [part.casefold() for part in PurePosixPath(path.replace("\\", "/")).parts]
     for index, part in enumerate(parts):
-        if part == FILES_DIR and index + 1 < len(parts) and parts[index + 1] == "report":
-            # __files__/report/<id>/(plans|previews|artifacts)
-            if index + 3 < len(parts) and parts[index + 3] in {
-                "plans",
-                "previews",
-                "artifacts",
-            }:
-                return True
+        # `report/<id>/(plans|previews|artifacts)`：这一段同时覆盖
+        # 新布局 `__files__/report/<id>/…` 与旧顶层 `report/<id>/…`（旧布局 commit 已
+        # 由 is_legacy_layout 标 unreadable，但 text_tree_hash 仍可能被调用，保留此口径
+        # 可避免哈希漂移）。此前另有一条 `__files__` 前缀分支与之完全等价，已删。
         if part == "report":
-            # 旧布局 report/<id>/(plans|previews|artifacts)
             if index + 2 < len(parts) and parts[index + 2] in {
                 "plans",
                 "previews",
@@ -164,11 +159,15 @@ def text_tree_hash(root: str | Path, commit: str) -> str:
 def is_legacy_layout(root: str | Path, commit: str) -> bool:
     """commit 是否使用 1.4.0 之前的旧页面布局（无 `__xxx__`）。
 
-    判据**正判据优先**：出现 `__page__.json` 或任意 `__files__/manifest.json` 即新布局，
-    立即返回 False——否则新布局里正常的 `<page>/__files__/index.md`（材料索引）会被
-    basename 匹配误判成旧 `index.md`。
+    判据**正判据优先，且只认页根/项目根位置**：只有当 `__page__.json` 或
+    `X/__files__/manifest.json` 出现在「页根 / 项目根」时才判新布局——页根以该目录
+    含正文权威（`__index__.md` / `__content__.json`）识别，项目根即空路径。
 
-    只有当正判据缺位时，才检查**页根深度**的旧名：根页文件（路径不含 `/`）或父目录带
+    这样既不会被新布局里正常的 `<page>/__files__/index.md`（材料索引）误判成旧
+    `index.md`，也不会被旧树里恰好命名为 `__page__.json` 的材料文件（位于任意深度）
+    反向抬成「新布局」——那是任意深度 basename 匹配的假阴性。
+
+    正判据缺位时，才检查**页根深度**的旧名：根页文件（路径不含 `/`）或父目录带
     `page.json` 的 `page.json`/`index.md`/`record.json`，以及页根下 `files/manifest.json`
     / `files/network.json`。命中即视为「历史不可读」。
     """
@@ -180,11 +179,23 @@ def is_legacy_layout(root: str | Path, commit: str) -> bool:
     ]
     path_set = set(paths)
 
+    # 页根 / 项目根：含正文权威的目录 + 空路径（项目根）
+    page_roots = {""}
     for path in paths:
         parts = path.split("/")
-        if parts[-1] == "__page__.json":
+        if parts[-1] in {"__index__.md", "__content__.json"}:
+            page_roots.add("/".join(parts[:-1]))
+
+    for path in paths:
+        parts = path.split("/")
+        if parts[-1] == "__page__.json" and "/".join(parts[:-1]) in page_roots:
             return False
-        if len(parts) >= 2 and parts[-2] == FILES_DIR and parts[-1] == "manifest.json":
+        if (
+            len(parts) >= 2
+            and parts[-2] == FILES_DIR
+            and parts[-1] == "manifest.json"
+            and "/".join(parts[:-2]) in page_roots
+        ):
             return False
 
     for path in paths:

@@ -74,6 +74,7 @@ All commands are `sa <group> <action>`; `sa --version` prints the version,
 | `sa verify <project>` | text/blob separation + object integrity + project check |
 | `sa lint <project>` | legacy evidence/citation checks (`--strict` makes warnings non-zero) |
 | `sa status <project>` | count summary |
+| `sa temp clean [--older-than Nd]` | clean expired `__temp__` in a project (default 24h) |
 | `sa doctor` / `sa selftest` | environment check / self test |
 
 ### Presentation and output
@@ -112,6 +113,7 @@ All commands are `sa <group> <action>`; `sa --version` prints the version,
 | `sa ref add` / `check` / `verify` | cross-workspace reference materialization |
 | `sa research-ir build` / `validate` / `snapshot` | research IR |
 | `sa migrate verify` / `fold` / `repair-aliases` | migration verify / preserved fold / alias repair |
+| `sa migrate layout-v2 <project> [--dry-run]` | legacy page layout → `__xxx__` thin converter (in-place renames + embedded path replace + single commit) |
 
 ## 3. Daily loop
 

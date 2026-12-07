@@ -165,6 +165,13 @@ edges:      basis (conclusion → evidence, reverse DAG) | contradiction
 - Restore a damaged object with `sa file restore <project> --page <id> --file <id>
   --input <bytes>`; input bytes must match the manifest declaration.
 
+Bytes kept out of git are further split by lifecycle into three classes:
+**`__files__/objects/`** (resident blob, in manifest and integrity),
+**`__cache__/`** (business cache, business-owned clean), and **`__temp__/`** (temporary,
+24h auto-expiry). **`__src__/`** is the only versioned side area: source text enters git,
+not the manifest, and feeds `text_tree_hash`. Any `__*__` under a page root is inherent
+structure and is skipped by scans.
+
 ## 10. Large text
 
 - Classification order: known blob extension → content sniffing (NUL/invalid UTF-8) →
@@ -184,7 +191,8 @@ edges:      basis (conclusion → evidence, reverse DAG) | contradiction
 - **Same-level citations** (session): `sa session cite <target> --from
   <project>@<commit>` imports that commit's nodes and writes a citation record
   `{source_project, commit, text_tree_hash, node_ids, blobs[], created_at}`.
-  `cite --verify` returns `ok / drifted / broken`; folded blobs are `history-only`.
+  `cite --verify` returns `ok / drifted / broken / unreadable` (commits from the pre-1.4.0
+  layout are `unreadable`: not broken, not repaired); folded blobs are `history-only`.
 - **fork** works on network nodes only. Default is a ref (bytes are not yours);
   `--deepcopy` copies bytes, allocates a new FileId and records it in the target
   manifest. A ref shows as `reference-only` in verify and is not broken.
