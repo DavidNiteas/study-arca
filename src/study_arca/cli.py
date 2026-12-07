@@ -1749,6 +1749,12 @@ def _print_view_report(report: dict) -> None:
         f" → {report.get('portal_dir')}",
         file=sys.stderr,
     )
+    if "asset_count" in report:
+        print(
+            f"[view portal] 对象 {report.get('asset_count')} 份 / 缺失 "
+            f"{report.get('missing_count')} / 引用 {report.get('citation_count')}",
+            file=sys.stderr,
+        )
     if report.get("opened"):
         print(f"[view portal] 已请求打开：{report['opened']}", file=sys.stderr)
     for warning in report.get("warnings") or []:
@@ -1768,11 +1774,15 @@ def cmd_view(args) -> int:
     try:
         if action == "build":
             report = portal_mod.build_portal(
-                target, strict=bool(getattr(args, "strict", False))
+                target,
+                strict=bool(getattr(args, "strict", False)),
+                verify_citations=bool(getattr(args, "verify_citations", False)),
             )
         elif action == "open":
             report = portal_mod.open_portal(
-                target, strict=bool(getattr(args, "strict", False))
+                target,
+                strict=bool(getattr(args, "strict", False)),
+                verify_citations=bool(getattr(args, "verify_citations", False)),
             )
         elif action == "clean":
             report = portal_mod.clean_portal(target)
@@ -2906,6 +2916,11 @@ def build_parser() -> argparse.ArgumentParser:
         if _action in ("build", "open"):
             _leaf.add_argument(
                 "--strict", action="store_true", help="warnings 视为失败（退出码 1）"
+            )
+            _leaf.add_argument(
+                "--verify-citations",
+                action="store_true",
+                help="实时校验引用 commit（默认只读静态摘要 not_checked）",
             )
         _leaf.set_defaults(func=cmd_view)
 
