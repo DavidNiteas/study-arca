@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import subprocess
 import unittest
 import xml.etree.ElementTree as ET
@@ -264,6 +265,89 @@ class ExportOutPathTests(ViewExportBase):
     def test_out_directory_is_refused(self):
         with self.assertRaises(SessionError):
             view_export.export_view_svg(self.session, out=self.root)
+
+    def test_out_hardlink_to_external_tracked_file_refused(self):
+        """P3：`--out` 目标已存在且 `st_nlink > 1` → 拒绝，链接指向的外部文件不变。"""
+
+        foreign = self.root / "foreign-tracked"
+        foreign.mkdir()
+        subprocess.run(
+            ["git", "-C", str(foreign), "init"], capture_output=True, check=True
+        )
+        tracked = foreign / "tracked.svg"
+        tracked.write_bytes(b"external-original-bytes")
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(foreign),
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "add",
+                "tracked.svg",
+            ],
+            capture_output=True,
+            check=True,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(foreign),
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                "track tracked.svg",
+            ],
+            capture_output=True,
+            check=True,
+        )
+        self.assertEqual(
+            subprocess.run(
+                ["git", "-C", str(foreign), "status", "--porcelain", "-uall"],
+                capture_output=True,
+                text=True,
+            ).stdout.strip(),
+            "",
+        )
+
+        plain = self.root / "plain-out"  # 普通目录（不在任何仓内）
+        plain.mkdir()
+        target = plain / "network.svg"
+        try:
+            os.link(tracked, target)
+        except (OSError, NotImplementedError) as exc:  # pragma: no cover - 文件系统不支持
+            self.skipTest(f"文件系统不支持硬链接：{exc}")
+        self.assertEqual(target.stat().st_nlink, 2)
+
+        before = self.manifest_path().read_bytes()
+        with self.assertRaises(SessionError) as ctx:
+            view_export.export_view_svg(self.session, out=target)
+        self.assertIn("硬链接", str(ctx.exception))
+        # 外部已跟踪文件不被写穿，仓内仍干净
+        self.assertEqual(tracked.read_bytes(), b"external-original-bytes")
+        status = subprocess.run(
+            ["git", "-C", str(foreign), "status", "--porcelain", "-uall"],
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertEqual(status.strip(), "")
+        self.assertEqual(
+            subprocess.run(
+                ["git", "-C", str(foreign), "ls-files"],
+                capture_output=True,
+                text=True,
+            ).stdout.strip(),
+            "tracked.svg",
+        )
+        # 零写入：manifest 不变、对象区未创建
+        self.assertEqual(self.manifest_path().read_bytes(), before)
+        self.assertFalse((self.session.root / "__files__" / "objects").exists())
 
     def test_copy_failure_leaves_no_object_registration(self):
         """P3：先写副本再登记对象——副本失败不得留下对象+manifest 的部分成功。"""

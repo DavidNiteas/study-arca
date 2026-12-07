@@ -10,7 +10,8 @@
 - **无网络不产空物**：`network.json` 不存在 / 不可读 / 0 节点 → `SessionError`，不生成产物。
 - **`--out`（裁定 5）**：项目外普通目录允许（独立副本，不登记 File）；项目内仅 `__cache__/`
   下允许，其余拒绝；**其它 git 仓 / v1 项目一律拒绝（仓归属先判，不看扩展名/内容）**；
-  写前一律过 :func:`managed_write.guard_plain_write`。
+  写前一律过 :func:`managed_write.guard_plain_write`。目标已存在时拒绝**符号链接与硬链接**
+  （`st_nlink > 1`）：否则写入会穿透到链接目标（可能是其它仓的已跟踪文件）。
 - **顺序**：先判 `--out` → 先写副本 → 再登记对象。副本失败不留「对象+manifest 已落」的
   部分成功；重跑幂等。
 
@@ -24,6 +25,7 @@
 from __future__ import annotations
 
 import os
+import stat as stat_mod
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -186,6 +188,7 @@ def _validate_out_path(
     target = Path(os.path.abspath(target))
     if target.exists() and target.is_dir():
         raise SessionError(f"--out 需要文件路径，但给出的是目录：{target}")
+    _refuse_link_target(target)
 
     assert sess.project_ref is not None  # 调用方已校验
     project_root = sess.project_ref.root.resolve()
@@ -223,6 +226,29 @@ def _validate_out_path(
         resolved_target.parent, target.name, target.name, payload
     )
     return target
+
+
+def _refuse_link_target(target: Path) -> None:
+    """拒绝已存在的符号链接 / 硬链接文件：写入会穿透到链接目标（可能是别的仓的已跟踪文件）。
+
+    `--out` 是「额外副本」语义，落点必须是普通文件（不存在，或本身就是独立普通文件）。
+    """
+
+    if not os.path.lexists(target):
+        return
+    try:
+        st = target.lstat()
+    except OSError as exc:
+        raise SessionError(f"--out 目标无法检查（{target}）：{exc}") from exc
+    if stat_mod.S_ISLNK(st.st_mode):
+        raise SessionError(
+            f"--out 拒绝写入符号链接：{target}；请换一个普通文件路径，避免写穿到链接目标"
+        )
+    if st.st_nlink > 1:
+        raise SessionError(
+            f"--out 拒绝写入硬链接文件（st_nlink={st.st_nlink}）：{target}；"
+            "写入会改到链接指向的其它文件（可能是别的仓的已跟踪文件），请换一个普通文件路径"
+        )
 
 
 def _repo_owner(start: Path) -> tuple[Path, str] | None:

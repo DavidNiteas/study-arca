@@ -2966,7 +2966,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "额外导出副本：项目外（且不在其它 git 仓或 v1 项目内）任意路径；"
-            "项目内仅 __cache__/ 下允许"
+            "项目内仅 __cache__/ 下允许；目标已存在且为符号链接/硬链接时拒绝"
         ),
     )
     export.add_argument("--json", action="store_true", help="输出单行 JSON")

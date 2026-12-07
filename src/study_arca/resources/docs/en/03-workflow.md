@@ -90,6 +90,49 @@ All commands are `sa <group> <action>`; `sa --version` prints the version,
 | `sa output init` / `apply` / `status` / `lint` | output registry |
 | `sa pack <project> --version <v>` | pack into `publish/packed/` |
 
+### view portal and SVG export (`sa view`)
+
+| Command | Purpose |
+|---|---|
+| `sa view portal build <session> [--strict] [--verify-citations] [--json]` | build the portal static site (reads the session only, writes derived files only) |
+| `sa view portal open <session>` | build, then open `index.html` in the system browser |
+| `sa view portal clean <session>` | remove that session's portal directory (idempotent, refuses symlinks) |
+| `sa view export <session> --format svg [--out <path>] [--json]` | network graph → SVG bytes → the session's Page object area |
+
+**Portal** (`sa view portal`):
+
+- Lands in `<session>/__cache__/portal/`: `index.html` + `pages/<part>.html` + `assets/<sha>` +
+  `data/portal.json` + `style.css`. Everything is **derived**: gitignored, rebuildable at any
+  time, reclaimable with `clean` (only exception: the first build may append `**/__cache__/`
+  to the Space root `.gitignore`).
+- The page header shows **based on `<commit>`**—a static site never follows commits on its own,
+  so use that version to tell whether it reflects the current state.
+- It reads this session only; upstream content appears as `<project>@<commit>` coordinates,
+  never copied body text.
+- Citation entries are **not verified live by default** (`not_checked` is just the recorded
+  static summary); `--verify-citations` verifies in place. Warnings (missing objects, ambiguous
+  slices, …) still exit 0 by default; `--strict` exits 1.
+- **The portal is not a release artifact**: artifacts meant for outsiders are the report chain's
+  docx/pptx/html (`sa report` / `sa deck` / `sa render`); the portal is the author's working-area
+  viewer of the **current working tree**.
+
+**SVG export** (`sa view export`):
+
+- The network graph is rendered to SVG bytes and, via `managed_write`, lands in the **Page object
+  area** of the session root page (`storage=objects`, registered in the manifest); SVG is still a
+  blob: not diffable, not in git.
+- `--out` writes an extra copy: inside the project only under `__cache__/`; outside the project
+  it must be a plain directory—paths inside another git repo or a v1 project (`__record__.json`)
+  are refused, as are existing symlink/hard-link targets (no write-through). An empty network is
+  refused, so no empty SVG is produced.
+- Re-exporting the same name is idempotent: same FileId, one manifest entry, objects overwritten
+  by the new sha (old objects are never GC'd).
+
+**Difference from `sa project view`**: `sa project view` refreshes the entity list on the
+**project root page** (a managed write; `--space` is a read-only summary). `sa view` presents a
+**single session**—the portal writes `__cache__/portal/` (derived, rebuildable) and `export`
+writes the Page object area. Different command groups, different write surfaces.
+
 ### Templates, skills and assets
 
 | Command | Purpose |
