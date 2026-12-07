@@ -88,14 +88,6 @@ DEPRECATED_NO_EQUIVALENT = {
     "program bundle": (
         "bundle 迁移包由导出/发布链替代；无等价命令，本入口不转发。"
     ),
-    "report archive": (
-        "报告冷归档被『快照 + GC + 导出』取代：版本闭合点改用快照原语，"
-        "开发源清理不再单设命令；本入口不转发。"
-    ),
-    "report archive --verify": (
-        "开发归档校验随 `report archive` 一并弃用（快照链校验由快照原语/`aw verify` 承担）"
-        "；本入口不转发。"
-    ),
     "render pptx": (
         "PPT 渲染由 deck 链承担：`sa deck build`（DeckPlan/RenderLayout → 原生 PPTX）；本入口不转发。"
     ),
@@ -1363,10 +1355,6 @@ def cmd_report(args) -> int:
         validate_report,
     )
 
-    if args.action == "archive":
-        entry = "report archive --verify" if args.verify else "report archive"
-        return _reject_deprecated(entry)
-
     project = Path(args.project).resolve()
     if args.action == "init":
         if not args.id or not args.title:
@@ -2315,7 +2303,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "session 元类实例：new 按模板实例化，list 列出，show 查看，"
             "cite 引用他人 commit，suspend/resume 生命周期，"
-            "suspend/resume 生命周期，check 引用完整性体检"
+            "check 引用完整性体检"
         ),
     )
     session.add_argument(
@@ -2413,7 +2401,7 @@ def build_parser() -> argparse.ArgumentParser:
             help=(
                 f"{name} 叙事元类实例：new 按模板实例化，list 列出，show 查看，"
                 "cite 引用他人 commit，suspend/resume 生命周期，"
-                "cite-add/cite-remove 修订跨级引用，suspend/resume 生命周期，check 体检"
+                "cite-add/cite-remove 修订跨级引用，check 体检"
             ),
         )
         narrative_cli.add_argument(
@@ -2745,7 +2733,7 @@ def build_parser() -> argparse.ArgumentParser:
     report = sub.add_parser("report", help="独立报告编排：内容映射、叙事、DOCX/HTML/PPT")
     report.add_argument(
         "action",
-        choices=["init", "validate", "document", "build", "register", "status", "archive"],
+        choices=["init", "validate", "document", "build", "register", "status"],
     )
     report.add_argument("project")
     report.add_argument("--id")
@@ -2754,22 +2742,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--from",
         dest="from_source",
         default=None,
-        help="report init 的来源 commit（`<project>@<commit>`；替代旧 archive 来源）",
+        help="report init 的来源 commit（`<project>@<commit>`）",
     )
     report.add_argument("--format", action="append", choices=sorted(["docx", "html", "pptx"]))
     report.add_argument("--preview")
     report.add_argument("--json", action="store_true")
-    report.add_argument("--before", help="归档早于该发布阶段的内容，例如 v1.0")
-    report.add_argument("--apply", action="store_true", help="创建归档并清理源开发产物")
-    report.add_argument(
-        "--preview-retention",
-        choices=["summary", "full", "none"],
-        default="summary",
-        help="旧预览的归档范围；summary 仅保留总览图和 measurements.json",
-    )
-    report.add_argument("--keep-source", action="store_true", help="创建归档但保留旧源文件")
-    report.add_argument("--force", action="store_true", help="替换已存在的同名开发归档")
-    report.add_argument("--verify", action="store_true", help="校验已有开发归档的 manifest 和 ZIP")
     report.set_defaults(func=cmd_report)
 
     output = sub.add_parser("output", help="独立输出登记：DOCX、HTML 和 PPT")

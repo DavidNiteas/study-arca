@@ -118,11 +118,12 @@ files/report/rpt-0001/
 └── artifacts/                # HTML and other derived renders (gitignored)
 ```
 
-- docx/pptx/archive zip are **blobs** in the project root Page object area; the report
+- docx/pptx binaries are **blobs** in the project root Page object area; the report
   manifest records `file_id` + logical name, not a materialized path.
 - `files/outputs/registry.json` is the output registry (text).
-- the `sa report archive` entry point is deprecated; historical report-development
-  archives remain in the `report_archive` module (outside the version chain).
+- Report history is expressed by the project git commit; `sa report archive` is
+  removed. Legacy `files/report/<id>/archives/` and `archive/reports/` directories are
+  kept but no longer written, and are ignored on load.
 
 ## 7. Template skeletons and runtime directories
 

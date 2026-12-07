@@ -197,14 +197,13 @@ edges:      basis (conclusion → evidence, reverse DAG) | contradiction
 - Report workspace: `files/report/rpt-NNNN/`.
   - **Derived** files (`plans/`, `previews/`, HTML under `artifacts/`) are reproducible
     and gitignored.
-  - **Deliverables** (docx/pptx/archive zip) are blobs in the project root Page object
+  - **Deliverables** (docx/pptx binaries) are blobs in the project root Page object
     area; the report manifest records `file_id` + logical name, never a materialized
     path.
 - Report sources use `<project>@<commit>` (`sa report init --from …`); the old
   `kind=archive` source is gone.
-- `sa report build` / `register` / `status` share one report manifest; the
-  `sa report archive` entry point is deprecated, and historical report-development
-  archives remain in the `report_archive` module (outside the version chain).
+- `sa report build` / `register` / `status` share one report manifest; report history
+  is expressed by the project git commit, and `sa report archive` is removed.
 
 ## 13. Write discipline
 

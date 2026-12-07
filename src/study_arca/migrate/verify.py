@@ -377,7 +377,7 @@ def verify_report(
                 )
             )
 
-            report_archives = {
+            preserved_archives = {
                 str(row["file_id"]): str(row["archive"])
                 for row in (project.get("preserved") or [])
                 if row.get("file_id") and row.get("archive")
@@ -403,7 +403,7 @@ def verify_report(
                             or (entry.get("sha256") and entry.get("sha256") in folded_shas)
                         )
                     if not ok:
-                        archive = report_archives.get(str(ref))
+                        archive = preserved_archives.get(str(ref))
                         ok = bool(archive and archive in file_names)
                     if ok and is_folded:
                         folded_alias += 1

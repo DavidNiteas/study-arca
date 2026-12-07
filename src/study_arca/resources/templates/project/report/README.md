@@ -11,7 +11,7 @@
 | `report.docx` | Word（生成物，可选） |
 | `deck.pptx` | PPT（生成物，可选） |
 | `rpt-NNNN/` | 式式独立报告：ReportPlan、来源映射、格式计划、产物和预览 |
-| `archive/reports/rpt-NNNN/`（项目根） | 旧版本冷归档与 manifest；zip 默认不入 Git（`report_archive` 模块，独立于 commit 版本链） |
+| `archive/reports/rpt-NNNN/`（项目根） | 存量旧版本冷归档与 manifest；zip 默认不入 Git。保留但不再写入（报告历史由 commit 表达） |
 
 ## 规则
 
@@ -31,6 +31,6 @@ sa report build <project> --id rpt-0001 --format html
 sa report register <project> --id rpt-0001 --format html
 ```
 
-`sa report archive` 已弃用（调用即报错）。版本由项目 git 的 commit 表达；报告交付物进 Page 对象区。
+`sa report archive` 已删除（无等价命令）。版本由项目 git 的 commit 表达；报告交付物进 Page 对象区。
 
 正式报告由 `sa report` 系列命令生成并登记输出。根目录 `document.json` 等文件保留给旧 `synthesis build`/`render` 快捷路径；PPT 式式构建走 `sa report build --format pptx` 与 `sa deck preview`。

@@ -431,51 +431,53 @@ class ReportV1Tests(SessionWorkspaceTest):
         status = self._git("status", "--porcelain", "--untracked-files=all").stdout
         self.assertNotIn("contact-sheet.png", status)
 
-    def test_archive_zip_goes_to_objects(self):
-        root = reporting.report_dir(self.project_root, self.report_id)
-        artifacts = root / "artifacts"
-        artifacts.mkdir(parents=True, exist_ok=True)
-        (artifacts / "rpt-0001-technical-v0.1.pptx").write_bytes(b"old-v01")
-        (artifacts / "rpt-0001-technical-v1.0.pptx").write_bytes(b"release")
-        from study_arca.report_archive import (
-            create_report_archive,
-            verify_report_archive,
+    def test_legacy_archives_dirs_are_tolerated(self):
+        """存量归档目录保留但不再写入：v1 的 `files/report/<id>/archives/` 与旧项目的
+        `archive/reports/` 都在 load 时被忽略，不报未登记，也不改写既有字节。"""
+        self._write_plan()
+        archives = reporting.report_dir(self.project_root, self.report_id) / "archives"
+        archives.mkdir(parents=True, exist_ok=True)
+        (archives / "pre-v1.0-development.manifest.json").write_text(
+            json.dumps(
+                {"schema": "sa.report-development-archive/1", "files": []},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (archives / "pre-v1.0-development.zip").write_bytes(b"PK\x03\x04legacy-v1")
+
+        status = reporting.report_status(self.project_root)
+        report = next(item for item in status["reports"] if item["id"] == self.report_id)
+        self.assertEqual(report["status"], "ready", report.get("errors"))
+        self.assertEqual(reporting.validate_report(self.project_root, self.report_id), [])
+        with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+            code = main(["project", "check", str(self.project_root)])
+        self.assertEqual(code, 0, out.getvalue() + err.getvalue())
+        self.assertEqual(
+            (archives / "pre-v1.0-development.zip").read_bytes(), b"PK\x03\x04legacy-v1"
         )
 
-        result = create_report_archive(
-            self.project_root,
-            self.report_id,
-            "v1.0",
-            apply=True,
-            keep_source=True,
+        # 旧（非 v1）项目：项目根 `archive/reports/<id>/` 同样被忽略
+        from study_arca.project import new_project
+
+        legacy = new_project(
+            "legacy-archive",
+            "旧归档",
+            root=self.root / "legacy",
+            git=True,
+            workflow="cycle",
+            workspace_type="synthesis",
         )
-        entry = result["archive"]
-        self.assertEqual(entry["storage"], "objects")
-        object_path = (
-            self.project_root
-            / "files"
-            / "objects"
-            / entry["sha256"][:2]
-            / entry["sha256"][2:4]
-            / entry["sha256"]
+        legacy_archive = legacy / "archive" / "reports" / "rpt-0001"
+        legacy_archive.mkdir(parents=True, exist_ok=True)
+        (legacy_archive / "pre-v1.0-development.zip").write_bytes(b"PK\x03\x04legacy-old")
+        legacy_status = reporting.report_status(legacy)
+        self.assertNotEqual(legacy_status["workspace"], "v1")
+        self.assertEqual(legacy_status["reports"], [])
+        self.assertEqual(
+            (legacy_archive / "pre-v1.0-development.zip").read_bytes(),
+            b"PK\x03\x04legacy-old",
         )
-        self.assertTrue(object_path.is_file())
-        relative = object_path.relative_to(self.project_root).as_posix()
-        self.assertEqual(self._git("check-ignore", "-q", relative).returncode, 0, relative)
-        self.assertFalse(
-            (
-                self.project_root
-                / "archive"
-                / "reports"
-                / self.report_id
-                / "pre-v1.0-development.zip"
-            ).exists()
-        )
-        verified = verify_report_archive(self.project_root, self.report_id, "v1.0")
-        self.assertEqual(verified["archive"]["sha256"], entry["sha256"])
-        status = self._git("status", "--porcelain", "--untracked-files=all").stdout
-        self.assertNotIn(".zip", status)
-        self.assertNotIn("files/objects", status)
 
     # -- 登记 --------------------------------------------------------------
 

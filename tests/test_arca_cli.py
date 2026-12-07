@@ -409,8 +409,8 @@ class LegacyEntryTests(CliTestCase):
         self.assertEqual(out, "")
         self.assertIn("语义已消解", err)
 
-    def test_eight_deprecated_entries_hard_fail_with_guidance(self):
-        self.assertEqual(len(DEPRECATED_NO_EQUIVALENT), 8)
+    def test_six_deprecated_entries_hard_fail_with_guidance(self):
+        self.assertEqual(len(DEPRECATED_NO_EQUIVALENT), 6)
         target = str(self.root / "ignored")
         argv_by_entry = {
             "program init": ["program", "init", target],
@@ -418,10 +418,6 @@ class LegacyEntryTests(CliTestCase):
             "program set-distribution": ["program", "set-distribution", target],
             "program clone": ["program", "clone", target],
             "program bundle": ["program", "bundle", target],
-            "report archive": ["report", "archive", target, "--id", "rpt-1", "--before", "v1.0"],
-            "report archive --verify": [
-                "report", "archive", target, "--id", "rpt-1", "--before", "v1.0", "--verify",
-            ],
             "render pptx": ["render", "pptx", target],
         }
         self.assertEqual(set(argv_by_entry), set(DEPRECATED_NO_EQUIVALENT))

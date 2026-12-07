@@ -333,9 +333,9 @@ class AttachGateTests(SessionWorkspaceTest):
         assert "二进制" in str(excinfo.value)
         assert not target.exists()
 
-    def test_report_archive_gate_rejects_binary_in_git_project(self):
-        from study_arca.project import ProjectError, new_project
-        from study_arca.report_archive import create_report_archive
+    def test_report_artifact_plain_write_rejects_binary_in_git_project(self):
+        from study_arca import managed_write
+        from study_arca.project import new_project
 
         proj = new_project(
             "archive-gate",
@@ -345,17 +345,15 @@ class AttachGateTests(SessionWorkspaceTest):
             workflow="cycle",
             workspace_type="synthesis",
         )
-        artifacts = proj / "report" / "rpt-0001" / "artifacts"
-        artifacts.mkdir(parents=True)
-        (artifacts / "rpt-0001-technical-v0.1.pptx").write_bytes(b"old-v01")
-        (artifacts / "rpt-0001-technical-v1.0.pptx").write_bytes(b"release")
-        with pytest.raises(ProjectError) as excinfo:
-            create_report_archive(proj, "rpt-0001", "v1.0", apply=True)
+        relative = "report/rpt-0001/artifacts/rpt-0001-technical-v0.1.pptx"
+        with pytest.raises(managed_write.ManagedWriteError) as excinfo:
+            managed_write.guard_plain_write(
+                proj, relative, "rpt-0001-technical-v0.1.pptx", b"old-v01"
+            )
         assert "二进制" in str(excinfo.value)
-        archive_zip = (
-            proj / "archive" / "reports" / "rpt-0001" / "pre-v1.0-development.zip"
-        )
-        assert not archive_zip.exists()
+        assert not (
+            proj / "report" / "rpt-0001" / "artifacts" / "rpt-0001-technical-v0.1.pptx"
+        ).exists()
 
     def test_reporting_material_source_reads_blob_object(self):
         from study_arca import reporting
