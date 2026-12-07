@@ -162,6 +162,23 @@ class HookTests(SessionWorkspaceTest):
         result = self._commit("caller pythonpath", env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_crlf_large_text_registered_is_not_rejected_by_hook(self):
+        from study_arca import large_text as LT
+
+        payload = (b"x" * 80 + b"\r\n") * ((1 << 20) // 82 + 2)
+        source = self._write("crlf-big.md", payload)
+        LT.register(
+            source,
+            reason="M4 行尾一致性回归",
+            project=self.project_root,
+            sha256=__import__("hashlib").sha256(payload).hexdigest(),
+            size=len(payload),
+        )
+        self._stage("crlf-big.md")
+        self._stage(".arca/large-text.json")
+        result = self._commit("crlf big text")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_missing_interpreter_fails_closed(self):
         self._write("notes.md", b"text\n")
         self._stage("notes.md")

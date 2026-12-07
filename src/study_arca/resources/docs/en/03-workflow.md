@@ -1,200 +1,166 @@
 # 03 · Workflow
 
-This page describes the daily loop: five work domains, how to read the state of a
-project you did not create, the full command surface, and the checks that close a
-round.
+This chapter gives the **five-domain loop** (what to produce at each step and where it
+lands) and the command surface grouped by purpose.
 
-## 1. The five domains
+## 1. Five-domain loop
 
-| Domain | Question | Main records | Usual commands |
-|---|---|---|---|
-| scoping | what are we answering, for whom, by when? | topic session, brief | `session new`, `write-body`, `attach` |
-| survey | what is known, and where is it? | `{#survey}`, source nodes | `input add`, `source`, `network add-node` |
-| analysis | what follows from the evidence? | `{#conclusions}`, structured/dispute nodes | `network link`, `network trace`, `research-ir` |
-| discussion | who disagrees, and why? | child sessions, `{#participants}`, gap nodes | `session new --parent`, `network add-node` |
-| presentation | what should this audience see? | view session, report, output registry | `vtl-view`, `report`, `deck` |
-
-## 2. Before you write: read the current state
-
-Read in this order; do not infer state from the number of sessions alone.
-
-1. **Project record** — `record.json`: `legacy`, `legacy_status`, current lifecycle.
-   Has the project been closed?
-2. **Latest round** — the `{#progress}` of the most recent task session, or its
-   latest slice. What was explicitly left open?
-3. **Entity state** — `session list`, `project view`, `project coverage`. Many
-   `active` sessions are historical carriers, not a to-do list.
-
-```powershell
-sa project list <space>
-sa project view <project>        # managed write: refreshes the project root page
-sa session list <project>
-sa session show <session>
-sa session versions <session>
-sa network show <session>
-sa network lint <session>
-sa network trace <session> --node <node>
-sa project coverage <project>
-```
-
-`session show` returns the card, part locations, archive versions, lifecycle, and
-drift warnings. `network show` returns counts by node type and edge relation;
-`network lint` separates structural errors from open contradictions.
-
-## 3. Scoping
-
-Create a topic session and write purpose, reader, question, scope, cut-off date, and
-acceptance criteria into the body. If the owner stated a decision verbatim, freeze
-it as attached material instead of paraphrasing.
-
-```powershell
-sa session new <project> --template stp-topic --title "Demo question" --slug demo-question
-sa session attach <session> .\demo-brief.md --as demo-brief.md
-sa session write-body <session> --file .\body.md --body-part body
-```
-
-An unapproved draft does not start a formal round. The owner keeps the goal and the
-final decision; restate your understanding before asking high-impact questions.
-
-## 4. Survey
-
-Survey work produces a `{#survey}` paragraph, source nodes, and attached bytes.
-
-```powershell
-sa input add <project> --file .\demo-input.md --role context --authority contextual
-sa source <project> --title "Demo source" --locator "https://example.invalid/demo" --grade E2
-sa network add-node <session> --type source --label "Demo source" --props-file .\props.json
-sa session attach <session> .\demo-source.pdf --as demo-source.pdf
-```
-
-- `input add` registers owner material. `--role` ∈ `constraint|context|evidence|
-  hypothesis|work_record`; `--authority` ∈ `binding|contextual|first_person`;
-  `--verification` ∈ `document_supported|externally_verified|self_reported|unknown`.
-- `source` creates a source envelope. `--grade` is `E1`–`E4`; `--batch` accepts a
-  JSON array or `{"sources": [...]}`.
-- The path is fixed: capture → bytes with sha256 → survey paragraph → source node →
-  `basis` edge. Skipping a step leaves a conclusion without a support closure.
-
-## 5. Analysis
-
-Conclusions go into `{#conclusions}` and `structured` nodes; conflicts become
-`dispute` nodes plus `contradiction` edges; support becomes `basis` edges from
-conclusion to evidence.
-
-```powershell
-sa network add-node <session> --type structured --label "Demo conclusion" --id n-demo-conclusion
-sa network add-node <session> --type dispute --label "Demo conflict" --id n-demo-conflict
-sa network link <session> --rel basis --from-node n-demo-conclusion --to-node n-demo-source
-sa network link <session> --rel contradiction --from-node n-demo-conflict --to-node n-demo-conclusion
-sa network trace <session> --node n-demo-conclusion
-```
-
-- `trace` walks the support chain; a missing link is a real gap.
-- `retract` withdraws a node without deleting it; slices exclude it.
-- `sa research-ir build|validate|snapshot <project>` creates and freezes the
-  structured reasoning intermediate; `--check-sources` also verifies hashes.
-- Quality still depends on evidence grade, consistent definitions, counter-evidence,
-  recomputation, and explicit argument bridges; machine checks do not cover those.
-
-## 6. Discussion
-
-A discussion is a child session. Keep the roster in `{#participants}`, one utterance
-per entry, and do not merge two speakers. A position that did not converge stays in
-the body; the tension becomes a `dispute` or `gap` node.
-
-```powershell
-sa session new <project> --parent <topic-session> --template stp-topic-interactive `
-  --title "Demo discussion" --slug demo-discussion
-sa network add-node <topic-session> --type gap --label "Demo open gap"
-```
-
-A section is a narrative holder, not a "minutes tag": create one when several
-sessions must be read together, then cite them with `cite-add`. Do not add a feature
-tag to a section.
-
-## 7. Presentation
-
-A view is a re-composition for a specific audience. State the goal, audience,
-one-sentence message, must-see points, and what is deliberately not disclosed.
-
-```powershell
-sa session new <project> --template vtl-view --title "Demo view" --slug demo-view
-sa network init <view>
-sa session cite <view> --from <analysis-session> --version v1
-sa session write-body <view> --file .\view-definition.md --body-part view-definition
-sa session write-body <view> --file .\view-outputs.md --body-part view-outputs
-sa session archive <view> --note "Demo release"
-```
-
-Rendering paths are covered in the command table below. Freeze content before design;
-fix content in analysis and visual problems in presentation. Always look at the
-rendered pages; measurements do not replace reading the images.
-
-## 8. Command surface by purpose
-
-All 34 subcommands, grouped. A group is a working area, not a permission boundary.
-
-| Group | Commands | Use |
+| Domain | Produce | Location |
 |---|---|---|
-| containers | `arca init`; `space create` | root container and shelf |
-| projects | `project new/list/index/view/check/coverage/reconcile` | create, list, refresh, inspect, reconcile |
-| templates | `template register/list` | register and list session templates |
-| deprecated | `new` | forwards to `project new`; do not use in new scripts |
-| sessions | `session new/add-component/list/show/archive/versions/cite/suspend/resume/check/attach/write-body` | business session lifecycle |
-| narrative | `section`, `chapter`, `book` | same lifecycle plus `cite-add` / `cite-remove` |
-| networks | `network init/add-node/link/retract/show/lint/trace/fork` | reasoning network |
-| inputs | `input add`; `source` | owner material and source envelopes |
-| cross-refs | `ref add/check/verify` | cross-workspace references and copies |
-| checks | `lint`; `status` | evidence checks and project counts |
-| loop | `cycle init/capture/apply/status/lint` | research cycle for stock projects |
-| synthesis | `synthesis init/validate/status/apply/snapshot/alignment/decision/build` | review, design, alignment, baseline |
-| IR | `research-ir build/validate/snapshot` | structured reasoning intermediate |
-| render | `render build/html/docx/pptx` | document model and render paths |
-| reports | `report init/validate/document/build/register/status` | report orchestration |
-| outputs | `output init/apply/status/lint` | output registry |
-| decks | `deck convert/validate/build/preview` | plans, layouts, PPTX, preview |
-| DOCX/HTML | `document`, `experience` (convert/validate/build) | format-specific flows |
-| packing | `pack` | explicit zip of one version into `publish/packed/` |
-| operations | `doctor`; `selftest`; `agent init`; `skill inject`; `docs export` | health, skills, docs |
-| local | `dialect init/status/import/promote` | local vocabulary |
-| Program | `program` | stock Program index; most subactions are retired |
-| work items | `work new/list/status` | project-local work items in stock projects |
-| import | `migrate verify/fold/repair-aliases` | post-import checks |
+| Framing | question, audience, scope, deadline, acceptance; principal investigator approval | topic session body and materials |
+| Survey | search paths, source registry, raw materials | `{#survey}` + `source` nodes + `files/` (blobs in objects) |
+| Analysis | conclusions, evidence, conflicts, gaps | `{#conclusions}` + `structured`/`dispute`/`gap` nodes + `basis`/`contradiction` edges |
+| Discussion | multi-party transcripts, feedback handling | child session (`{#participants}`) or `{#progress}` |
+| Presentation | view definition, output formats, versioned material | `view-` session + `sa report` / `sa deck` |
 
-## 9. A complete small round
+The loop is not a pipeline: discussion can send work back to analysis, gaps become the
+next round's questions, and presentation can send work back to content. Every step must
+land in records, and `git commit` turns the current state into a version.
+
+## 2. Command surface
+
+All commands are `sa <group> <action>`; `sa --version` prints the version,
+`sa <group> --help` prints parameters.
+
+### Containers and start
+
+| Command | Purpose |
+|---|---|
+| `sa arca init <dir> [--name] [--space <short>]` | create arca (pure container; `--space` creates the first Space) |
+| `sa space create <arca> --name <short>` | create a Space and register the member |
+| `sa project new <space> --title --slug` | create a project (root page + `record.json` + `.git` baseline) |
+| `sa project list <space>` | list projects (with structure errors/orphans) |
+| `sa project view <project>` / `--space <space>` | project entity list (managed write) / read-only Space summary |
+| `sa project check <project>` | project health check |
+| `sa project coverage <project>` | coverage matrix: sessions claimed by narrative layers |
+| `sa project reconcile <project> [--apply]` | page body reconciliation |
+| `sa project large-text <path> --reason "…"` | register text above the threshold |
+| `sa project index <space>` | refresh the Space root registration block |
+| `sa verify <project>` | version-chain inspection: text/blob separation + object integrity + project check |
+
+### Content (four entity levels)
+
+| Command | Purpose |
+|---|---|
+| `sa session new <project> --template … --title --slug [--parent]` | create a session |
+| `sa section new` / `sa chapter new` / `sa book new` | create narrative entities |
+| `sa session add-component <session> --template cmp-materials …` | attach a component (material library) |
+| `sa session write-body <ref> --file <md> [--body-part] [--stdin]` | write a body part |
+| `sa session attach <ref> <file> [--as] [--page]` | mount a material (blobs go to objects) |
+| `sa session list <project>` / `show` / `check` | list / show / single-entity check |
+| `sa session suspend` / `resume <ref> --note` | suspend / resume |
+| `sa session cite <target> --from <project>@<commit> [--node]` | cite a commit's nodes |
+| `sa session cite <target> --verify` | verify citation records (`ok/drifted/broken`) |
+| `sa file restore <project> --page <id> --file <id> --input <bytes>` | restore an object from declared bytes |
+
+(`section` / `chapter` / `book` also have `cite-add` / `cite-remove` and `--cite <kind>:<id>`.)
+
+### Networks and structure
+
+| Command | Purpose |
+|---|---|
+| `sa network init <ref>` | create an empty network (required before linking/cite) |
+| `sa network add-node <ref> --type … --label … [--props|--props-file] [--refs]` | add a node |
+| `sa network link <ref> --rel basis\|contradiction --from-node --to-node` | add an edge |
+| `sa network retract <ref> --node` | retract a node (mark only) |
+| `sa network show` / `lint` / `trace` | counts / structural check / evidence walk |
+| `sa network fork <target> --from <source> --node [--deepcopy]` | copy a node; default ref, `--deepcopy` copies bytes |
+
+### Checks and status
+
+| Command | Purpose |
+|---|---|
+| `sa network lint` / `sa session check` / `sa project check` | structure / entity / project checks |
+| `sa verify <project>` | text/blob separation + object integrity + project check |
+| `sa lint <project>` | legacy evidence/citation checks (`--strict` makes warnings non-zero) |
+| `sa status <project>` | count summary |
+| `sa doctor` / `sa selftest` | environment check / self test |
+
+### Presentation and output
+
+| Command | Purpose |
+|---|---|
+| `sa report init <project> --id rpt-0001 --title … [--from <project>@<commit>]` | create a report (optional commit source) |
+| `sa report validate` / `document` / `build` / `register` / `status` | report chain |
+| `sa deck convert` / `validate` / `build` / `preview` | native PPTX chain |
+| `sa document convert` / `validate` / `build` | Markdown/Document → DOCX / HTML |
+| `sa experience convert` / `validate` / `build` | experience outputs |
+| `sa render build\|html\|docx\|pptx <project>` | render directly from Markdown |
+| `sa output init` / `apply` / `status` / `lint` | output registry |
+| `sa pack <project> --version <v>` | pack into `publish/packed/` |
+
+### Templates, skills and assets
+
+| Command | Purpose |
+|---|---|
+| `sa template register <target> --file <json> [--level project\|arca] [--force]` | register a template |
+| `sa template list <target>` | list registered templates |
+| `sa agent init [--target] [--force]` | inject packaged agent skills |
+| `sa skill inject <name> [--from] [--target] [--all-workspaces]` | inject any packaged skill |
+| `sa docs export <dest> [--lang all\|en] [--force]` | export docs |
+| `sa dialect init` / `status` / `import` / `promote` | local vocabulary |
+
+### Legacy workspaces
+
+| Command | Purpose |
+|---|---|
+| `sa cycle init` / `capture` / `apply` / `status` / `lint` | research-loop records |
+| `sa synthesis init` / `apply` / `alignment` / `decision` / `snapshot` / `build` … | retrospective-alignment-decision |
+| `sa work new` / `list` / `status` | work items |
+| `sa input add <project> --file` | record principal-investigator material |
+| `sa source <project> [--batch] …` | source registry (E1–E4) |
+| `sa ref add` / `check` / `verify` | cross-workspace reference materialization |
+| `sa research-ir build` / `validate` / `snapshot` | research IR |
+| `sa migrate verify` / `fold` / `repair-aliases` | migration verify / preserved fold / alias repair |
+
+## 3. Daily loop
 
 ```powershell
-sa session new <project> --template stp-task-survey-material --title "Demo round" --slug demo-round
-sa network init <round>
-sa session attach <round> .\demo-source.pdf --as demo-source.pdf
-sa network add-node <round> --type source --label "Demo source" --props-file .\props.json
-sa network add-node <round> --type structured --label "Demo finding" --id n-demo-finding
-sa network link <round> --rel basis --from-node n-demo-finding --to-node n-demo-source
-sa session write-body <round> --file .\conclusions.md --body-part conclusions
-sa session check <round>
-sa session archive <round> --part conclusions --note "Demo partial release"
+# 1) inspect state (read-only)
+sa session list .\demo-arca\research\p-20261130-demo-project
+sa network show <session>; git -C <project> log --oneline
+
+# 2) open a sub-question (write)
+sa session new <project> --parent <round task> --template stp-topic `
+  --title "Demo sub-question" --slug demo-subquestion
+sa network init <sub-session>
+sa session write-body <sub-session> --file goal.md --body-part goal
+
+# 3) evidence: register source + attach material + link
+sa session attach <sub-session> .\demo-source.pdf --as demo-source.pdf
+sa network add-node <sub-session> --type source --label "Demo source"
+sa network add-node <sub-session> --type structured --label "Demo conclusion"
+sa network link <sub-session> --rel basis --from-node <conclusion> --to-node <evidence>
+
+# 4) close: check → commit (version)
+sa session check <sub-session>
+sa network lint <sub-session>
+git -C <project> add -A; git -C <project> commit -m "round conclusions"
+
+# 5) deliver: cite into a view or report
+sa session cite <view session> --from <project-id>@<commit>
+sa report status <project>
 ```
 
-`--part conclusions` publishes only that slice. The session stays active and the
-slice is immediately citable with `--version v1`.
+## 4. Check order (smallest to largest)
 
-## 10. Checks and completion
-
-```powershell
-sa session check <session>     # card, hashes, parts, cites, network, template drift, archive chain
-sa network lint <session>      # structural errors; open contradictions are reported
-sa project check <project>     # project-level check
-sa project reconcile <project> # page-baseline drift; add --apply to endorse current pages
-sa lint <project>              # stock projects only
+```text
+sa network lint <session>     # structure: broken edges, open contradictions
+sa session check <session>    # entity: card/manifest/parts/cites/template/features
+sa project check <project>    # project: all entities + Space model
+sa verify <project>           # text/blob separation + object integrity + project check
+sa lint <project>             # legacy projects only: evidence and citations
 ```
 
-A check pass is a machine statement. It does not prove the evidence is strong, the
-definitions are consistent, or the argument is sound.
+Exit codes: `0` pass; `1` failure or deprecated entry; `2` semantic refusal (valid
+arguments but not allowed in this state, e.g. unregistered template, missing network).
 
-## 11. Delivery boundaries
+## 5. Boundaries
 
-- Archive ≠ publish ≠ package. `session archive` declares a slice usable;
-  `publish/` holds external deliverables; `sa pack` creates a zip only when the
-  owner asks.
-- Do not send, push, or package automatically; remote sync is an explicit decision.
-- Keep generated outputs bound to a frozen snapshot or archive version.
+- Write only through the CLI; hand-editing managed JSON shows up in checks.
+- **Versions use git**: `git commit` is a version; there are no `sa versions` or
+  `sa * archive` commands.
+- `sa pack`, remote sync and push never happen automatically.
+- Most `sa program` actions are deprecated and print guidance; use `sa arca init` /
+  `sa space create`.
+- Passing machine checks is not professional review.

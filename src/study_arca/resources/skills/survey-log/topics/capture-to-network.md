@@ -25,8 +25,8 @@ edges:
 
 - **source 节点只持坐标**：`refs` 可指 `url` / `file`（file 值必须是本 session 子树内
   File 的 sha256）；没有可引用坐标时用 `props` 记来源 id + 路径（迁移项目常见）。
-- **结论节点挂 `props.part`**：部分归档按 `part` 选节点；结论切片要包含依据链，
-  `publish --part conclusions` 会自动带 basis 闭包。
+- **结论节点挂 `props.part`**：便于报告与阅读定位；cite 引用的是 commit 的节点集合，
+  不再有按 `part` 的切片选择。
 - **一次推理操作 = 一个节点或一条边**：不要建「大节点」再事后拆。
 
 ## 冲突与缺口

@@ -91,6 +91,37 @@ def test_gitignore_merge_preserves_user_lines_and_is_idempotent(tmp_path):
     assert (root / ".gitignore").read_bytes() == before
 
 
+def test_ensure_git_disables_eol_conversion_under_global_autocrlf(tmp_path, monkeypatch):
+    root = _seed_project(tmp_path)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.autocrlf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
+
+    report = VC.ensure_project_git(root, message="init")
+
+    assert report["gitattributes_added"] == [VC.GITATTRIBUTES_RULE]
+    assert _git(root, "config", "--local", "--get", "core.autocrlf").stdout.strip() == "false"
+    attributes = (root / VC.GITATTRIBUTES_NAME).read_text(encoding="utf-8")
+    assert VC.GITATTRIBUTES_RULE in attributes
+    assert "gitattributes" in _git(root, "ls-files").stdout
+    assert _git(root, "status", "--porcelain").stdout.strip() == ""
+
+
+def test_gitattributes_merge_preserves_user_lines_and_is_idempotent(tmp_path):
+    root = _seed_project(tmp_path)
+    (root / VC.GITATTRIBUTES_NAME).write_text("*.md text\n", encoding="utf-8")
+
+    added = VC.ensure_gitattributes(root)
+    text = (root / VC.GITATTRIBUTES_NAME).read_text(encoding="utf-8")
+
+    assert added == (VC.GITATTRIBUTES_RULE,)
+    assert text.startswith("*.md text\n")
+    assert VC.GITATTRIBUTES_RULE in text
+    before = (root / VC.GITATTRIBUTES_NAME).read_bytes()
+    assert VC.ensure_gitattributes(root) == ()
+    assert (root / VC.GITATTRIBUTES_NAME).read_bytes() == before
+
+
 def test_guard_rejects_blob_in_v1_dir_without_git(tmp_path):
     """P2-1：目录含 record.json（必将 git 化）即拒绝 blob，即使此刻没有 .git。"""
     import pytest as _pytest

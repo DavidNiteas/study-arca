@@ -1,200 +1,168 @@
-# 04 · Importing an old-format workspace
+# 04 · Migration
 
-This page is about bringing an existing **old-format workspace** (also called a
-**source workspace**) into an arca Space. It covers what the import preserves, how
-to read the import result, and the three `sa migrate` post-import commands.
+A **source workspace** is a legacy workspace from before the migration. This chapter
+covers detection, import, verification, folding, and entering the git version chain.
 
-## 1. What counts as a source workspace
+Migration is **one-way**: the source is read-only, the target Space is append-only.
 
-A source workspace is a directory with these markers:
+## 1. What can be imported
 
-- `project.json` at the root (the older project descriptor, not a `record.json` card);
-- `research/cycle.json` for a research workspace, or `work-model/model.json` plus
-  `synthesis/` for a synthesis workspace;
-- working directories such as `brief/`, `analysis/`, `search/`, `report/`,
-  `outputs/`, `references/`, `publish/`, and `dialect/`;
-- material files with hashes recorded in sidecar JSON.
+| Form | Detection | Result |
+|---|---|---|
+| Legacy research workspace | `research/cycle.json`; `project.json` has no `sa.workspace/1` schema | project + topic/task sessions + claim records + material library + preserved package |
+| Legacy synthesis workspace | `project.json` has `sa.workspace/1` (`workspace_type` e.g. `synthesis`) | project + retrospective rounds/questions/alignment/decisions/snapshots + work model + report chain |
+| Other | has `project.json` but matches neither | generic import (few records, mostly preserved bytes) |
 
-If the directory already has an `arca.json` and Space pages, it is not a source
-workspace; use the normal `sa project new` path instead.
+Three kinds of source content take three paths:
 
-## 2. What the import preserves
+- **Records** (JSON entries) → entities, body payloads and network nodes;
+- **Semantic documents** (Markdown/structures under brief/analysis/synthesis) → project
+  material library;
+- **Raw byte trees** (report/deliverables/publish/notes/governance/old output fragments)
+  → preserved package (bytes only, no semantic interpretation).
 
-The import maps a source workspace onto the current model. It preserves:
+## 2. Flow
 
-| Source content | Destination |
-|---|---|
-| project identity and status | `record.json` (`sa.project/1`) with `legacy: true` and `legacy_status` |
-| questions, rounds, actions, discussions | topic and task sessions, with parent/child containment |
-| material bytes | `files/` plus `manifest.json` plus `material` / `source` network nodes |
-| narrative documents | material library component under the project |
-| references between projects | materialized copies under `references/` |
-| source trees that cannot be mapped | preserved zip plus manifest (`sa.preserved-tree/1`) |
-| old IDs | alias entries (`sa.legacy-alias/1`) in `files/legacy-aliases.json` |
-
-The import never rewrites source bytes; every mapped byte keeps its sha256. When
-semantics have no machine representation, the report records the degradation and the
-bytes stay in a preserved tree; some relations stay readable but not queryable.
-
-## 3. Identity and aliases
-
-Old IDs are not copied into entity cards; cards reject unknown fields. Instead, the
-project keeps a lookup table:
-
-```json
-{
-  "schema": "sa.legacy-alias/1",
-  "project_id": "p-<YYYYMMDD>-demo-project",
-  "aliases": [
-    {
-      "domain": "sources",
-      "legacy_id": "demo-0001",
-      "new_ref": "file_01M8X48TFEAJQR1796BS24Q7TF"
-    }
-  ]
-}
+```text
+scan (enumerate + hash only)
+  → plan (groups + destinations + confidence; human review)
+    → apply (create entities, attach materials, register aliases, build preserved package)
+      → verify (manifest / identity / business / bytes)
+        → fold (optional: move preserved bytes to external fixtures, record fold state)
+          → git adoption (M4: objects in place + baseline commit + integrity report)
 ```
 
-- The key is `domain` plus `legacy_id`; one prefix can appear in two domains.
-- The table is append-only. Registering the same pair with the same `new_ref` is an
-  idempotent no-op; registering a different `new_ref` is a conflict.
-- Resolution goes through this table. Never guess a mapping from a directory name.
+The first three stages are library APIs (`study_arca.migrate`); the last two are CLI.
+The split exists because the plan needs human review.
 
-## 4. Import pipeline stages
-
-The import has four stages:
-
-1. **scan** — read-only enumeration of project identity, files, hashes, and
-   record-level content; produces a snapshot JSON.
-2. **plan** — turns the snapshot into a reviewable plan (`sa.migration-plan/1`)
-   with groups, templates, confidence, rationale, and known degradations.
-3. **apply** — executes the plan into the target Space and produces a migration
-   report (`sa.migration-report/1`) of what was created, attached, aliased,
-   degraded, or left at low confidence.
-4. **verify** — re-checks the report and target Space across four layers.
-
-The scan, plan, and apply stages are provided by the `study_arca.migrate` package.
-`sa migrate` exposes only the **post-import** actions (verify, fold,
-repair-aliases); it does not scan or import by itself.
+## 3. scan → plan → apply (Python API)
 
 ```python
-from study_arca import refs
-from study_arca.migrate import apply, plan, scan
+from pathlib import Path
 
-snapshot = scan(source)  # read-only; source is the parent of the workspace dirs
-scheme = plan(snapshot)                 # groups, confidence, rationale
-result = apply(scheme, source, refs.resolve_space(r".\demo-arca\research"))
+from study_arca.migrate import apply, plan, scan
+from study_arca import refs
+
+source = Path(r"D:\demo\source-workspace")     # parent of workspaces (one per child)
+target = Path(r"D:\demo\arca\research")        # target Space (must have .wiki/space.json)
+
+snapshot = scan(source)                        # read-only: paths + sha256 + records
+print(snapshot["totals"])                      # projects / files / bytes / records
+
+scheme = plan(snapshot)                        # grouping plan
+Path("plan.json").write_text(scheme.to_json(), encoding="utf-8")
+
+space = refs.resolve_space(str(target))
+result = apply(scheme, source, space)          # write, returns a migration report
+Path("report.json").write_text(result.to_json(), encoding="utf-8")
 ```
 
-`scan` and `plan` accept `project_ids=...`; `apply` accepts `include_preserved=False`
-for a semantic-only trial. A second `apply` is idempotent: it reuses existing
-entities and only appends aliases.
+Notes:
 
-## 5. `sa migrate verify`
+- `scan(root, project_ids=None)` reads only; `project_ids` limits the scan.
+- `plan(...)` produces `groups[]`, `preserved[]`, `documents[]`, `low_confidence[]`,
+  `degradations[]` and `coverage` (total / covered / low-confidence must add up).
+- `apply(plan, source_root, space, include_preserved=True)` writes. `include_preserved=False`
+  skips large preserved packaging for a trial run; skipped records are counted separately
+  in `records_excluded_preserved`.
+- Idempotent: a second `apply` creates no duplicate entities (`entities_created=0`);
+  aliases are append-only.
+- Interrupted work can resume; existing entities are deduplicated by alias and location.
+- The report totals include `totals.version_chain` (blobs / object bytes / large-text
+  registrations / rejected; `rejected=0` means no gate rejection).
 
-Verify a migration report without writing anything:
+## 4. Verify: `sa migrate verify`
 
 ```powershell
-sa migrate verify .\demo-migration-report.json
-sa migrate verify .\demo-migration-report.json --sample 10 --fixtures .\demo-fixtures --json
+sa migrate verify .\report.json --fixtures .\source-workspace --sample 5
 ```
 
 Four layers:
 
-| Layer | What it checks |
+| Layer | Checks |
 |---|---|
-| L0 | inventory: every entity listed in the report exists in the physical tree |
-| L1 | identity: project identity, entity IDs, alias mappings |
-| L2 | business: parts, attachments, preserved trees, and reconciliation totals |
-| L3 | bytes: preserved zip sha256 plus manifest samples; material bytes compared with `path_on_disk` |
+| L0 manifest | declared file/record counts match the source |
+| L1 identity | project/entity ids and aliases resolve (old id → new reference) |
+| L2 business | parent chains, body payloads, network nodes/edges match the plan |
+| L3 bytes | preserved package and material bytes match sha256 (`--sample` controls sampling) |
 
-- `--sample N` sets entries sampled per preserved tree (default 5); `--fixtures`
-  points at the external fixture root.
-- If the source tree is gone, that sample is `skipped`, not failed; `--json` prints
-  only the machine receipt.
+`--fixtures` points at the source root (anchor for L3 and fold registration). Exit code
+is 0 only when all layers pass.
 
-## 6. `sa migrate fold`
+## 5. Fold/restore: `sa migrate fold`
 
-A preserved tree is original-byte insurance during and after import. Keeping every
-zip inside the Space is expensive, so it can be folded out to an external fixture
-store:
+Preserved bytes can be large. Folding moves them into external fixtures and records the
+fold state; restoring reads them back from the source.
 
 ```powershell
-sa migrate fold <space> --report .\demo-migration-report.json --fixtures .\demo-fixtures --dry-run
-sa migrate fold <space> --report .\demo-migration-report.json --fixtures .\demo-fixtures
+sa migrate fold .\demo-arca\research --fixtures .\source-workspace --dry-run
+sa migrate fold .\demo-arca\research --fixtures .\source-workspace
+sa migrate fold .\demo-arca\research --fixtures .\source-workspace --restore
 ```
 
-- It removes the managed `preserved-*.zip` and `preserved-*.manifest.json` bytes and
-  File records, but keeps the preserved entity, alias mapping, and report entry.
-  The ledger `files/preserved-folded.json` (`sa.preserved-fold/1`) becomes the sole
-  authority for the folded state.
-- `--project <id>` limits the action (repeatable); `--dry-run` lists without writing.
-  An already folded, consistent tree means zero actions.
+- `--dry-run` lists actions without writing.
+- After folding, the project sidecar records `sa.preserved-fold/1`: which tree, which
+  package, sha256.
+- `--restore` refills bytes from `--fixtures` and clears the fold record.
+- `--report <report.json>` marks `folded=true` by `group_id`.
+- `--project <id>` limits processing.
 
-Restore the bytes deterministically:
+## 6. Alias repair: `sa migrate repair-aliases`
+
+After a second import or fold/restore, preserved aliases may point at stale file ids.
+Repair aligns them with the current preserved tree by domain:
 
 ```powershell
-sa migrate fold <space> --fixtures .\demo-fixtures --restore
+sa migrate repair-aliases .\demo-arca\research --dry-run
+sa migrate repair-aliases .\demo-arca\research --project demo-project
 ```
 
-`--restore` rebuilds the zips from fixtures, verifies the sha256, and only then
-removes the fold ledger. A mismatch keeps the ledger and is reported; bad bytes are
-never silently accepted. Successful restore updates alias `new_ref` when the hash
-matches.
+`--json` prints only the machine-readable list.
 
-## 7. `sa migrate repair-aliases`
+## 7. After import: git adoption and blob placement (M4)
 
-After a second apply, a preserved alias can point at a file ID that no longer
-exists. Repair maps the dangling alias onto the domain-named preserved tree:
+After apply, the project is not yet a git repository and legacy blobs are still
+materialized. M4 completes adoption:
 
-```powershell
-sa migrate repair-aliases <space> --fixtures .\demo-fixtures --dry-run
-sa migrate repair-aliases <space> --fixtures .\demo-fixtures
-sa migrate repair-aliases <project> --fixtures .\demo-fixtures --project <project-id>
-```
+1. remove empty legacy `archive{}` fields (non-empty ones are reported, not deleted) and
+   update manifest sha/size;
+2. stream manifest-declared blobs into the Page object area, set `storage=objects`, and
+   delete materialized copies;
+3. register text above the threshold in `.arca/large-text.json`;
+4. `ensure_project_git`: write `.gitignore` / `.gitattributes`, install hooks, make a
+   baseline commit;
+5. `sa verify` gate: text/blob separation, object integrity, `integrity=complete`.
 
-- The target may be a Space or a single project; `--project` filters (repeatable).
-- `--dry-run` lists actions without writing. Only the mapping fields `domain`,
-  `legacy_id`, `new_ref`, and `kind` change; history is not rewritten.
+Objects are gitignored; text and manifests enter git.
 
-## 8. Reading an imported project
+## 8. Reading the migration report
 
-An imported project often has a network with zero edges. Do not walk `basis`; use
-alias → manifest → bytes. The path is read-only:
+The report is an **honest record** of apply (`sa.migration-report/1`), not the plan:
 
-1. Look up the old ID in `<project>/files/legacy-aliases.json` by `domain` plus
-   `legacy_id`; take `new_ref` (a file ID).
-2. Look up that file ID in the page's `files/manifest.json`; take `path` and `sha256`.
-3. Read the physical file and compare its sha256 with the manifest.
+1. `projects[].reconciliation`: totals / covered / excluded preserved / closure, plus
+   created entities, appends, materials, documents, aliases; non-empty `unmapped` means
+   records did not land.
+2. `projects[].low_confidence`: unresolved ownership/references; a human must decide.
+3. `degradations[]`: structured information that was downgraded, with reasons.
+4. `projects[].materials` / `documents` / `preserved`: byte locations and
+   `path_on_disk`.
 
-Example shape:
+## 9. Discipline
 
-```text
-demo-0001
-  -> legacy-aliases.json (domain=sources): new_ref = file_01M8...
-  -> manifest.json: path = demo-0001-extracted.md, sha256 = a4c3...
-  -> files/demo-0001-extracted.md: bytes match
-```
+- **Source read-only**: scan/apply never modify the source.
+- **Target append-only**: do not overwrite existing projects; rely on idempotency.
+- **Small first**: trial with `project_ids=[...]` or `include_preserved=False`.
+- **Review the plan**: `groups[]` and `low_confidence[]` are for humans.
+- Migration is not data laundering: keep old expression habits; record degradations.
+- Versions come from the target project's git commits; migration creates no
+  archive/release entities.
 
-If traceability is required, add new `basis` or `contradiction` edges to the
-network. Do not rewrite migrated bytes; append new nodes and edges instead.
+## 10. FAQ
 
-## 9. Verifying an import
-
-```powershell
-sa migrate verify .\demo-migration-report.json --json
-sa project check <project>; sa session check <session>; sa network lint <session>
-sa project view <project>; sa project coverage <project>
-```
-
-A migrated project with `archive.versions = []` has no release slice yet. Record the
-historical deliverable by its manifest `file_id` and `sha256`, not by an invented
-version number; a later release slice starts at `v1`.
-
-## 10. What to do after import
-
-1. Run `migrate verify`; fix real failures only. A skipped L3 sample is not a failure.
-2. Run `project check` and `session check`; fix errors through the CLI, not by editing JSON.
-3. Read the latest round's `{#progress}` and unfinished items before new sessions.
-4. Fold preserved trees only after verification; keep the fixture store backed up.
-5. Continue in new sessions; archive or fork instead of changing historical bytes.
+| Symptom | Fix |
+|---|---|
+| `scan` says fixture root missing | Point at the parent containing workspace children |
+| `coverage.complete=false` | Some records are neither grouped nor low-confidence |
+| Non-empty `unmapped` | Some old ids did not land; inspect `low_confidence` |
+| Preserved package too large | Use `include_preserved=False` first, fold bytes separately |
+| Alias does not resolve | Run `sa migrate repair-aliases --dry-run` |

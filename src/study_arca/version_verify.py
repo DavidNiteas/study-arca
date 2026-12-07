@@ -21,7 +21,11 @@ from typing import Any
 
 from . import blob_policy, large_text, refs
 from .entity import _substrate
-from .version_control import is_objects_path
+from .version_control import (
+    GITATTRIBUTES_NAME,
+    GITATTRIBUTES_RULE,
+    is_objects_path,
+)
 
 SCHEMA = "sa.version-chain-verify/1"
 
@@ -193,6 +197,41 @@ def _inspect_objects(project_root: Path, *, deep: bool) -> tuple[dict, list[str]
     return section, errors
 
 
+def _text_normalization(root: Path) -> dict[str, Any]:
+    """行尾/编码转换体检（warn 级）：large-text 注册与 hook 都按原始字节校验。"""
+
+    attributes = root / GITATTRIBUTES_NAME
+    has_rule = False
+    if attributes.is_file():
+        try:
+            lines = attributes.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        has_rule = any(
+            line.strip() == GITATTRIBUTES_RULE and not line.lstrip().startswith("#")
+            for line in lines
+        )
+    config = _git(root, "config", "--get", "core.autocrlf")
+    autocrlf = os.fsdecode(config.stdout).strip() if config.returncode == 0 else ""
+    warnings: list[str] = []
+    if autocrlf.lower() != "false":
+        warnings.append(
+            "git core.autocrlf 不是 false（当前："
+            f"{autocrlf or '未设置'}）：行尾转换可能让 large-text 注册与 hook 判定不一致"
+        )
+    if not has_rule:
+        warnings.append(
+            f"{GITATTRIBUTES_NAME} 缺少 `{GITATTRIBUTES_RULE}`：行尾/编码转换可能让 "
+            "large-text 注册与 hook 判定不一致"
+        )
+    return {
+        "core_autocrlf": autocrlf or None,
+        "gitattributes": str(attributes),
+        "has_no_text_rule": has_rule,
+        "warnings": warnings,
+    }
+
+
 def inspect_version_chain(
     project_root: str | Path, *, deep: bool = False
 ) -> dict[str, Any]:
@@ -220,6 +259,7 @@ def inspect_version_chain(
         payload["status"] = "error"
         return payload
 
+    payload["text_normalization"] = _text_normalization(root)
     threshold = blob_policy.large_text_threshold(root)
     payload["large_text"]["threshold"] = threshold
     try:
@@ -292,6 +332,9 @@ def report_lines(payload: dict[str, Any]) -> list[str]:
         lines.append(f"  ✗ 对象缺失 {item.get('path')}")
     for item in objects.get("mismatch") or []:
         lines.append(f"  ✗ 对象不符 {item.get('path')} [{item.get('reason')}]")
+    normalization = payload.get("text_normalization") or {}
+    for warning in normalization.get("warnings") or []:
+        lines.append(f"  WARN {warning}")
     if payload["status"] == "ok":
         lines.append("  ✓ 文本/blob 分离成立")
     return lines

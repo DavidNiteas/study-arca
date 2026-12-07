@@ -1,186 +1,186 @@
 # 02 · Project layout
 
-This page maps the model onto disk: which directories exist, which files are
-authoritative, how the `files/` area grows, and how the packaged template skeleton
-corresponds to a real project. Paths below assume an arca named `demo-arca` with a
-Space named `research`.
+This chapter describes the real on-disk layout: which directory contains which, where
+text and blobs live, and how template skeletons map to runtime directories.
 
-## 1. The arca tree
+## 1. arca tree
 
 ```text
 demo-arca/
-├── arca.json                       sa.arca/1: arca_id, name, members
-├── research/                       a Space created by space create
-│   ├── .wiki/
-│   │   ├── space.json              space_id, root_page_id, content profile
-│   │   ├── catalog.json            page index cache (rebuildable)
-│   │   ├── page-baseline.json      last endorsed page baseline
-│   │   ├── ledger.jsonl            append-only operation ledger
-│   │   └── objects/                content-addressed snapshot objects
-│   ├── index.md                    Space root page (the project index)
-│   ├── page.json
-│   └── p-<YYYYMMDD>-demo-project/  one project
-└── templates/                      arca-level template registry
+├── arca.json                 # sa.arca/1: arca_id, name, members (Space list)
+├── research/                 # Space (created by sa space create; init creates none)
+│   ├── .wiki/space.json
+│   ├── index.md
+│   └── page.json
+└── templates/                # arca-level template registry
 ```
 
-`arca.json` only lists members. `arca init` writes just that file (a pure container with
-no Space); `space create` appends members (`arca init --space <short>` creates the first
-one in a single step). Arcas created before 1.2.2 may keep a legacy `home` Space; it has
-no special meaning and is kept only for compatibility.
+`arca.json`'s `members` is the only registry of Space ownership. `sa arca init` only
+writes `arca.json` (`members: []`); `sa space create` appends a member. Legacy arcas
+may keep a historical `home` Space; it has no special meaning.
 
-Everything below a Space is pages or project content. Do not add business facts to the
-arca level.
-
-## 2. A project root
-
-A project created by `sa project new` is deliberately minimal:
+## 2. Space tree
 
 ```text
-p-<YYYYMMDD>-demo-project/
-├── record.json      sa.project/1: project_id, name, space_id, root_page_id, legacy
-├── index.md         project root page (human entry; project entity list)
-├── page.json        page descriptor
-└── .templates/      project-level template registry (managed sidecar)
+research/
+├── .wiki/
+│   ├── space.json            # space_id, root_page_id, default content profile
+│   ├── page-baseline.json    # page body baseline from the last managed write
+│   └── catalog.json          # read cache (derived, rebuildable)
+├── index.md                  # Space root page: registers which projects exist
+└── page.json                 # root page metadata
 ```
 
-The Space root page is refreshed by `sa project index`; a project's root page is
-refreshed by `sa project view`. Both are managed writes: they update the page body
-and its revision. Use `sa project view --space` when you only want a read-only Space
-summary.
+- `.wiki/` is internal carrying-layer state: **read-only**. `catalog.json` is a cache;
+  `sa project check --deep` bypasses it.
+- The Space root page only records carrying facts; business summaries use
+  `sa project view --space` (read-only).
+- **Space-level objects/ledger/pins/trash no longer exist**: blobs are Page-owned.
 
-## 3. A session directory
+## 3. Project tree (independent git repository)
 
-Every session is a directory inside the project. Its ID is the directory name.
+```text
+p-20261130-demo-project/
+├── .git/                     # project git repository: every commit = a version
+├── .gitignore                # ignores **/files/objects/, .arca/tmp/, report derived dirs
+├── .gitattributes            # * -text (no EOL/encoding conversion)
+├── .arca/
+│   ├── large-text.json       # sa.large-text/1 registry (in git)
+│   ├── hooks/pre-commit      # managed pre-commit hook (in git)
+│   ├── hooks/_runner.json    # local interpreter record (gitignored)
+│   └── tmp/                  # temporary/build intermediates (gitignored)
+├── record.json               # sa.project/1: machine identity
+├── index.md                  # project root page
+├── page.json
+├── .templates/               # project-level template registry
+├── files/
+│   ├── manifest.json         # root page managed-file manifest
+│   ├── objects/ab/cd/<sha>   # root page blob area (not in git)
+│   ├── report/               # report workspace (see §6)
+│   └── outputs/              # output registry
+├── ses-20261130-demo-topic/  # entity directories, may nest
+└── task-20261130-demo-task/
+```
+
+- `record.json` is the machine identity; `index.md` is the human entry. On conflict,
+  `record.json` wins and `sa project check` reports it.
+- `.templates/` is a managed sidecar; `sa project list` lists it in `sidecar_whitelist`.
+
+## 4. Entity directory
 
 ```text
 ses-20261130-demo-topic/
-├── index.md                 body page; parts are marked with {#anchor}
-├── page.json                page descriptor
-└── files/
-    ├── session.json         arca.session/1: card
-    ├── manifest.json        attached-byte manifest (file_id, path, sha256, size)
-    ├── network.json         arca.network/1 (after network init)
-    ├── legacy-aliases.json  sa.legacy-alias/1 (imported projects only)
-    ├── archive/
-    │   └── v1.json          arca.archive/1: immutable release slice
-    └── <attached files>     original bytes, one flat level
+├── index.md                  # body (parts may share a page section)
+├── page.json
+├── files/
+│   ├── session.json          # card (schema in §8)
+│   ├── manifest.json         # path + file_id + sha256 + size + storage
+│   ├── network.json          # network (nodes/edges); absent until init
+│   ├── folds.json            # fold anchors (keep/drop + objects_digest); optional
+│   ├── objects/ab/cd/<sha>   # this page's blob area (not in git)
+│   ├── demo-material.txt     # small text material (in git)
+│   └── …
+└── ses-20261206-demo-materials/   # child session (owned by parent directory)
 ```
 
-Narrative entities use the same shape with a different card name and schema:
-`section.json` (`arca.section/1`), `chapter.json` (`arca.chapter/1`), and
-`book.json` (`arca.book/1`).
+- A parent session owns child sessions by directory nesting; the card's `parent` records
+  `{session_id, mode}`.
+- Components (material libraries) are session directories with `card.component = true`.
+- Identify entity directories by the level's card filename, not by the directory name.
 
-Child sessions are real subdirectories of the parent session. The parent card does
-not list them in a separate index; the tree itself is the containment. Narrative
-entities instead keep `cites[]` in their card. A `cites[]` entry is a citation, not
-a child directory.
+## 5. Two domains under files/
 
-## 4. The `files/` area has three tiers
+| Domain | Location | In git | Notes |
+|---|---|---|---|
+| Text | `<page>/files/<path>` | yes | cards/network/small text; large text must be registered |
+| Blob | `<page>/files/objects/ab/cd/<sha>` | **no** | attachment bytes; manifest `storage=objects` |
 
-`files/` is a flat directory by design. The storage backend matches file names at
-the top level; **true subdirectories under `files/` are not supported** (the single
-exception is the managed `archive/` directory). Choose a tier by volume:
+- Blobs have no materialized copy.
+- **Zero deduplication**: the same bytes in Page A and Page B are two objects; within a
+  Page the same sha shares one object.
+- Material volume tiers:
 
-| Volume | Shape | What to do |
-|---|---|---|
-| a handful | flat `files/` | attach files directly; list each one in the `{#materials}` paragraph |
-| tens | flat + prefix naming | give names a stable prefix so they stay readable; this is a temporary measure |
-| hundreds | component session | create a material library with `sa session add-component <host> --template cmp-materials` |
+| Volume | Placement |
+|---|---|
+| Small (a few) | `attach`; reference them from the `{#materials}` section |
+| Medium (dozens) | filename prefixes (temporary) |
+| Large (hundreds) | child component session (material library, `cmp-materials`) |
 
-A material library component is itself a session:
+## 6. Report and derived area
 
 ```text
-<cmp-session>/  (for example ses-<date>-demo-library/)
-├── index.md            library index and per-file notes
-├── page.json
-└── files/
-    ├── manifest.json
-    ├── network.json    relations between materials (supersedes / contradiction)
-    └── <material bytes>
+files/report/rpt-0001/
+├── plan.json                 # report plan (text, in git)
+├── manifest.json             # report manifest (text, in git)
+├── document.json             # report document (text, in git)
+├── plans/                    # format plans/layout caches (gitignored)
+├── previews/                 # previews (gitignored)
+└── artifacts/                # HTML and other derived renders (gitignored)
 ```
 
-The host page points at the library with a FileId. When you need a directory tree,
-the tree is the session tree: attach child component sessions instead of nesting
-directories under `files/`.
+- docx/pptx/archive zip are **blobs** in the project root Page object area; the report
+  manifest records `file_id` + logical name, not a materialized path.
+- `files/outputs/registry.json` is the output registry (text).
+- the `sa report archive` entry point is deprecated; historical report-development
+  archives remain in the `report_archive` module (outside the version chain).
 
-## 5. Project-level working directories
+## 7. Template skeletons and runtime directories
 
-The packaged project skeleton (`templates/project/`) defines the fuller shape used
-by stocked projects. A fresh project only has the minimal root; these directories
-appear when the work needs them:
+Packaged `resources/templates/` is the skeleton source; `sa project new` /
+`sa session new` lay out pages from templates:
 
-| Directory | Contents | Purpose |
+| Skeleton | Contents | Relation to runtime |
 |---|---|---|
-| `brief/` | `brief.md`, `inbox/`, `provided/manifest.json` | request-side input; `inbox/` is a staging area, `provided/` is the registered copy |
-| `analysis/` | `coverage.md`, `findings/facts.json`, `findings/claims.json`, `findings/conflicts.json`, `research-ir/` | analysis ledger and gap register |
-| `references/` | `index.json` (`sa.references/1`) plus immutable copies | materialized copies of facts from another workspace |
-| `report/` | `document.json` (`sa.document/1`), generated HTML/DOCX/PPTX | report workspace; regenerable |
-| `outputs/` | `registry.json` (`sa.outputs/1`) and output records | registry of rendered outputs and reviews |
-| `publish/` | `v<X.Y>/`, `release/`, `packed/` | external delivery; `packed/` appears only after `sa pack` |
-| `search/` | `index.json`, per-source directories | source search workspace in stocked projects |
-| `tools/` | project-specific scripts | automation that only calls public CLI commands |
-| `dialect/` | `dialect.json` (`sa.dialect/1`) | project-local vocabulary |
+| `project/` | legacy project skeleton (brief/ search/ analysis/ outputs/ report/ publish/ references/ work-orders/ tools/ archive/) | migrated legacy projects use it; v1 projects use root page + record.json |
+| `report/` | report plan, Markdown draft | used by `sa report init` |
+| `output/` | output requests, Output Plans, Render Layout, registry samples | `sa output init` / `sa deck` / `sa document` |
+| `ppt/` | deck outline, design intent, design case records | copied into projects when designing presentations |
+| `research/` | paper analysis skeletons, research-loop samples | writing templates |
+| `synthesis/` | retrospective/decision/design samples | writing templates |
+| `dialect/` | local vocabulary starter | `sa dialect init` |
+| `program/` | legacy Program skeleton (compatibility) | new work uses arca / Space |
+| `builtin/` | entity templates (`stp-*` / `vtl-*` / `tst-*` / `ftl-*` / `cmp-*`) | register before instantiation |
 
-Stock projects may also contain additional historical directories. Treat those as
-read-only context, not as part of the current write model. New work should use
-sessions, cards, networks, and archive slices.
+Built-in templates only provide skeleton pages, part placeholders and skill hooks.
 
-## 6. Template skeleton correspondence
+## 8. File/schema reference
 
-The package ships skeleton data, not live project data:
+| File | Schema | Notes |
+|---|---|---|
+| `arca.json` | `sa.arca/1` | root container and members |
+| Space `.wiki/space.json` | `wiki-space/v2` | carrying unit |
+| Project `record.json` | `sa.project/1` | identity + git threshold |
+| `<page>/files/manifest.json` | `wiki-files/v1` or `/v2` | managed file list; v2 when objects/ref exist |
+| `files/session.json` | `arca.session/1` | session card |
+| `files/section.json` | `arca.section/1` | section card |
+| `files/chapter.json` | `arca.chapter/1` | chapter card |
+| `files/book.json` | `arca.book/1` | book card |
+| `files/network.json` | `arca.network/1` | network |
+| `files/folds.json` | `arca-wiki/folds/v1` | fold anchors |
+| `.arca/large-text.json` | `sa.large-text/1` | large-text registry |
+| `files/citations.json` | `sa.citations/1` | commit citation records |
+| `.templates/<id>.<ver>.json` | `arca.session-template/1` | registered template |
+| `files/legacy-aliases.json` | `sa.legacy-alias/1` | legacy ID → new reference |
 
-| Resource path | What it provides |
-|---|---|
-| `templates/project/` | the fuller project skeleton mapped in section 5 |
-| `templates/builtin/` | the ten session templates: `stp-*`, `vtl-*`, `tst-*`, `ftl-*`, `cmp-*` |
-| `templates/report/` | report plan and Markdown draft skeleton |
-| `templates/output/` | request, document plan, deck plan, experience plan, render layout, output/review records |
-| `templates/ppt/` | outline, design intent, and design case skeletons |
-| `templates/dialect/` | a starting local dialect manifest |
-| `templates/program/` | Program index skeleton for Git-linked nodes |
+## 9. IDs
 
-These are copied or read by the CLI. Do not edit the packaged copies to change a
-project; register a project-level template or write through commands instead.
-`sa docs export` exports documentation only, not the template set.
+| Object | Rule | Example |
+|---|---|---|
+| arca | directory + `arca_<slug>` | `demo-arca` / `arca_demo-arca` |
+| Space | lowercase short name, unique in arca | `research` |
+| Project | `p-<YYYYMMDD>-<slug>` | `p-20261130-demo-project` |
+| topic/task/view | `ses-` / `task-` / `view-` + date + slug | `ses-20261130-demo-topic` |
+| narrative | `sec-` / `ch-` / `bk-` + date + slug | `sec-20261130-demo-section` |
+| Page/File/network/node | `page_` / `file_` / `net-` / `n-` | `net-20261130-demo-topic` |
 
-## 7. Naming and placement rules
+Slugs are `^[a-z][a-z0-9-]{0,63}$`; use `--date YYYY-MM-DD` to pin the date for tests.
 
-- Project directory: `p-<YYYYMMDD>-<slug>`; session directory: the session ID.
-- External material: attach through the CLI, keep the original file name or pass
-  `--as`. The manifest records `file_id`, `path`, and `sha256`.
-- Long-term material libraries: one component session, not one directory per
-  material.
-- A fact copied from another workspace: put it under `references/` through
-  `sa ref add`, not directly under the session's `files/`.
-- Generated reports: keep them under `report/` or the report workspace; do not
-  overwrite source pages.
+## 10. Do not hand-edit
 
-## 8. What not to edit by hand
-
-Do not hand-edit any of these:
-
-- `record.json`;
-- `files/session.json`, `section.json`, `chapter.json`, `book.json`;
-- `files/network.json`;
-- `files/manifest.json`;
-- `files/archive/vN.json`;
-- `files/legacy-aliases.json`;
-- `.wiki/*.json`.
-
-They carry managed hashes and aliases. The CLI writes them atomically and updates
-the manifest. A manual edit usually produces a hash mismatch, a broken alias, or a
-page-baseline drift report.
-
-## 9. Verifying the shape
-
-```powershell
-sa project check <project>          # card/parts/cites/network/template/archive checks
-sa project view <project>           # refresh and print the entity list
-sa project list <space>             # list projects
-sa project coverage <project>       # read-only: which sessions are cited by narrative layers
-sa project reconcile <project>      # page-baseline drift; dry-run by default
-```
-
-`project check --deep` forces a full re-hash instead of trusting the catalog's stat
-cache. Use it after copying a project between machines or after any suspicious
-change.
+- `.wiki/**`: Space metadata, cache, baseline.
+- `files/session.json`, `files/network.json`, `files/manifest.json`,
+  `files/folds.json`: managed structures; one changed byte breaks hashes and aliases.
+- `files/objects/**`: written by the product; use `sa file restore` if damaged.
+- `record.json`: project identity; create via CLI.
+- Correct via commands (`write-body`, `network retract`, `file restore`,
+  `project reconcile --apply`), which refresh the baseline after a managed write.

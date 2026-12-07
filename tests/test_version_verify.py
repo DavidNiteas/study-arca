@@ -51,6 +51,21 @@ class VersionVerifyTests(SessionWorkspaceTest):
         self.assertEqual(payload["version_chain"]["tracked"]["objects_tracked"], [])
         self.assertIsNotNone(payload["check"])
 
+    def test_text_normalization_warning_is_non_blocking(self):
+        attributes = self.project_root / ".gitattributes"
+        original = attributes.read_text(encoding="utf-8")
+        attributes.write_text("# no managed rule\n", encoding="utf-8")
+        try:
+            code, payload, _ = self._verify()
+        finally:
+            attributes.write_text(original, encoding="utf-8")
+        self.assertEqual(code, 0)
+        normalization = payload["version_chain"]["text_normalization"]
+        self.assertTrue(
+            any("large-text 注册与 hook" in item for item in normalization["warnings"]),
+            normalization,
+        )
+
     def test_manually_tracked_png_is_an_error(self):
         path = self.project_root / "manual.png"
         path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)

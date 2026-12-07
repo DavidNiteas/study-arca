@@ -1,207 +1,220 @@
 # 00 · Getting started
 
-This page goes from install to a published session in one pass. Commands can be
-copied as written. Example names use a `demo-` prefix and are fictional.
+This chapter takes you from install → doctor → containers → first session → git
+commit / citation / verification. Commands are copy-pasteable; IDs are fictional.
 
 ## 1. Requirements
 
-- Python **3.11 or newer**.
-- A terminal. Examples use PowerShell; on bash, replace backticks with `\` and use
-  forward slashes.
-- Optional rendering extras: `docx` for Word, `pptx` for native PowerPoint,
-  `preview` for PowerPoint preview on Windows (adds `pywin32`). Core commands work
-  without them; a missing extra only disables that output format.
+- Python **3.11+**; optional extras: `docx` (Word), `pptx`/`preview` (native PPTX and
+  image reading; `preview` also needs PowerPoint on Windows).
+- **git must be available**: the version chain hard-depends on git (a version is every
+  project commit). Missing git is a hard error.
+- Shell: PowerShell (examples) or any bash-like terminal.
 
-## 2. Install from the Git source
+## 2. Install
 
-Study Arca is not published on PyPI.
+Releases are not on PyPI; install from the Git source:
 
 ```powershell
 python -m pip install "study-arca[docx,pptx,preview] @ git+https://github.com/DavidNiteas/study-arca.git"
 ```
 
-Core only:
+Drop the brackets for core-only; use `pipx install` for an isolated environment.
 
-```powershell
-python -m pip install "study-arca @ git+https://github.com/DavidNiteas/study-arca.git"
-```
+- `study-arca-forge` and `study-arca-wiki` must be resolvable (install from the same
+  channel first, or have them importable).
+- Source development: `pip install -e ".[dev]"` in the repo root, then replace `sa`
+  with `python -m study_arca`.
 
-Isolated CLI with pipx:
-
-```powershell
-pipx install "study-arca @ git+https://github.com/DavidNiteas/study-arca.git"
-```
-
-- `study-arca` depends on `study-arca-forge` and `study-arca-wiki`; both must be
-  installable from the same source or already importable.
-- Source checkout: `python -m pip install -e ".[dev]"`, then replace `sa` with
-  `python -m study_arca` if the console entry is not installed.
-- The two console entry points `sa` and `study-arca` are the same command.
-
-## 3. Health check
+## 3. Doctor
 
 ```powershell
 sa doctor
-```
-
-`doctor` checks the Python version, the two hard dependencies, the console entry
-points, packaged resource counts, optional extras, and drift in injected skills. The
-last line is a `PASS / WARN / FAIL` summary; `--json` prints a machine receipt. A
-WARN for a missing console entry in a source checkout is expected.
-
-```powershell
 sa selftest
 ```
 
-`selftest` runs the built-in regression suite without touching research data.
+`doctor` checks Python, the two hard dependencies, the `sa` / `study-arca` console
+entry, packaged resources (templates / docs / skills), optional extras
+`[docx]` `[pptx]` `[preview]`, and agent-skill drift. The last line is
+`PASS / WARN / FAIL`; `--json` gives a machine-readable receipt. A WARN about the
+console entry in source mode is expected.
 
-## 4. Create an arca and a Space
+`selftest` runs internal checks without touching business data. Both must pass.
 
-An **arca** is the root container: one directory plus `arca.json`. A **Space** is a
-shelf inside it. An arca is a pure container — it predefines no Space, so create a
-Space before you create a project.
+## 4. Create arca and Space
+
+**arca** is the root container (a directory + `arca.json`); **Space** is a carrying
+unit inside it. arca is a pure container — **you need a Space before creating a
+project**. Both are explicit commands:
 
 ```powershell
 sa arca init .\demo-arca --name demo-arca
+```
+
+This writes `demo-arca/arca.json` (`sa.arca/1`, `members: []`) and creates **no Space**.
+`arca_id` looks like `arca_demo-arca`. Create the first Space in one step:
+
+```powershell
+sa arca init .\demo-arca --name demo-arca --space research
+```
+
+Or create it later:
+
+```powershell
 sa space create .\demo-arca --name research
 ```
 
-`arca init` writes `demo-arca\arca.json` (`sa.arca/1`) with an empty member list and
-creates no Space; add `--space research` to create the first Space in one step.
-`space create` writes `demo-arca\research\` with `.wiki\space.json`, `index.md`, and
-`page.json`, then registers the Space in `arca.json`. IDs look like `arca_demo-arca` and
+This creates `demo-arca/research/` (with `.wiki/space.json`, `index.md`, `page.json`)
+and registers the Space in `arca.json`'s `members`. `space_id` looks like
 `space_research`.
 
-Arcas created before 1.2.2 may carry a legacy `home` Space. It has no special meaning
-and is kept only for compatibility (the resolution fallback still accepts it); new arcas
-no longer create it. To retire it completely, remove the entry from the `members` array in
-`arca.json` and delete its directory — there is no `sa space delete` command yet.
+## 5. Register templates (once)
 
-## 5. Register templates once
-
-A session is instantiated from a registered template; the CLI never guesses a shape
-from a name. Print the built-in template directory:
+Entities are instantiated from a **registered** template; an unregistered id is
+rejected. Built-in templates ship with the package; get the path and register them:
 
 ```powershell
 python -c "from study_arca.resources_io import resource_path; print(resource_path('templates','builtin'))"
 ```
 
-It contains ten templates: entry (`stp-topic`, `stp-topic-interactive`,
-`stp-topic-survey`, `stp-task-survey-material`, `vtl-view`), feature (`tst-task`,
-`ftl-interactive`, `ftl-survey`, `ftl-material`), and component (`cmp-materials`).
+The directory contains `stp-*` (entry), `ftl-*` / `tst-*` (feature), `cmp-*`
+(component), `vtl-*` (view). Register at arca level:
 
 ```powershell
 sa template register .\demo-arca --level arca --file "<builtin>\stp-topic.1.json"
-sa template register .\demo-arca --level arca --file "<builtin>\stp-task-survey-material.1.json"
 sa template register .\demo-arca --level arca --file "<builtin>\tst-task.1.json"
 sa template register .\demo-arca --level arca --file "<builtin>\ftl-survey.1.json"
 sa template register .\demo-arca --level arca --file "<builtin>\ftl-material.1.json"
 sa template register .\demo-arca --level arca --file "<builtin>\cmp-materials.1.json"
+sa template register .\demo-arca --level arca --file "<builtin>\stp-task-survey-material.1.json"
 ```
 
-An entry names its features in `features[]`; registration may accept a forward
-declaration, but **instantiation fails until those features are registered**. For a
-project-local template, pass the project directory and omit `--level arca`.
-
-## 6. Create the first project
+Register at project level by passing the project directory and omitting `--level arca`.
 
 ```powershell
-sa project new .\demo-arca\research --title "Demo research" --slug demo-project
+sa template list .\demo-arca
 ```
 
-This creates a minimal directory named `p-<YYYYMMDD>-demo-project` with
-`record.json` (`sa.project/1`), `index.md`, and `page.json`. The ID is the date plus
-the slug; the same slug on the same day is rejected so identities stay distinct.
+**Order**: composite entries reference feature templates via `features[]`. Register
+features (`tst-*` / `ftl-*`) before composite entries; the reverse registers with a
+forward-declaration warning and refuses instantiation. `sa template list` shows these
+warnings.
+
+## 6. Create the first project (git versioning is automatic)
 
 ```powershell
-sa project list .\demo-arca\research
+sa project new .\demo-arca\research --title "Demo study" --slug demo-project
 ```
 
-## 7. Create the first session
+This creates `p-20261130-demo-project/` with `record.json` (`sa.project/1`) and the root
+page `index.md`. The project is **forced into git**: `sa project new` creates `.git`,
+writes `.gitignore` / `.gitattributes`, installs the pre-commit hook, and makes a
+baseline commit.
+
+- `.gitignore` ignores `**/files/objects/` (blob area), `.arca/tmp/`, report-derived dirs.
+- `.gitattributes` contains `* -text`; local `core.autocrlf=false`: no line-ending
+  conversion, so large-text registration and hook checks agree.
+- Every later managed write can be committed with `git add -A && git commit`;
+  **the version is the commit**.
+
+## 7. First session
 
 ```powershell
-sa session new <project> --template stp-topic --title "Demo topic" --slug demo-topic
+sa session new .\demo-arca\research\p-20261130-demo-project `
+  --template stp-topic --title "Demo topic" --slug demo-topic
 ```
 
-`<project>` is the directory printed by `project new`. The session ID looks like
-`ses-<date>-demo-topic`. For a task that carries survey and materials:
+The session id looks like `ses-20261130-demo-topic`. Body and materials:
 
 ```powershell
-sa session new <project> --template stp-task-survey-material `
-  --title "Demo task" --slug demo-task
-```
-
-The composed template lays out `goal`, `progress`, `conclusions`, `survey`, and
-`materials` on one page.
-
-## 8. Write a body and mount material
-
-```powershell
-sa session write-body <session> --file .\body.md --body-part body
-sa session write-body <session> --file .\goal.md --body-part goal
+sa session write-body <session> --file body.md --body-part body
+sa session write-body <session> --file goal.md --body-part goal
 sa session attach <session> .\demo-source.pdf --as demo-source.pdf
 ```
 
-- Keep anchors in the Markdown, for example `## Goal {#goal}`. The heading text is
-  yours; `{#part}` is the contract. A missing anchor is a warning, not a failure.
-- `attach` copies bytes into `files/` and returns a `file_id` and `sha256`.
-  Re-attaching the same name updates the same record.
-- On a template with the material feature, `attach` also registers the file in
-  `{#materials}`.
+- Keep part anchors in the Markdown (e.g. `## 正文 {#body}`, `## 目标 {#goal}`); titles
+  may change, anchors may not. Missing anchors produce `sa session check` warnings.
+- `attach` mounts the file under the page's `files/` and returns `file_id` + `sha256`.
+  Binaries (pdf/images/archives…) go to the Page object area
+  `<page>/files/objects/ab/cd/<sha>` and **never enter git**; small text stays in
+  `files/` and enters git.
+- Text above the threshold (default 1 MiB, per-project configurable) must be registered
+  with `sa project large-text <path> --reason "…"`; otherwise writes/commits are refused.
 
-## 9. Build the reasoning network
+Network (conclusions and evidence):
 
 ```powershell
 sa network init <session>
-sa network add-node <session> --type structured --label "Demo conclusion" --id n-demo-conclusion
-sa network add-node <session> --type source --label "Demo source" --props-file .\props.json
-sa network link <session> --rel basis --from-node n-demo-conclusion --to-node n-demo-source
+sa network add-node <session> --type structured --label "Demo conclusion"
+sa network add-node <session> --type source --label "Demo source" --props-file props.json
+sa network link <session> --rel basis --from-node <conclusion> --to-node <source>
 sa network lint <session>
 ```
 
-`props.json` is a JSON object, for example
-`{"grade": "E2", "locator": "https://example.invalid/demo"}`.
+Node types: `source` / `material` / `structured` / `session` / `dispute` / `gap`;
+edge semantics: `basis` / `contradiction`.
 
-Node types: `source`, `material`, `structured`, `session`, `dispute`, `gap`.
-Edge relations: `basis` (conclusion → support) and `contradiction`. `lint` reports
-structural errors and open contradictions separately.
+## 8. Commit, cite and verify
 
-## 10. Publish and cite: the three-step chain
+Commit the current state (a version):
 
 ```powershell
-sa session archive <session> --note "First release"
-sa session versions <session>
-sa session new <project> --template stp-topic --title "Demo downstream" --slug demo-downstream
-sa network init <downstream>
-sa session cite <downstream> --from <session> --version v1
+git -C .\demo-arca\research\p-20261130-demo-project add -A
+git -C .\demo-arca\research\p-20261130-demo-project commit -m "demo: first analysis"
 ```
 
-The order is fixed: **`session new` → `network init` → `cite`**. `cite` before
-`network init` exits with code 2 and reports that the network does not exist. If the
-source slice has no nodes, `cite` refuses; add nodes and archive first.
-
-## 11. Skills and docs
+Cite another project's commit (the record stores text-tree hash + blob list):
 
 ```powershell
-sa agent init --target <project>
-sa skill inject survey-log --from study_arca --target <project>
+sa session new <project> --template stp-topic --title "Demo downstream" --slug demo-downstream
+sa network init <downstream session>
+sa session cite <downstream session> --from <project-id>@<commit> [--node <id> ...]
+sa session cite <downstream session> --verify
+```
+
+- `--from` is `<project-id>@<commit>` (project id or directory).
+- `cite --verify` prints `ok / drifted / broken`; folded blobs are `history-only`.
+- Order matters: **`network init` before `cite`**; a commit with no nodes refuses with
+  "no nodes to cite".
+
+`network fork` only works on nodes: by default it records a **ref** (bytes stay in the
+source Page); `--deepcopy` copies bytes into your own object area.
+
+## 9. Version-chain verification
+
+```powershell
+sa verify .\demo-arca\research\p-20261130-demo-project
+```
+
+In addition to the existing project check, `sa verify` inspects text/blob separation:
+
+- tracked blobs / `files/objects/` tracked by git / unregistered large text;
+- every objects entry exists and matches its sha (reuses integrity judgement);
+- a non-blocking warn for `core.autocrlf` and `.gitattributes * -text`.
+
+Exit code is non-zero only on errors; warns do not block.
+
+## 10. Agent skills and docs export
+
+```powershell
+sa agent init --target .\demo-arca\research\p-20261130-demo-project
 sa docs export .\arca-docs
 sa docs export .\arca-docs-en --lang en
 ```
 
-`agent init` injects `research-cycle`, `workspace-system`, and
-`presentation-design` with content hashes; unchanged skills are skipped and
-`--force` overwrites. `docs export --lang en` exports only the English set and
-strips the `en/` prefix. Export refuses to overwrite unless `--force` is passed.
+`agent init` writes packaged skills to `<target>/.agents/skills/<name>/` with content
+hashes; re-running is idempotent, drift is reported rather than silently overwritten
+(`--force` overwrites). `docs export` exports packaged docs; existing files cause a full
+refusal unless `--force`.
 
-## 12. Troubleshooting
+## 11. FAQ
 
-| Symptom | Cause and fix |
+| Symptom | Cause / fix |
 |---|---|
-| `sa` is not recognized | Console entry not installed or not on `PATH`; install the package or use `python -m study_arca`. |
-| "template not registered" | Register it with `sa template register`; features must be registered before instantiation. |
-| `session new` asks for a template | Every entity is instantiated from a registered template. |
-| "network does not exist" on `cite` | Run `sa network init` on the target first. |
-| "no nodes to cite" | Add nodes to the source network and archive a version. |
-| `project view` changed pages | It is a managed write; use `project view --space` for a read-only summary. |
-| Hash check fails after a manual edit | Managed JSON must be written by the CLI; restore the file and re-check. |
+| `sa new` says deprecated | Legacy alias; use `sa project new` |
+| `session new` asks for `--template` | Entities must be pinned to a registered template |
+| "template not registered" | Register it first (`sa template register`) |
+| `project view` changed a page | It is a managed write (refreshes the root entity list); use `project view --space` for a read-only summary |
+| `cite` says network missing / no nodes | Run `network init`; the source commit must contain nodes |
+| pre-commit rejects a commit | Follow the message: blobs go through `attach` (objects); large text needs `sa project large-text` |
+| `doctor` WARN | Usually the source-mode console entry or an optional extra; follow the hint |

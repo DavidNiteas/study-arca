@@ -7,4 +7,4 @@
 - `reports/<report-id>/pre-history-rewrite-vX.Y.bundle`：Git 历史重写前的完整仓库恢复包。
 - 当前正式发布始终以 `publish/` 为准，本目录不作为当前研究事实来源。
 
-`sa report archive` / `sa report archive --verify` 已退役（调用即报错）。新体系的版本闭合点使用**快照 + 归档切片**（`sa session archive`、`files/archive/vN.json`），清理使用快照链、`aw gc` 与导出；Git 历史重写仍是独立的显式维护动作。
+`sa report archive` / `sa report archive --verify` 已弃用（调用即报错）。新体系的版本 = 项目 git 的 commit；报告交付物进 Page 对象区，不再使用 `files/archive/vN.json` 或 `sa session archive`。Git 历史重写仍是独立的显式维护动作。

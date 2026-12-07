@@ -29,6 +29,8 @@ from typing import Any
 from arca_wiki import fsops
 
 GITIGNORE_NAME = ".gitignore"
+GITATTRIBUTES_NAME = ".gitattributes"
+GITATTRIBUTES_RULE = "* -text"
 HOOKS_REL = ".arca/hooks"
 HOOKS_PATH_CONFIG = ".arca/hooks"
 RUNNER_NAME = "_runner.json"
@@ -150,6 +152,49 @@ def ensure_gitignore(project_root: Path | str) -> tuple[str, ...]:
         str(root), relative, (text + addition).encode("utf-8", errors="surrogateescape")
     )
     return missing
+
+
+def ensure_gitattributes(project_root: Path | str) -> tuple[str, ...]:
+    """增量确保项目 `.gitattributes` 含 `* -text`（禁止任何行尾/编码转换）。
+
+    - 文件存在但缺规则 → 追加受管段，保留用户内容与顺序；
+    - 已有规则 → 幂等 no-op（不写盘）；
+    - 不覆盖用户已有规则（追加在最后，git 以后匹配者为准）。
+    """
+
+    root = Path(project_root)
+    relative = GITATTRIBUTES_NAME
+    try:
+        existing = fsops.read_guarded(str(root), relative).data
+    except fsops.PathGuardError as exc:
+        if exc.code != fsops.E_PATH_MISSING:
+            raise VersionControlError(
+                f"读取 {GITATTRIBUTES_NAME} 失败（{exc.code}）"
+            ) from exc
+        payload = (
+            "# --- study-arca 受管（版本链）---\n"
+            "# 禁止行尾/编码转换：large-text 注册与 pre-commit 都按工作树字节校验\n"
+            f"{GITATTRIBUTES_RULE}\n"
+        ).encode("utf-8")
+        fsops.write_guarded(str(root), relative, payload)
+        return (GITATTRIBUTES_RULE,)
+
+    text = existing.decode("utf-8", errors="surrogateescape")
+    present = {
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+    if GITATTRIBUTES_RULE in present:
+        return ()
+    newline = "\r\n" if "\r\n" in text else "\n"
+    addition = newline.join([_MANAGED_MARKER, GITATTRIBUTES_RULE]) + newline
+    if text and not text.endswith("\n"):
+        addition = newline + addition
+    fsops.write_guarded(
+        str(root), relative, (text + addition).encode("utf-8", errors="surrogateescape")
+    )
+    return (GITATTRIBUTES_RULE,)
 
 
 def _hook_script() -> str:
@@ -306,10 +351,10 @@ def ensure_project_git(
     message: str,
     commit_pending: bool = True,
 ) -> dict[str, Any]:
-    """确保项目目录是 git 仓库：init（按需）+ `.gitignore` + hooksPath + 基线提交。
+    """确保项目目录是 git 仓库：init（按需）+ `.gitignore` + `.gitattributes` + hooksPath + 基线提交。
 
-    幂等：已有 `.git` 不再 init；`core.hooksPath` 每次校正；`commit_pending=False` 时不提交
-    未提交改动（M4 扫描场景可先只看 init 状态）。
+    幂等：已有 `.git` 不再 init；`core.hooksPath` / 本地 `core.autocrlf=false` 每次校正；
+    `.gitattributes` 增量合并 `* -text`；`commit_pending=False` 时不提交未提交改动。
     """
 
     require_git()
@@ -320,6 +365,10 @@ def ensure_project_git(
     initialized = not (root / ".git").exists()
     if initialized:
         _git(root, "init", "-q")
+    # 禁止行尾/编码转换：large-text 注册按工作树字节，hook 按 staged 字节；
+    # 二者必须一致（否则 Windows autocrlf 会把 CRLF 归一成 LF，误拒已注册大文本）。
+    attributes_added = ensure_gitattributes(root)
+    _git(root, "config", "--local", "core.autocrlf", "false")
     ensure_hooks(root)
     # `_runner.json` 是本机安装事实：曾误入过索引的存量项目，下次 ensure 时从索引移除
     # （工作区文件保留；`.gitignore` 已覆盖，`git add -A` 不会再收）。
@@ -348,10 +397,13 @@ def ensure_project_git(
         "commit": head.stdout.strip() if head.returncode == 0 else None,
         "hooks_path": HOOKS_PATH_CONFIG,
         "gitignore_added": list(added),
+        "gitattributes_added": list(attributes_added),
     }
 
 
 __all__ = [
+    "GITATTRIBUTES_NAME",
+    "GITATTRIBUTES_RULE",
     "GITIGNORE_NAME",
     "GITIGNORE_RULES",
     "HOOKS_PATH_CONFIG",
@@ -359,6 +411,7 @@ __all__ = [
     "HOOK_NAME",
     "RUNNER_NAME",
     "VersionControlError",
+    "ensure_gitattributes",
     "ensure_gitignore",
     "ensure_hooks",
     "ensure_project_git",
