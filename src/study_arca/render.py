@@ -32,8 +32,8 @@ def latest_report(project: Path) -> Path | None:
     return max(reports, key=key)
 
 
-def _inline(text: str) -> str:
-    value = html.escape(text, quote=False)
+def _inline(text: str, *, quote: bool = False) -> str:
+    value = html.escape(text, quote=quote)
     value = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", value)
     value = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<em>\1</em>", value)
     value = re.sub(r"`([^`]+)`", r"<code>\1</code>", value)
@@ -43,6 +43,17 @@ def _inline(text: str) -> str:
     )
     value = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r'<a href="\2" target="_blank" rel="noopener">\1</a>', value)
     return value
+
+
+def safe_inline(text: str) -> str:
+    """门户专用行内渲染：与 :func:`_inline` 同口径，但 **`html.escape(quote=True)`**。
+
+    现有 ``_inline`` 用 ``quote=False``，把未转义的 `"` 留在文本里；一旦该文本被拼进
+    HTML 属性（门户链接 / 页头等）就形成属性注入面。门户一律走本包装，双引号与单引号
+    都转义，属性上下文安全。
+    """
+
+    return _inline(text, quote=True)
 
 
 def _split_row(line: str) -> list[str]:

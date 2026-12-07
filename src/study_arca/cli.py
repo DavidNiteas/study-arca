@@ -1727,6 +1727,71 @@ def cmd_render(args) -> int:
     return 2
 
 
+def _print_view_report(report: dict) -> None:
+    """`sa view portal` 的人读摘要（stderr；stdout 留给单行 JSON）。"""
+
+    command = report.get("command", "")
+    if command == "view portal clean":
+        if report.get("removed"):
+            print(
+                f"[view portal] 已清理 {report['portal_dir']}"
+                f"（{report['files']} 个文件，{report['bytes']} B）",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"[view portal] 无需清理（{report.get('reason')}）：{report['portal_dir']}",
+                file=sys.stderr,
+            )
+        return
+    print(
+        f"[view portal] {report.get('session_id')}：{report.get('page_count')} 页"
+        f" → {report.get('portal_dir')}",
+        file=sys.stderr,
+    )
+    if report.get("opened"):
+        print(f"[view portal] 已请求打开：{report['opened']}", file=sys.stderr)
+    for warning in report.get("warnings") or []:
+        print(f"[view portal][WARN] {warning}", file=sys.stderr)
+
+
+def cmd_view(args) -> int:
+    """`sa view portal build|open|clean <session>`：view 门户（派生静态站）。"""
+
+    from . import portal as portal_mod
+    from .entity.errors import SessionError as EntitySessionError
+
+    action = getattr(args, "portal_action", None)
+    target = getattr(args, "session", None)
+    if not target:
+        raise ProjectError("view portal 需要 <session>（目录或 session_id）")
+    try:
+        if action == "build":
+            report = portal_mod.build_portal(
+                target, strict=bool(getattr(args, "strict", False))
+            )
+        elif action == "open":
+            report = portal_mod.open_portal(
+                target, strict=bool(getattr(args, "strict", False))
+            )
+        elif action == "clean":
+            report = portal_mod.clean_portal(target)
+        else:
+            raise ProjectError(f"未知 view portal 操作：{action!r}")
+    except (RefError, EntitySessionError) as exc:
+        raise ProjectError(str(exc)) from exc
+    if not getattr(args, "json", False):
+        _print_view_report(report)
+    _emit(report)
+    if (
+        action in ("build", "open")
+        and bool(getattr(args, "strict", False))
+        and report.get("warnings")
+    ):
+        return 1
+    return 0
+
+
 def _check(results: list, name: str, condition: bool, detail="") -> None:
     results.append((name, condition))
     mark = "PASS" if condition else "FAIL"
@@ -2823,6 +2888,26 @@ def build_parser() -> argparse.ArgumentParser:
     render.add_argument("project")
     render.add_argument("--from", dest="from_file", default=None, help="指定 Markdown 源文件")
     render.set_defaults(func=cmd_render)
+
+    view = sub.add_parser("view", help="view 门户：构建/打开/清理派生静态站（__cache__/portal/）")
+    view_sub = view.add_subparsers(dest="view_command", required=True)
+    portal = view_sub.add_parser(
+        "portal", help="session 门户：派生静态站（落 <session>/__cache__/portal/）"
+    )
+    portal_actions = portal.add_subparsers(dest="portal_action", required=True)
+    for _action, _help in (
+        ("build", "构建门户（只读 session，只写 __cache__/portal/）"),
+        ("open", "先构建，再用系统浏览器打开 index.html"),
+        ("clean", "清理该 session 的门户目录（幂等，拒符号链接）"),
+    ):
+        _leaf = portal_actions.add_parser(_action, help=_help)
+        _leaf.add_argument("session", help="session 目录或 session_id")
+        _leaf.add_argument("--json", action="store_true", help="输出单行 JSON")
+        if _action in ("build", "open"):
+            _leaf.add_argument(
+                "--strict", action="store_true", help="warnings 视为失败（退出码 1）"
+            )
+        _leaf.set_defaults(func=cmd_view)
 
     cycle = sub.add_parser("cycle", help="专业研究循环：约定、问题、讨论反馈与呈现记录")
     cycle.add_argument("action", choices=["init", "capture", "apply", "status", "lint"])
