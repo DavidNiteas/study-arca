@@ -216,6 +216,7 @@ def put_file(
     media_type: str,
     file_id: str | None = None,
     storage: str | None = None,
+    clear_ref: bool = False,
 ) -> dict[str, Any]:
     """把字节写成一个 Page 的受管 File（`PutFile` + 全量物化）。
 
@@ -261,6 +262,7 @@ def put_file(
                 sha256=digest,
                 file_id=target_id,
                 storage=plan.storage,
+                clear_ref=clear_ref,
             ),
         )
     except CommandRejected as exc:
@@ -273,6 +275,70 @@ def put_file(
         "updated": existing is not None,
         "storage": model.files[target_id].storage,
         "classification": plan.classification.to_dict(),
+    }
+
+
+def put_ref_file(
+    space: SpaceRef,
+    *,
+    page_id: str,
+    filename: str,
+    sha256: str,
+    size: int,
+    media_type: str,
+    ref: Mapping[str, str],
+    file_id: str | None = None,
+) -> dict[str, Any]:
+    """登记一条**上游引用** File（M3-B default fork）：字节不属于本 Page。
+
+    - `ref` 必须含 `{project,page,sha256,commit}`（wiki `validate_file` fail-closed）；
+    - 不写对象区、不需要 payload；`storage=objects` 只是布局占位；
+    - 同名已存在 → 沿用同一 FileId（与 `put_file` 的更新语义一致）。
+    """
+
+    from arca_wiki.core.identity.ids import mint_id
+
+    space = require_space(space)
+    model, page_paths, errors, _notices = load_model_lenient(space, verify_files=False)
+    if model is None:
+        detail = "; ".join(f"{item.code}: {item.message}" for item in errors[:3])
+        raise SessionError(f"Space 物理树不可用：{detail}")
+    page_rel = page_paths.get(page_id)
+    if page_rel is None:
+        raise SessionError(f"File 的目标页没有物理落点：{page_id}")
+    existing = next(
+        (
+            record
+            for record in model.files.values()
+            if record.owner_page_id == page_id and record.filename == filename
+        ),
+        None,
+    )
+    target_id = existing.file_id if existing is not None else (file_id or mint_id("file"))
+    try:
+        model, _receipt = wiki_commands.apply_command(
+            model,
+            wiki_commands.PutFile(
+                owner_page_id=page_id,
+                filename=filename,
+                media_type=media_type,
+                size=size,
+                sha256=sha256,
+                file_id=target_id,
+                storage="objects",
+                ref=dict(ref),
+            ),
+        )
+    except CommandRejected as exc:
+        raise SessionError(f"引用文件写入被拒绝（{filename}）：{exc}") from exc
+    save_model(space, model, page_paths=page_paths, blobs={})
+    return {
+        "file_id": target_id,
+        "sha256": sha256,
+        "size": size,
+        "updated": existing is not None,
+        "storage": "objects",
+        "ref": dict(ref),
     }
 
 

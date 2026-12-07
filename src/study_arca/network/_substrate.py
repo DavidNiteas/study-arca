@@ -49,6 +49,22 @@ def load_model(space: SpaceRef) -> tuple[Any, dict[str, str]]:
     return result.model, dict(result.page_paths)
 
 
+def load_model_lenient(
+    space: SpaceRef, *, verify_files: bool = False
+) -> tuple[Any, dict[str, str], list[Any], list[Any]]:
+    """只读视图：不因其它页字节问题阻断（M3-B fork 默认路径用）。"""
+
+    result = wiki_backend.load_space(
+        str(space.root), verify_files=verify_files, catalog_write=True
+    )
+    return (
+        result.model,
+        dict(result.page_paths),
+        list(result.errors),
+        list(result.notices),
+    )
+
+
 def save_model(
     space: SpaceRef,
     model: Any,

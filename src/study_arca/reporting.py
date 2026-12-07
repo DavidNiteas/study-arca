@@ -44,7 +44,7 @@ DELIVERABLE_MEDIA_TYPE = {
 
 LEGACY_SOURCE_KINDS = {"snapshot", "material", "reference", "design_artifact", "alignment"}
 
-V1_SOURCE_KINDS = {"archive", "session"}
+V1_SOURCE_KINDS = {"archive", "session", "commit"}
 SOURCE_KINDS = LEGACY_SOURCE_KINDS | V1_SOURCE_KINDS
 DISPOSITIONS = {"include", "compress", "omit", "redact", "defer"}
 BLOCK_TYPES = {"heading", "paragraph", "callout", "list", "table", "figure", "code"}
@@ -408,6 +408,7 @@ def init_report(
     title: str,
     *,
     formats: list[str] | None = None,
+    from_source: str | None = None,
 ) -> Path:
     project = Path(project).resolve()
     meta = _workspace(project)
@@ -420,11 +421,19 @@ def init_report(
     selected_formats = list(dict.fromkeys(formats or sorted(REPORT_FORMATS)))
     if not selected_formats or any(value not in REPORT_FORMATS for value in selected_formats):
         raise ProjectError("report formats 必须是 docx、html、pptx 的非空子集")
+    plan = _new_plan(meta, report_id, title.strip(), selected_formats)
+    if from_source is not None:
+        if not isinstance(from_source, str) or "@" not in from_source:
+            raise ProjectError(
+                "report --from 必须是 `<project>@<commit>`："
+                f"{from_source!r}"
+            )
+        plan["sources"] = [{"id": "s-0001", "kind": "commit", "ref": from_source}]
     with _writer(project):
         for subdir in (directory / "plans", directory / "artifacts", directory / "previews"):
             subdir.mkdir(parents=True, exist_ok=False)
         plan_file = directory / "plan.json"
-        _write_json(plan_file, _new_plan(meta, report_id, title.strip(), selected_formats))
+        _write_json(plan_file, plan)
         _write_json(
             manifest_path(project, report_id),
             _new_manifest(meta, report_id, title.strip()),
@@ -601,6 +610,37 @@ def _resolve_v1_entity_source(
     }, []
 
 
+def _resolve_v1_commit_source(
+    project: Path, source_id: str, ref: str
+) -> tuple[dict | None, list[str]]:
+    """v1 来源：`<project>@<commit>`（钉 commit；sha256 = text_tree_hash）。"""
+
+    from . import commit_reader
+
+    try:
+        project_spec, commit_spec = commit_reader.split_ref(ref)
+        project_ref = commit_reader.resolve_project(
+            project_spec, space=refs.find_ancestor_space(project)
+        )
+    except commit_reader.CommitReaderError as exc:
+        return None, [f"source {source_id}：{exc}"]
+    resolved = commit_reader.resolve_commit(project_ref.root, commit_spec)
+    if resolved is None:
+        return None, [
+            f"source {source_id} 的 commit 不可达：{project_spec}@{commit_spec}"
+        ]
+    record = load_json(project_ref.root / "record.json", {}) or {}
+    title = record.get("name") or project_ref.project_id
+    return {
+        "id": source_id,
+        "kind": "commit",
+        "ref": ref,
+        "sha256": commit_reader.text_tree_hash(project_ref.root, resolved),
+        "title": f"{title} · {resolved[:12]}",
+        "locator": f"{project_ref.project_id}@{resolved}",
+    }, []
+
+
 def _resolve_v1_material(
     project: Path, source_id: str, ref: str
 ) -> tuple[dict | None, list[str]]:
@@ -672,6 +712,17 @@ def _resolve_source(project: Path, source: dict) -> tuple[dict | None, list[str]
         return None, errors
 
     workspace_kind = _workspace(project)["kind"]
+    if kind == "commit":
+        if workspace_kind != "v1":
+            return None, [
+                f"source {source_id}.kind=commit 只在 v1 Project 可用"
+            ]
+        item, source_errors = _resolve_v1_commit_source(project, source_id, ref)
+        if source_errors:
+            return None, source_errors
+        if expected is not None and expected != item["sha256"]:
+            return None, [f"source {source_id}.sha256 与当前来源不一致"]
+        return item, []
     if kind in {"archive", "session"}:
         if workspace_kind != "v1":
             return None, [

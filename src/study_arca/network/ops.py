@@ -17,8 +17,11 @@ from __future__ import annotations
 
 import copy
 import os
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from .. import commit_reader
+from ..entity import _substrate as entity_substrate
 from ..refs import is_entity_ref, network_id_for_entity
 from . import _substrate, model
 from .errors import NetworkOpError
@@ -211,12 +214,160 @@ def _resolved_root(entity: Any) -> str:
         return os.path.normcase(str(entity.root))
 
 
+def _light_model(entity: Any):
+    model, page_paths, errors, _notices = _substrate.load_model_lenient(
+        _require_space(entity), verify_files=False
+    )
+    if model is None:
+        detail = "; ".join(f"{item.code}: {item.message}" for item in errors[:3])
+        raise NetworkOpError(f"Space 物理树不可用：{detail}")
+    return model, page_paths
+
+
+def _target_page_id(entity: Any) -> str:
+    space = _require_space(entity)
+    _model, page_paths = _light_model(entity)
+    rel = _substrate.rel_posix(space.root, entity.root)
+    for page_id, page_rel in page_paths.items():
+        if page_rel == rel:
+            return page_id
+    raise NetworkOpError(f"目标实体根页不在 Page 树中（落点 {rel!r}）")
+
+
+def _source_entries(
+    source_root: Path, commit: str
+) -> dict[str, dict[str, Any]]:
+    entries: dict[str, dict[str, Any]] = {}
+    for item in commit_reader.object_entries(source_root, commit):
+        entries.setdefault(str(item["sha256"]), item)
+    return entries
+
+
+def _unique_filename(entity: Any, filename: str, sha256: str) -> str:
+    """目标页已有同名但不同内容的 File 时，加短摘要后缀避免覆盖。"""
+
+    space = _require_space(entity)
+    page_id = _target_page_id(entity)
+    _model, _page_paths = _light_model(entity)
+    records = [
+        record
+        for record in _model.files.values()
+        if record.owner_page_id == page_id and record.filename == filename
+    ]
+    if not records or all(record.sha256 == sha256 for record in records):
+        return filename
+    path = Path(filename)
+    return f"{path.stem}-{sha256[:8]}{path.suffix}"
+
+
+def _create_node_ref_files(
+    target: Any,
+    source: Any,
+    source_node: Mapping[str, Any],
+    *,
+    commit: str | None,
+    deepcopy: bool,
+) -> list[dict[str, Any]]:
+    """把节点携带的 file refs 落成目标 Page 的 FileRecord（ref 或 deepcopy 字节）。"""
+
+    refs = [
+        item
+        for item in source_node.get("refs") or []
+        if isinstance(item, Mapping) and item.get("kind") == "file"
+    ]
+    if not refs:
+        return []
+    source_root = Path(source.project_ref.root) if source.project_ref else None
+    if source_root is None:
+        raise NetworkOpError(
+            f"源 {source.kind} 缺少所属项目，无法定位上游对象：{source.entity_id}"
+        )
+    resolved = commit or commit_reader.head_commit(source_root)
+    if resolved is None:
+        raise NetworkOpError(
+            f"源项目没有可达 commit，无法登记引用坐标：{source_root}"
+        )
+    entries = _source_entries(source_root, resolved)
+    space = _require_space(target)
+    page_id = _target_page_id(target)
+    created: list[dict[str, Any]] = []
+    for item in refs:
+        sha256 = str(item.get("value") or "")
+        entry = entries.get(sha256)
+        if entry is None:
+            raise NetworkOpError(
+                f"源节点 {source_node['node_id']!r} 的 file ref 在源项目 @{resolved[:12]} "
+                f"的 manifest 中找不到：{sha256[:12]}…"
+            )
+        filename = _unique_filename(target, Path(str(entry.get("path") or "file")).name, sha256)
+        size = int(entry.get("size") or 0)
+        media_type = str(entry.get("media_type") or "application/octet-stream")
+        if deepcopy:
+            object_path = (
+                source_root
+                / str(entry.get("page") or "")
+                / "files"
+                / "objects"
+                / sha256[:2]
+                / sha256[2:4]
+                / sha256
+            )
+            try:
+                payload = object_path.read_bytes()
+            except OSError as exc:
+                raise NetworkOpError(
+                    f"--deepcopy 读取上游对象失败：{object_path}（{exc}）"
+                ) from exc
+            result = entity_substrate.put_file(
+                space,
+                page_id=page_id,
+                filename=filename,
+                payload=payload,
+                media_type=media_type,
+                clear_ref=True,
+            )
+            created.append(
+                {
+                    "sha256": sha256,
+                    "file_id": result["file_id"],
+                    "filename": filename,
+                    "mode": "deepcopy",
+                }
+            )
+        else:
+            result = entity_substrate.put_ref_file(
+                space,
+                page_id=page_id,
+                filename=filename,
+                sha256=sha256,
+                size=size,
+                media_type=media_type,
+                ref={
+                    "project": source.project_ref.project_id,
+                    "page": str(entry.get("page") or ""),
+                    "sha256": sha256,
+                    "commit": resolved,
+                },
+            )
+            created.append(
+                {
+                    "sha256": sha256,
+                    "file_id": result["file_id"],
+                    "filename": filename,
+                    "mode": "ref",
+                }
+            )
+    return created
+
+
 def fork(
     target: Any,
     source: Any,
     node_id: str,
     *,
     forked_at: str | None = None,
+    deepcopy: bool = False,
+    commit: str | None = None,
 ) -> dict[str, Any]:
     """把源网络里的一个节点复制进目标网络（**只读源网络**）。
 
@@ -257,8 +408,28 @@ def fork(
             f"源节点 {node_id!r} 已撤回（retracted）：撤回内容不向外传播（fork 拒绝）"
         )
 
+    source_root = Path(source.project_ref.root) if source.project_ref else None
+    resolved_commit = commit or (
+        commit_reader.head_commit(source_root) if source_root is not None else None
+    )
+    ref_files = _create_node_ref_files(
+        target,
+        source,
+        source_node,
+        commit=resolved_commit,
+        deepcopy=deepcopy,
+    )
+
     network = model.load_network(target)
     existing = [node["node_id"] for node in network["nodes"]]
+    forked_from = {
+        "project_id": source_project_id,
+        "network_id": source_network["network_id"],
+        "session_id": source_network["session_id"],
+        "node_id": source_node["node_id"],
+    }
+    if resolved_commit and (ref_files or commit):
+        forked_from["commit"] = resolved_commit
     node = model.new_node(
         type=source_node["type"],
         label=source_node["label"],
@@ -266,12 +437,7 @@ def fork(
         refs=copy.deepcopy([dict(item) for item in source_node["refs"]]),
         node_id=model.new_node_id(existing),
         created_at=source_node["created_at"],
-        forked_from={
-            "project_id": source_project_id,
-            "network_id": source_network["network_id"],
-            "session_id": source_network["session_id"],
-            "node_id": source_node["node_id"],
-        },
+        forked_from=forked_from,
         forked_at=forked_at or model.now_iso(),
     )
     network["nodes"].append(node)
@@ -287,8 +453,11 @@ def fork(
             "entity_id": source.entity_id,
             "network_id": source_network["network_id"],
             "node_id": source_node["node_id"],
+            "commit": resolved_commit,
             "path": str(source.network_path),
         },
+        blobs=ref_files,
+        deepcopy=deepcopy,
     )
 
 

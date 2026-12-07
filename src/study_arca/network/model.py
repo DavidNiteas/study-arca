@@ -67,7 +67,10 @@ EDGE_KEYS = EDGE_REQUIRED_KEYS | EDGE_OPTIONAL_KEYS
 FORKED_FROM_KEYS = frozenset({"project_id", "network_id", "session_id", "node_id"})
 
 
-FORKED_FROM_OPTIONAL_KEYS = frozenset({"archive_version"})
+FORKED_FROM_OPTIONAL_KEYS = frozenset({"archive_version", "commit"})
+
+
+_COMMIT_RE = re.compile(r"^[0-9a-f]{7,64}$")
 
 
 NODE_ID_RE = re.compile(r"^n-[a-z0-9][a-z0-9-]{0,63}$")
@@ -350,6 +353,17 @@ def node_issues(node: Any, path: str = "node") -> list[Issue]:
                     "forked_from_archive_version_invalid",
                     f"forked_from.archive_version 形态非法：{archive_version!r}（应为 v1、v2…）",
                     f"{path}.forked_from.archive_version",
+                )
+            commit = forked_from.get("commit")
+            if commit is not None and (
+                not isinstance(commit, str)
+                or not _COMMIT_RE.match(commit)
+            ):
+                push(
+                    SEVERITY_ERROR,
+                    "forked_from_commit_invalid",
+                    f"forked_from.commit 形态非法：{commit!r}（应为 7–64 位小写 hex）",
+                    f"{path}.forked_from.commit",
                 )
         if forked_at is not None and not _is_timestamp(forked_at):
             push(
