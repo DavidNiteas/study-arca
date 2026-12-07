@@ -80,7 +80,9 @@ def repo(tmp_path: Path) -> Path:
         b'{"schema":"sa.network/1","network_id":"net-root-01","nodes":[{"node_id":"n-root"}],"edges":[]}\n',
     )
     _write(root / "files" / "objects" / root_sha[:2] / root_sha[2:4] / root_sha, b"rootbytes")
-    _write(root / ".arca" / "tmp" / "x.txt", b"tmp\n")
+    _write(root / "__cache__" / "x.txt", b"cache\n")
+    _write(root / "__temp__" / "y.txt", b"temp\n")
+    _write(root / ".arca" / "logs" / "z.log", b"log\n")
     _write(root / "files" / "report" / "rpt-0001" / "plans" / "p.json", b"{}\n")
     _write(root / "files" / "report" / "rpt-0001" / "previews" / "p.png", b"\x00")
     _commit(root, "one")
@@ -94,7 +96,8 @@ def test_text_tree_hash_excludes_objects_and_report_derived(repo: Path):
     assert "ses-1/files/manifest.json" in paths
     assert "ses-1/files/network.json" in paths
     assert not any("objects" in path for path in paths)
-    assert not any(".arca/tmp" in path for path in paths)
+    assert not any("__cache__" in path or "__temp__" in path for path in paths)
+    assert not any(".arca/logs/" in path for path in paths)
     assert not any("plans" in path or "previews" in path for path in paths)
 
     again = commit_reader.text_tree_hash(repo, commit)

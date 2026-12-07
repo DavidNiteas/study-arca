@@ -84,11 +84,33 @@ def test_gitignore_merge_preserves_user_lines_and_is_idempotent(tmp_path):
     assert added == VC.GITIGNORE_RULES
     assert text.startswith("# 用户规则\ndrafts/\n")
     assert "**/files/objects/" in text
-    assert ".arca/tmp/" in text
+    assert "**/__cache__/" in text
+    assert "**/__temp__/" in text
+    assert ".arca/logs/" in text
+    assert ".arca/tmp/" not in text
     # 第二次无任何字节变化
     before = (root / ".gitignore").read_bytes()
     assert VC.ensure_gitignore(root) == ()
     assert (root / ".gitignore").read_bytes() == before
+
+
+def test_gitignore_backfills_new_rules_in_old_project(tmp_path):
+    """旧项目的 `.gitignore` 只有旧规则：ensure 追加缺失项，保留既有内容。"""
+
+    root = _seed_project(tmp_path)
+    (root / ".gitignore").write_text(
+        "# 旧项目\n**/files/objects/\n.arca/tmp/\n", encoding="utf-8"
+    )
+
+    added = VC.ensure_gitignore(root)
+    text = (root / ".gitignore").read_text(encoding="utf-8")
+
+    assert "**/__cache__/" in added
+    assert "**/__temp__/" in added
+    assert ".arca/logs/" in added
+    assert text.startswith("# 旧项目\n**/files/objects/\n.arca/tmp/\n")
+    assert "**/__cache__/" in text and "**/__temp__/" in text and ".arca/logs/" in text
+    assert VC.ensure_gitignore(root) == ()
 
 
 def test_ensure_git_disables_eol_conversion_under_global_autocrlf(tmp_path, monkeypatch):

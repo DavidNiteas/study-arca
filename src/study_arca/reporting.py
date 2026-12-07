@@ -27,6 +27,7 @@ from pathlib import Path
 
 from . import refs
 from . import managed_write
+from . import tempdirs
 from .project import ProjectError, load_json, save_json
 
 
@@ -1245,7 +1246,7 @@ def _build_docx_or_html(
 
     # v1：DOCX 属于版本化交付物 → blob 进 Page 对象区，不落 git 可见路径
     _ensure_report_gitignore(project)
-    build_dir = project / ".arca" / "tmp" / "report" / report_id
+    build_dir = tempdirs.project_temp_dir(project) / "report" / report_id
     build_dir.mkdir(parents=True, exist_ok=True)
     temp_file = build_dir / f"{report_id}-{output_format}{suffix}"
     try:
@@ -1512,7 +1513,7 @@ def _build_pptx(project: Path, report_id: str, plan: dict, document_file: Path) 
 
     # v1：PPTX 属于版本化交付物 → blob 进 Page 对象区
     _ensure_report_gitignore(project)
-    build_dir = project / ".arca" / "tmp" / "report" / report_id
+    build_dir = tempdirs.project_temp_dir(project) / "report" / report_id
     build_dir.mkdir(parents=True, exist_ok=True)
     temp_file = build_dir / f"{report_id}-pptx.pptx"
     try:

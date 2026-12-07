@@ -7,7 +7,7 @@
 关键概念
 --------
 - `text_tree_hash(commit)`：commit 下**受跟踪文本文件**（排除 `**/files/objects/`、
-  报告派生目录、`.arca/tmp/`）按 `path` 排序后：
+  报告派生目录、`**/__cache__/`、`**/__temp__/`、`.arca/logs/`）按 `path` 排序后：
   `sha256("\n".join(f"{path}\\0{blob_sha}"))`。
 - `blobs_at(commit)`：读 commit 下所有 `**/files/manifest.json` 的 `storage=objects`
   条目，逐项查**本地**对象区 → `present | folded | missing`；`folded` 只认当前
@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Iterator
 
 from . import refs
+from .tempdirs import is_cache_or_temp_path
 from .version_control import is_objects_path
 
 
@@ -113,7 +114,9 @@ def _is_excluded_text(path: str) -> bool:
     folded = normalized.casefold()
     if is_objects_path(normalized):
         return True
-    if folded.startswith(".arca/tmp/") or "/.arca/tmp/" in folded:
+    if is_cache_or_temp_path(normalized):
+        return True
+    if folded.startswith(".arca/logs/") or "/.arca/logs/" in folded:
         return True
     return _is_report_derived(normalized)
 

@@ -111,7 +111,8 @@ page `index.md`. The project is **forced into git**: `sa project new` creates `.
 writes `.gitignore` / `.gitattributes`, installs the pre-commit hook, and makes a
 baseline commit.
 
-- `.gitignore` ignores `**/files/objects/` (blob area), `.arca/tmp/`, report-derived dirs.
+- `.gitignore` ignores `**/files/objects/` (blob area), `**/__cache__/`, `**/__temp__/`,
+  `.arca/logs/`, report-derived dirs.
 - `.gitattributes` contains `* -text`; local `core.autocrlf=false`: no line-ending
   conversion, so large-text registration and hook checks agree.
 - Every later managed write can be committed with `git add -A && git commit`;

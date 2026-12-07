@@ -414,7 +414,7 @@ class ReportV1Tests(SessionWorkspaceTest):
             self.skipTest("python-pptx not installed")
         self._write_plan()
         self._build("pptx")
-        preview = self.project_root / ".arca" / "tmp" / "contact-sheet.png"
+        preview = self.project_root / "__temp__" / "contact-sheet.png"
         preview.parent.mkdir(parents=True, exist_ok=True)
         preview.write_bytes(b"\x89PNG\r\n\x1a\nbinary-preview")
         reporting.register_report_output(

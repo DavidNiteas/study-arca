@@ -111,6 +111,42 @@ class VersionVerifyTests(SessionWorkspaceTest):
         vc = payload["version_chain"]
         self.assertIn(relative, vc["tracked"]["objects_tracked"])
 
+    def test_tracked_cache_or_temp_path_is_an_error(self):
+        for relative in ("__cache__/tracked.txt", "__temp__/tracked.txt"):
+            with self.subTest(relative=relative):
+                path = self.project_root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("tracked\n", encoding="utf-8")
+                self._git("add", "-f", relative)
+                try:
+                    code, payload, _ = self._verify()
+                finally:
+                    self._git("reset", "-q")
+                    path.unlink(missing_ok=True)
+                self.assertNotEqual(code, 0)
+                vc = payload["version_chain"]
+                self.assertIn(relative, vc["derived"]["tracked"])
+                self.assertTrue(any("__cache__/__temp__ 被 git 跟踪" in item for item in vc["errors"]))
+
+    def test_verify_opportunistically_cleans_expired_temp(self):
+        import os
+        import time
+
+        root = self.project_root / "__temp__"
+        root.mkdir(parents=True, exist_ok=True)
+        old = root / "old.txt"
+        old.write_text("old", encoding="utf-8")
+        fresh = root / "fresh.txt"
+        fresh.write_text("fresh", encoding="utf-8")
+        stamp = time.time() - 2 * 86400
+        os.utime(old, (stamp, stamp))
+
+        code, payload, _ = self._verify()
+
+        self.assertEqual(code, 0, payload)
+        self.assertIn("__temp__/old.txt", payload["temp_clean"]["removed"])
+        self.assertTrue(fresh.is_file())
+
     def test_uppercase_objects_path_is_an_error(self):
         relative = "Files/Objects/AB/CD/" + "d" * 64
         path = self.project_root / relative

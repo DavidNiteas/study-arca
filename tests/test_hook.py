@@ -148,7 +148,7 @@ class HookTests(SessionWorkspaceTest):
         env = dict(os.environ, SA_SKIP_HOOKS="1")
         result = self._commit("skip hook", env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        log = self.project_root / ".arca" / "tmp" / "hook-skips.log"
+        log = self.project_root / ".arca" / "logs" / "hook-skips.log"
         self.assertTrue(log.is_file())
         self.assertIn("SA_SKIP_HOOKS=1", log.read_text(encoding="utf-8"))
 

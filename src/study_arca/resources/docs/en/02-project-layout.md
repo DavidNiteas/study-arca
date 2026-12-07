@@ -42,13 +42,15 @@ research/
 ```text
 p-20261130-demo-project/
 ├── .git/                     # project git repository: every commit = a version
-├── .gitignore                # ignores **/files/objects/, .arca/tmp/, report derived dirs
+├── .gitignore                # ignores **/files/objects/, **/__cache__/, **/__temp__/, .arca/logs/, report derived dirs
 ├── .gitattributes            # * -text (no EOL/encoding conversion)
 ├── .arca/
 │   ├── large-text.json       # sa.large-text/1 registry (in git)
 │   ├── hooks/pre-commit      # managed pre-commit hook (in git)
 │   ├── hooks/_runner.json    # local interpreter record (gitignored)
-│   └── tmp/                  # temporary/build intermediates (gitignored)
+│   └── logs/                 # hook skip log (gitignored)
+├── __cache__/                # business cache (gitignored; no manifest/integrity)
+├── __temp__/                 # temporary intermediates (gitignored; 24h auto-expiry)
 ├── record.json               # sa.project/1: machine identity
 ├── index.md                  # project root page
 ├── page.json

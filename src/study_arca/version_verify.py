@@ -19,7 +19,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import blob_policy, large_text, refs
+from . import blob_policy, large_text, refs, tempdirs
 from .entity import _substrate
 from .version_control import (
     GITATTRIBUTES_NAME,
@@ -245,6 +245,7 @@ def inspect_version_chain(
         "status": "ok",
         "errors": errors,
         "tracked": {"files": 0, "blobs": [], "objects_tracked": []},
+        "derived": {"tracked": []},
         "large_text": {"threshold": blob_policy.DEFAULT_LARGE_TEXT_THRESHOLD, "unregistered": []},
         "objects": {
             "state": "skipped",
@@ -276,6 +277,10 @@ def inspect_version_chain(
         "objects_tracked": objects_tracked,
     }
     payload["large_text"]["unregistered"] = unregistered
+    derived_tracked = [
+        path for path in _tracked(root) if tempdirs.is_cache_or_temp_path(path)
+    ]
+    payload["derived"] = {"tracked": derived_tracked}
 
     for item in tracked_blobs:
         errors.append(
@@ -283,6 +288,8 @@ def inspect_version_chain(
         )
     for path in objects_tracked:
         errors.append(f"files/objects/ 被 git 跟踪：{path}")
+    for path in derived_tracked:
+        errors.append(f"__cache__/__temp__ 被 git 跟踪：{path}")
     for item in unregistered:
         errors.append(
             f"未注册超阈值文本：{item['path']}（{item['size']} bytes > 阈值 {threshold}）"
@@ -310,10 +317,12 @@ def report_lines(payload: dict[str, Any]) -> list[str]:
     tracked = payload["tracked"]
     large = payload["large_text"]
     objects = payload["objects"]
+    derived = payload.get("derived") or {"tracked": []}
     lines = [
         f"== 版本链验证 · {payload['status']} ==",
         f"  已跟踪文件 {tracked['files']}；tracked blobs {len(tracked['blobs'])}；"
         f"objects 被跟踪 {len(tracked['objects_tracked'])}；"
+        f"cache/temp 被跟踪 {len(derived['tracked'])}；"
         f"未注册 large-text {len(large['unregistered'])}",
         f"  对象完整性 {objects.get('state')}（pages {objects.get('pages')} / "
         f"entries {objects.get('entries')}）",
@@ -322,6 +331,8 @@ def report_lines(payload: dict[str, Any]) -> list[str]:
         lines.append(f"  ✗ blob {item['path']} [{item['reason']}] {item['size']}B")
     for path in tracked["objects_tracked"]:
         lines.append(f"  ✗ objects 被 git 跟踪：{path}")
+    for path in derived["tracked"]:
+        lines.append(f"  ✗ __cache__/__temp__ 被 git 跟踪：{path}")
     for item in large["unregistered"]:
         lines.append(
             f"  ✗ 未注册 large-text {item['path']} {item['size']}B "

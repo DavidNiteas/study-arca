@@ -107,6 +107,20 @@ def _emit(payload) -> None:
     print(json.dumps(payload, ensure_ascii=False))
 
 
+def _print_temp_clean(payload: dict) -> None:
+    """机会式 `__temp__` 清理的人读摘要（不改变退出码）。"""
+
+    removed = payload.get("removed") or []
+    errors = payload.get("errors") or []
+    if removed:
+        print(
+            f"[sa temp] 已清理过期临时项 {len(removed)} 个（{payload.get('bytes', 0)} B）",
+            file=sys.stderr,
+        )
+    for error in errors:
+        print(f"[sa temp] 清理未完成：{error}", file=sys.stderr)
+
+
 def _load_json_option(
     inline: str | None,
     file_path: str | None,
@@ -252,7 +266,7 @@ def cmd_space(args) -> int:
 def cmd_verify(args) -> int:
     """`sa verify`：既有项目体检 + 版本链「文本/blob 分离」侦查。"""
 
-    from . import refs, version_control
+    from . import refs, tempdirs, version_control
     from .entity import check as check_mod
     from .version_verify import inspect_version_chain, report_lines as vc_report_lines
 
@@ -292,10 +306,20 @@ def cmd_verify(args) -> int:
         else None
     )
     version_chain = inspect_version_chain(project_root, deep=args.deep)
+    temp_clean = None
+    if project_ref is not None:
+        try:
+            temp_clean = tempdirs.clean_project_temp(project_root)
+        except Exception as exc:  # noqa: BLE001 - 机会式清理，绝不阻断体检
+            temp_clean = {"removed": [], "bytes": 0, "errors": [str(exc)]}
     if args.json:
         print(
             json.dumps(
-                {"check": check, "version_chain": version_chain},
+                {
+                    "check": check,
+                    "version_chain": version_chain,
+                    "temp_clean": temp_clean,
+                },
                 ensure_ascii=False,
                 indent=2,
             )
@@ -310,6 +334,8 @@ def cmd_verify(args) -> int:
             )
         for line in vc_report_lines(version_chain):
             print(line, file=sys.stderr)
+        if temp_clean is not None:
+            _print_temp_clean(temp_clean)
     if version_chain["status"] != "ok":
         return 1
     if check is not None and check.get("status") == "fail":
@@ -328,6 +354,7 @@ def cmd_project(args) -> int:
 
     from . import arca as arca_ops
     from . import refs as refs_mod
+    from . import tempdirs
     from . import views as views_mod
     from .entity import check as check_mod
     from .entity.errors import SessionError
@@ -368,7 +395,14 @@ def cmd_project(args) -> int:
         elif args.action == "check":
             project = refs_mod.resolve_project(args.space_ref)
             report = check_mod.check_project(project, deep=bool(getattr(args, "deep", False)))
+            try:
+                temp_clean = tempdirs.clean_project_temp(project.root)
+            except Exception as exc:  # noqa: BLE001 - 机会式清理，绝不阻断体检
+                temp_clean = {"removed": [], "bytes": 0, "errors": [str(exc)]}
+            report = {**report, "temp_clean": temp_clean}
             check_mod.print_report(report)
+            if temp_clean["removed"] or temp_clean["errors"]:
+                _print_temp_clean(temp_clean)
             _emit({"status": report["status"], "command": "project check", **report})
             return 1 if report["status"] == "fail" else 0
         elif args.action == "reconcile":
@@ -1064,6 +1098,43 @@ def cmd_status(args) -> int:
     if counts.get("waivers"):
         print(f"Gate waiver：{counts['waivers']} 项")
     return 0
+
+
+def cmd_temp(args) -> int:
+    """`sa temp clean`：清理项目内过期 `__temp__`（默认 1 天）。"""
+
+    from datetime import timedelta
+
+    from . import refs as refs_mod
+    from . import tempdirs
+
+    if args.action != "clean":
+        raise ProjectError(f"未知 temp 操作：{args.action}")
+    raw = args.project
+    target = Path(raw).resolve() if raw else Path.cwd()
+    try:
+        project = refs_mod.resolve_project(str(target))
+    except RefError as exc:
+        raise ProjectError(f"temp clean 需要项目目录：{target}（{exc}）") from exc
+    days = args.older_than if args.older_than is not None else 1
+    if days < 0:
+        raise ProjectError(f"--older-than 必须是非负整数天：{days}")
+    result = tempdirs.clean_project_temp(project.root, timedelta(days=days))
+    payload = {
+        "status": "ok" if not result["errors"] else "partial",
+        "command": "temp clean",
+        "project_id": project.project_id,
+        "project_root": str(project.root),
+        "older_than_days": days,
+        "removed": len(result["removed"]),
+        "bytes": result["bytes"],
+        "paths": result["removed"],
+        "errors": result["errors"],
+    }
+    if not args.json:
+        _print_temp_clean(result)
+    _emit(payload)
+    return 1 if result["errors"] else 0
 
 
 def cmd_work(args) -> int:
@@ -2686,6 +2757,19 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("project")
     status.add_argument("--json", action="store_true")
     status.set_defaults(func=cmd_status)
+
+    temp = sub.add_parser("temp", help="临时区：clean 清理过期 __temp__（默认 1 天）")
+    temp.add_argument("action", choices=["clean"])
+    temp.add_argument("project", nargs="?", default=None, help="项目目录（缺省 = 当前目录/祖先）")
+    temp.add_argument(
+        "--older-than",
+        type=int,
+        default=1,
+        metavar="Nd",
+        help="过期天数（默认 1 天；0 = 清空所有可清理项）",
+    )
+    temp.add_argument("--json", action="store_true")
+    temp.set_defaults(func=cmd_temp)
 
     pack = sub.add_parser("pack", help="把指定发布版本显式打包到 publish/packed")
     pack.add_argument("project")

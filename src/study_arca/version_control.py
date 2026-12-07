@@ -5,8 +5,9 @@ git **强制启用、不可关闭**：`sa project new` / 迁移建项目都无�
 
 本模块只负责「把项目目录变成一个可提交的 git 仓库」这一层：
 
-- `.gitignore`（增量合并）：忽略 `<page>/files/objects/`（任意深度）、`.arca/tmp/`、
-  报告派生目录，以及 **`.arca/hooks/_runner.json`**（本机解释器/安装记录，不进 git）；
+- `.gitignore`（增量合并）：忽略 `<page>/files/objects/`（任意深度）、`**/__cache__/`、
+  `**/__temp__/`、`.arca/logs/`、报告派生目录，以及 **`.arca/hooks/_runner.json`**
+  （本机解释器/安装记录，不进 git）；
   **不**忽略 manifest / 卡 / 正文 / `record.json` / `.arca/large-text.json` / `pre-commit`；
 - `.arca/hooks/` 目录 + `core.hooksPath=.arca/hooks`：`pre-commit`（可版本化机制）进 git，
   `_runner.json`（本机事实）被忽略；存量误跟踪的 runner 在下次 ensure 时 `git rm --cached`；
@@ -33,6 +34,7 @@ GITATTRIBUTES_NAME = ".gitattributes"
 GITATTRIBUTES_RULE = "* -text"
 HOOKS_REL = ".arca/hooks"
 HOOKS_PATH_CONFIG = ".arca/hooks"
+LOGS_REL = ".arca/logs"
 RUNNER_NAME = "_runner.json"
 RUNNER_REL = f"{HOOKS_REL}/{RUNNER_NAME}"
 HOOK_NAME = "pre-commit"
@@ -41,7 +43,11 @@ RUNNER_MODULE = "study_arca.hooks.pre_commit"
 #: 受管忽略规则（顺序即追加顺序）。`**/` = 任意深度，覆盖每个 Page 的对象区。
 GITIGNORE_RULES: tuple[str, ...] = (
     "**/files/objects/",
-    ".arca/tmp/",
+    # 业务缓存与临时区：页面根、不进 git；无 manifest、不参与完整性
+    "**/__cache__/",
+    "**/__temp__/",
+    # hook 跳过日志（本机事实，不进 git）
+    ".arca/logs/",
     # hook 解释器/安装记录是**本机**事实，不进 git（pre-commit 脚本才进 git）
     ".arca/hooks/_runner.json",
     # 报告派生件（可再生：预览 / 渲染中间物 / layout、plan 缓存 / HTML 渲染结果）。
@@ -119,8 +125,11 @@ def ensure_gitignore(project_root: Path | str) -> tuple[str, ...]:
             "# --- study-arca 受管（版本链）---\n"
             "# blob 域不进 git：每个 Page 的 files/objects/ 任意深度\n"
             "**/files/objects/\n"
-            "# 临时/派生目录\n"
-            ".arca/tmp/\n"
+            "# 业务缓存与临时区（页面根；无 manifest、不参与完整性）\n"
+            "**/__cache__/\n"
+            "**/__temp__/\n"
+            "# hook 跳过日志（本机事实，不进 git）\n"
+            ".arca/logs/\n"
             "# hook 解释器/安装记录（本机事实，不进 git）\n"
             ".arca/hooks/_runner.json\n"
             "# 报告派生件（预览 / 中间物 / plan·layout 缓存）；交付物走对象区\n"
@@ -211,8 +220,8 @@ def _hook_script() -> str:
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 
 if [ "${SA_SKIP_HOOKS:-}" = "1" ]; then
-  mkdir -p "$ROOT/.arca/tmp" 2>/dev/null || true
-  printf '%s\tSA_SKIP_HOOKS=1\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$ROOT/.arca/tmp/hook-skips.log" 2>/dev/null || true
+  mkdir -p "$ROOT/.arca/logs" 2>/dev/null || true
+  printf '%s\tSA_SKIP_HOOKS=1\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$ROOT/.arca/logs/hook-skips.log" 2>/dev/null || true
   echo "[study-arca] pre-commit 已按 SA_SKIP_HOOKS=1 显式跳过（已写日志）" >&2
   exit 0
 fi

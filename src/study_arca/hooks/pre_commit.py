@@ -24,7 +24,7 @@ from .. import blob_policy, large_text
 from ..version_control import is_objects_path
 
 SKIP_ENV = "SA_SKIP_HOOKS"
-SKIP_LOG_REL = ".arca/tmp/hook-skips.log"
+SKIP_LOG_REL = ".arca/logs/hook-skips.log"
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
