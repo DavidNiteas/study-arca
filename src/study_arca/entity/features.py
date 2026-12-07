@@ -19,6 +19,9 @@
 - **第三谱系根 `view`**：视图的骨架（视图定义 + 输出格式标签）也是段落契约；
   但**输出格式（PPT/HTML/Word）不是标签**——它们是实例级、逐次发布的产物类型，声明在
   模板 `constraints[]` 与 `view-outputs` 段，不进入 `FEATURE_ORDER`（不污染依赖图）。
+- **第四谱系根 `app`**（1.6.0）：把 session 当程序用——入口（`app-entry`）+ 只读契约
+  （`app-contract`）两段是段落契约；契约本身不做运行时强制（只读只靠文档约定），
+  它只是把「这是应用、启动入口与写权限边界在这里」钉在页上。
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ FEATURE_ORDER: tuple[str, ...] = (
     "interactive",
     "survey",
     "material",
+    "app",
 )
 
 
@@ -43,6 +47,7 @@ FEATURE_SECTIONS: dict[str, tuple[str, ...]] = {
     "interactive": ("participants",),
     "survey": ("survey",),
     "material": ("materials",),
+    "app": ("app-entry", "app-contract"),
 }
 
 
@@ -53,6 +58,7 @@ FEATURE_DEPENDS: dict[str, tuple[tuple[str, ...], ...]] = {
     "interactive": (("topic",),),
     "survey": (("topic", "task"),),
     "material": (),
+    "app": (),
 }
 
 
@@ -65,6 +71,8 @@ FEATURE_SECTION_TITLES: dict[str, str] = {
     "participants": "参与方",
     "survey": "调查与来源",
     "materials": "材料",
+    "app-entry": "启动入口",
+    "app-contract": "只读契约",
 }
 
 
@@ -82,13 +90,28 @@ FEATURE_SECTION_GUIDANCE: dict[str, str] = {
     "participants": "参与方逐条登记：姓名/称呼、角色、所属方（双方或多方）。",
     "survey": "来源逐条登记：来源标识、定位（路径或来源 id）、一句话摘要。",
     "materials": "材料逐条登记：材料标识/FileId、一句话摘要、为何相关。",
+    "app-entry": (
+        "启动入口：怎么跑起来——入口形态（python/node/compiled/cli）、启动命令、"
+        "工作目录与端口约定；启动器只是壳，语义以 `__src__/app.json` 为准。"
+    ),
+    "app-contract": (
+        "只读契约：除 `__cache__/<app_id>/` 外不得写任何路径；publish 由 `sa` 执行，"
+        "app 自身不改正文、卡与 manifest。只读靠文档约定，不做运行时摘要检测。"
+    ),
 }
 
 
 SKILL_HOOK_PREFIX = "skill:"
 
 
-ANCHOR_LABELS: tuple[str, ...] = ("task", "view", "interactive", "survey", "material")
+ANCHOR_LABELS: tuple[str, ...] = (
+    "task",
+    "view",
+    "interactive",
+    "survey",
+    "material",
+    "app",
+)
 
 
 def anchored_parts() -> tuple[str, ...]:
@@ -150,7 +173,7 @@ def dependency_issues(tags: Sequence[str] | set[str]) -> list[str]:
 
 
 def lineage_prefix(root_tag: str | None) -> str:
-    """实体 id 前缀由**入口模板的根标签**决定：`task` → `task-`、`view` → `view-`，否则 `ses-`。
+    """实体 id 前缀由**入口模板的根标签**决定：`task` → `task-`、`view` → `view-`、`app` → `app-`，否则 `ses-`。
 
         P3-2 收紧（终修轮裁定）：只有**根标签**（entry 模板的 `tag` 字段）参与前缀派生；
         `features[]` 里的特征标签**不参与**——组合里的 `tst-task` 只是段落契约，不把话题
@@ -159,12 +182,16 @@ def lineage_prefix(root_tag: str | None) -> str:
 
         1.1.0：第三支谱系 `view`（呈）的入口模板根标签派生 `view-`；输出格式
         （PPT/HTML/Word）不是根标签——它们是视图内部的输出标签族，不改变实体谱系。
+        1.6.0：第四支谱系 `app`（用）的入口模板根标签派生 `app-`；`ftl-app` 是特征模板，
+        不能直接实例化，`app-` 前缀只能由 `stp-app` 派生。
     """
 
     if root_tag == "task":
         return "task"
     if root_tag == "view":
         return "view"
+    if root_tag == "app":
+        return "app"
     return "ses"
 
 

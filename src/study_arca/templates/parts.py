@@ -14,6 +14,7 @@ PART_RE = re.compile(
     r"^(abstract|archive|body|"
     r"goal|progress|conclusions|participants|survey|materials|"
     r"view-definition|view-outputs|"
+    r"app-entry|app-contract|"
     r"body\.[a-z0-9][a-z0-9._-]*|extra\.[a-z0-9][a-z0-9._-]*)$"
 )
 

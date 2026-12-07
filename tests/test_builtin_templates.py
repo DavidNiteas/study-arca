@@ -4,7 +4,7 @@
 
 - 仓内定义源文件逐个 `parse_template` 通过（角色/标签/前缀互锁 + 段落契约）；
 - 文件名与内容身份一致（`<id>.<version>.json`）；
-- 十个模板按 arca 级注册无 warning；`features` 展开顺序 = 入口骨架在前、特征段落追加；
+- 十二个模板按 arca 级注册无 warning；`features` 展开顺序 = 入口骨架在前、特征段落追加；
 - 话题模板实例化：`ses-` 前缀、全 inline 单页、`features=["topic"]`；
 - 组合索引（话题⊕调查⊕材料）实例化：卡 `features` 记展开标签、页内有 `{#survey}`/`{#materials}` 锚点；
 - 任务组合：id 前缀变 `task-`，`goal/progress/conclusions` 锚点在页；
@@ -39,9 +39,11 @@ REGISTER_ORDER = (
     "ftl-interactive",
     "ftl-survey",
     "ftl-material",
+    "ftl-app",
     "tst-task",
     "stp-topic",
     "vtl-view",
+    "stp-app",
     "stp-topic-interactive",
     "stp-topic-survey",
     "stp-task-survey-material",
@@ -52,6 +54,7 @@ REGISTER_ORDER = (
 EXPECTED_ROLE_TAG = {
     "stp-topic": ("entry", "topic"),
     "vtl-view": ("entry", "view"),
+    "stp-app": ("entry", "app"),
     "stp-topic-interactive": ("entry", "topic"),
     "stp-topic-survey": ("entry", "topic"),
     "stp-task-survey-material": ("entry", "task"),
@@ -59,6 +62,7 @@ EXPECTED_ROLE_TAG = {
     "ftl-interactive": ("feature", "interactive"),
     "ftl-survey": ("feature", "survey"),
     "ftl-material": ("feature", "material"),
+    "ftl-app": ("feature", "app"),
     "cmp-materials": ("component", None),
 }
 
@@ -73,6 +77,7 @@ EXPECTED_SECTIONS = {
         "materials",
         "archive",
     ],
+    "stp-app": ["abstract", "body", "archive"],
     "stp-topic-interactive": ["abstract", "body", "archive"],
     "stp-topic-survey": ["abstract", "body", "archive"],
     "stp-task-survey-material": ["abstract", "body", "archive"],
@@ -80,12 +85,14 @@ EXPECTED_SECTIONS = {
     "ftl-interactive": ["participants"],
     "ftl-survey": ["survey"],
     "ftl-material": ["materials"],
+    "ftl-app": ["app-entry", "app-contract"],
     "cmp-materials": ["abstract", "body"],
 }
 
 #: 注册回执的生效 sections（组合已展开：入口骨架在前、特征段落按声明序追加）
 EXPECTED_EFFECTIVE_SECTIONS = {
     **EXPECTED_SECTIONS,
+    "stp-app": ["abstract", "body", "archive", "app-entry", "app-contract"],
     "stp-topic-interactive": ["abstract", "body", "archive", "participants"],
     "stp-topic-survey": ["abstract", "body", "archive", "survey"],
     "stp-task-survey-material": [

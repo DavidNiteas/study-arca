@@ -15,7 +15,7 @@
 （`p-YYYYMMDD-slug`）与 `arca_id`（`arca_<name>`）归 arca 业务层管。
 
 **Session 定稿**：`session_id` 收窄为 `<谱系前缀>-YYYYMMDD-<slug>`（话题 `ses-`/
-任务 `task-`/视图 `view-`；与 `project_id` `p-YYYYMMDD-slug` 同一可读前缀风格，见 01 §2.2
+任务 `task-`/视图 `view-`/应用 `app-`；与 `project_id` `p-YYYYMMDD-slug` 同一可读前缀风格，见 01 §2.2
 身份双轨），`SessionRef` 具备落点
 （显式目录或 `project_ref` + id）并能经发现链解析。**Network 定稿**：
 `network_id` 收窄为 `net-YYYYMMDD-<slug>`，每个 session 至多一个网络（单文件
@@ -128,7 +128,7 @@ SHORT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _SPACE_ID_RE = re.compile(r"^space_[A-Za-z0-9_-]+$")
 
 
-SESSION_ID_RE = re.compile(r"^(?:ses|task|view)-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")
+SESSION_ID_RE = re.compile(r"^(?:ses|task|view|app)-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")
 
 
 ENTITY_KINDS = ("session", "section", "chapter", "book")
@@ -143,7 +143,7 @@ ENTITY_ID_PREFIXES = {
 }
 
 
-SESSION_ID_PREFIXES = ("ses", "task", "view")
+SESSION_ID_PREFIXES = ("ses", "task", "view", "app")
 
 ENTITY_CARD_SCHEMAS = {
     "session": "arca.session/1",
@@ -168,7 +168,7 @@ ENTITY_ID_RES = {
 }
 
 ENTITY_ID_RE = re.compile(
-    r"^(?:ses|task|view|sec|ch|bk)-\d{8}-[a-z0-9][a-z0-9-]{0,63}$"
+    r"^(?:ses|task|view|app|sec|ch|bk)-\d{8}-[a-z0-9][a-z0-9-]{0,63}$"
 )
 
 
@@ -312,7 +312,7 @@ class ProjectRef:
 
 @dataclass(frozen=True)
 class SessionRef:
-    """Session 引用：`session_id`（`ses-/task-/view-YYYYMMDD-slug`）+ 所属项目 + 可选显式落点。
+    """Session 引用：`session_id`（`ses-/task-/view-/app-YYYYMMDD-slug`）+ 所属项目 + 可选显式落点。
 
         落点规则：直接持有的 session 住在项目根页子树内，故「项目 + id」不足以
         推出物理目录——嵌套子 session 的目录在父 session 目录之内。因此 `root_dir` 可显式
@@ -326,7 +326,7 @@ class SessionRef:
     def __post_init__(self) -> None:
         if not isinstance(self.session_id, str) or not SESSION_ID_RE.match(self.session_id):
             raise RefError(
-                f"session_id 形态非法：{self.session_id!r}（应为 ses-/task-/view-YYYYMMDD-<小写 slug>）"
+                f"session_id 形态非法：{self.session_id!r}（应为 ses-/task-/view-/app-YYYYMMDD-<小写 slug>）"
             )
         if self.project_ref is not None and not isinstance(self.project_ref, ProjectRef):
             raise RefError(f"project_ref 必须是 ProjectRef：{self.project_ref!r}")
@@ -596,7 +596,7 @@ def network_id_for_session(session_id: str) -> str:
     sid = _text(session_id, "session_id")
     if not SESSION_ID_RE.match(sid):
         raise RefError(
-            f"session_id 形态非法：{sid!r}（应为 ses-/task-/view-YYYYMMDD-<小写 slug>）"
+            f"session_id 形态非法：{sid!r}（应为 ses-/task-/view-/app-YYYYMMDD-<小写 slug>）"
         )
     return network_id_for_entity(sid)
 
@@ -1148,7 +1148,7 @@ def resolve_entity(
         expected = (
             f"{ENTITY_ID_PREFIXES[resolved_kind]}-YYYYMMDD-<小写 slug>"
             if resolved_kind
-            else "ses-/task-/view-/sec-/ch-/bk-YYYYMMDD-<小写 slug>"
+            else "ses-/task-/view-/app-/sec-/ch-/bk-YYYYMMDD-<小写 slug>"
         )
         raise RefError(
             f"实体 id 形态非法：{text!r}"
@@ -1210,7 +1210,7 @@ def resolve_session(
         return _session_ref_at(candidate)
 
     if not SESSION_ID_RE.match(text):
-        raise RefError(f"session_id 形态非法：{text!r}（应为 ses-/task-/view-YYYYMMDD-<小写 slug>）")
+        raise RefError(f"session_id 形态非法：{text!r}（应为 ses-/task-/view-/app-YYYYMMDD-<小写 slug>）")
     if project_ref is None:
         project_ref = find_ancestor_project(start)
     if project_ref is None:

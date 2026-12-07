@@ -1,0 +1,33 @@
+{
+  "schema": "arca.session-template/1",
+  "id": "ftl-app",
+  "name": "应用",
+  "description": "应用特征：这个 session 被当作程序使用——入口（`app-entry`）与只读契约（`app-contract`）两段是规范化段落（锚点 app-entry / app-contract）。本模板是特征片段，不能直接实例化：`app-` 前缀只能由声明 features:[\"ftl-app@1\"] 的入口模板（stp-app）派生。写权限仅限 `__cache__/<app_id>/`；除 publish 由 `sa` 执行外，app 不得写 session 的任何内容（只读靠文档约定，不做运行时检测）。",
+  "version": "1",
+  "entity_kind": "session",
+  "role": "feature",
+  "tag": "app",
+  "sections": [
+    {
+      "part": "app-entry",
+      "required": true,
+      "page_policy": "inline",
+      "title": "启动入口",
+      "description": "启动入口：入口形态（python / node / compiled / cli）、启动命令、工作目录与本地端口约定；启动契约以 `__src__/app.json`（sa.app/1）为准，`sa app launcher` 生成的脚本只是壳（内容只有一行 `sa app run <session>`）。"
+    },
+    {
+      "part": "app-contract",
+      "required": true,
+      "page_policy": "inline",
+      "title": "只读契约",
+      "description": "只读契约：除 `__cache__/<app_id>/` 外不得写任何路径；build 产物落 `__cache__/<app_id>/`，publish 由 `sa` 把当前构建推入 `__files__/`（对象区 + manifest），app 自身不改正文、卡与 manifest。只读靠文档约定，不做运行前后摘要检测。"
+    }
+  ],
+  "allowed_child_templates": [],
+  "constraints": [
+    "只读契约：app 除 `__cache__/<app_id>/` 外不得写 session 内任何路径（正文、卡、manifest、`__files__/` 对象区都不写）；publish 是唯一例外，且由 `sa` 执行、只写 session 自己的 owner page。",
+    "app 读取范围：本 session + 项目内文本 + 被引用的外部 blob（ref）；ref 对象可能缺失，app 必须按「引用不可用」容忍；不得遍历其它 session 的 blob。",
+    "启动契约以 `__src__/app.json`（sa.app/1）为准；启动器脚本是派生壳（落 `__cache__/<app_id>/launch.cmd` / `launch.sh`，可重建）。",
+    "执行项目代码需显式 `--allow-exec`，trust 摘要按 `__src__` 工作树记录；只读约束为文档约定，不做运行前后检测。"
+  ]
+}

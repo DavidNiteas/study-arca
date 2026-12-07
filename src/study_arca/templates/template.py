@@ -99,6 +99,9 @@ DEFAULT_TITLES = {
     "view-definition": "视图定义",
     "view-outputs": "输出与格式",
 
+    "app-entry": "启动入口",
+    "app-contract": "只读契约",
+
 
     "body.goal": "目标与意图",
     "body.progress": "规划与进展",

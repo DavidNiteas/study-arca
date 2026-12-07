@@ -1,0 +1,37 @@
+{
+  "schema": "arca.session-template/1",
+  "id": "stp-app",
+  "name": "应用",
+  "description": "应用谱系入口（app-，用）：一个 session 被当作程序使用——固定启动入口（CLI 与直接启动）、自己的代码与构建、专属缓存，但不能修改 session 的任何内容。本模板组合 `ftl-app`，铺出启动入口（`app-entry`）与只读契约（`app-contract`）两段；启动契约写在 `__src__/app.json`（sa.app/1），启动器由 `sa app launcher` 派生到 `__cache__/<app_id>/`。app 的唯一可写区是 `__cache__/<app_id>/`；publish 由 `sa` 执行。",
+  "version": "1",
+  "entity_kind": "session",
+  "role": "entry",
+  "tag": "app",
+  "features": ["ftl-app@1"],
+  "sections": [
+    {
+      "part": "abstract",
+      "required": true,
+      "page_policy": "inline",
+      "title": "应用摘要",
+      "description": "一页以内说清：这个应用解决什么问题、入口形态（python/node/compiled/cli）、能力（build / publish）、以及它只写 `__cache__/<app_id>/` 的边界。"
+    },
+    {
+      "part": "body",
+      "required": true,
+      "page_policy": "inline",
+      "title": "正文",
+      "description": "源码组织（`__src__/`）、构建与发布思路、运行态约定（pid/port/token 落 `__cache__/<app_id>/runtime.json`）的自由正文。"
+    },
+    {
+      "part": "archive",
+      "required": false,
+      "page_policy": "inline",
+      "title": "归档",
+      "versioned": true,
+      "description": "面向他人的交付声明：这些发布产物与启动契约可以拿去用。发布即 vN 不可变切片。"
+    }
+  ],
+  "allowed_child_templates": [],
+  "constraints": []
+}

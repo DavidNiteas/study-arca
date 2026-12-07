@@ -265,7 +265,7 @@ class ViewVocabularyTests(unittest.TestCase):
     def test_view_is_third_lineage_root(self):
         self.assertEqual(
             features_mod.FEATURE_ORDER,
-            ("topic", "task", "view", "interactive", "survey", "material"),
+            ("topic", "task", "view", "interactive", "survey", "material", "app"),
         )
         self.assertEqual(
             features_mod.contracted_sections(["view"]),
@@ -276,6 +276,26 @@ class ViewVocabularyTests(unittest.TestCase):
         self.assertEqual(features_mod.lineage_prefix("view"), "view")
         for label in sorted(FORMATS):
             self.assertNotIn(label, features_mod.FEATURE_ORDER)
+
+    def test_app_is_fourth_lineage_root(self):
+        # 1.6.0：app 是第四支谱系根（标签在受控词汇末位；前缀 app-）
+        self.assertEqual(features_mod.FEATURE_ORDER[-1], "app")
+        self.assertEqual(
+            features_mod.FEATURE_SECTIONS["app"], ("app-entry", "app-contract")
+        )
+        self.assertEqual(
+            features_mod.contracted_sections(["app"]), ("app-entry", "app-contract")
+        )
+        self.assertEqual(features_mod.FEATURE_DEPENDS["app"], ())
+        self.assertEqual(features_mod.dependency_issues(["app"]), [])
+        self.assertEqual(features_mod.lineage_prefix("app"), "app")
+        self.assertIn("app", features_mod.ANCHOR_LABELS)
+        self.assertEqual(
+            features_mod.FEATURE_SECTION_TITLES["app-entry"], "启动入口"
+        )
+        self.assertEqual(
+            features_mod.FEATURE_SECTION_TITLES["app-contract"], "只读契约"
+        )
 
     def test_anchor_parts_are_single_sourced(self):
         from study_arca.entity import page as page_mod

@@ -33,7 +33,7 @@ TEMPLATE_SUBDIRS = {
     "synthesis",
 }
 
-EXPECTED_TEMPLATE_FILES = 68
+EXPECTED_TEMPLATE_FILES = 70
 EXPECTED_SKILLS = {
     "interactive-writing",
     "material-mount",
