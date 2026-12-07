@@ -8,8 +8,6 @@ CLI 层把 :class:`SessionError` 转成 `ProjectError`（退出码 2，与 arca/
 from __future__ import annotations
 
 from ..entity.errors import (
-    ArchiveConflict,
-    ArchiveError,
     CardError,
     LifecycleError,
     NarrativeError,
@@ -18,8 +16,6 @@ from ..entity.errors import (
 )
 
 __all__ = [
-    "ArchiveConflict",
-    "ArchiveError",
     "CardError",
     "LifecycleError",
     "NarrativeError",

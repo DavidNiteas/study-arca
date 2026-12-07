@@ -143,15 +143,6 @@ class SuspendResumeCliTests(LifecycleCliCase):
                 self.assertEqual(resumed["command"], f"{kind} resume")
                 self.assertEqual(resumed["lifecycle"], "active")
 
-    def test_suspend_archived_entity_exits_2(self):
-        self.run_ok(["session", "archive", str(self.session_dir), "--note", "归档"])
-        for action in ("suspend", "resume"):
-            with self.subTest(action=action):
-                code, out, err = self.run_cli(["session", action, str(self.session_dir)])
-                self.assertEqual(code, 2)
-                self.assertEqual(out, "")
-                self.assertIn("已归档", err)
-
     def test_blank_note_exits_2(self):
         code, out, err = self.run_cli(
             ["session", "suspend", str(self.session_dir), "--note", "   "]
@@ -168,7 +159,7 @@ class CheckCliTests(LifecycleCliCase):
         report = self.single_json(out)
         self.assertEqual(report["command"], "session check")
         self.assertEqual(report["status"], "ok")
-        self.assertEqual(len(report["checks"]), 9)
+        self.assertEqual(len(report["checks"]), 8)
         self.assertIn("== session", err)
 
     def test_hand_edited_card_exits_1(self):

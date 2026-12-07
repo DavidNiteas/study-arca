@@ -11,7 +11,6 @@ from typing import Any, Mapping
 from ..entity import card as _card
 from ..entity.kinds import (
     ABSTRACT_PART,
-    ARCHIVE_PART,
     SESSION,
     SESSION_SKELETON_PARTS as SKELETON_PARTS,
 )
@@ -34,8 +33,6 @@ PART_RE = _card.PART_RE
 PARENT_MODES = _card.PARENT_MODES
 
 
-ARCHIVE_VERSION_RE = _card.ARCHIVE_VERSION_RE
-
 now_iso = _card.now_iso
 
 
@@ -53,7 +50,6 @@ def new_card(
     title: str,
     parts: Mapping[str, Mapping[str, Any]],
     parent: Mapping[str, Any] | None = None,
-    archive: Mapping[str, Any] | None = None,
     lifecycle_inputs: Mapping[str, Any] | None = None,
     created_at: str | None = None,
     template_sha256: str | None = None,
@@ -70,7 +66,6 @@ def new_card(
         title=title,
         parts=parts,
         parent=parent,
-        archive=archive,
         lifecycle_inputs=lifecycle_inputs,
         created_at=created_at,
         template_sha256=template_sha256,
@@ -83,20 +78,6 @@ def card_bytes(card: Mapping[str, Any]) -> bytes:
     """卡的落盘字节（UTF-8、缩进 2、尾随换行；File 权威，sha256 由写入方算）。"""
 
     return _card.card_bytes(card, SESSION)
-
-
-def next_archive_version(card: Mapping[str, Any]) -> str:
-    """下一个归档版本（`vN+1`；首次为 `v1`）——只读卡索引，不看磁盘。"""
-
-    return _card.next_archive_version(card)
-
-
-def with_archive_version(
-    card: Mapping[str, Any], version: str, *, parts: list[str] | None = None
-) -> dict[str, Any]:
-    """在卡上登记一个归档版本（`versions` 追加、`current` 前移、`parts` 记覆盖范围）。"""
-
-    return _card.with_archive_version(card, version, parts=parts, kind=SESSION)
 
 
 def load_card(session: Any) -> dict[str, Any]:

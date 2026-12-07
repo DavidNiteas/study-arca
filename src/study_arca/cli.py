@@ -520,9 +520,9 @@ def cmd_migrate(args) -> int:
 
 
 def cmd_session(args) -> int:
-    """`sa session new|add-component|list|show|archive|versions|cite|suspend|resume|check`。
+    """`sa session new|add-component|list|show|cite|suspend|resume|check|attach|write-body`。
 
-     元类 + 归档 + 生命周期操作/体检（`versions --revert` 回拨）。
+     元类 + 生命周期操作/体检（版本由 git commit 承载）。
     R：`add-component` 在宿主下挂组件 session（材料库首个物种；显式创建不自动铺）。
         输出遵循 惯例：成功为**单行 JSON**；语义拒绝走 `ProjectError`（退出码 2）；
         `check` 发现问题（fail）退码 1（与 `sa lint` 同口径：问题不是崩溃）。
@@ -533,7 +533,6 @@ def cmd_session(args) -> int:
     from .entity import page as page_mod
     from .entity.errors import SessionError
     from .network.errors import NetworkError
-    from .session import archive as session_archive
     from .session import instantiate as session_instantiate
     from .session import lifecycle as session_lifecycle
     from .session import query as session_query
@@ -594,12 +593,6 @@ def cmd_session(args) -> int:
         elif args.action == "show":
             session = refs_mod.resolve_session(args.target)
             payload = {"status": "ok", "command": "session show", **session_query.show_session(session)}
-        elif args.action == "archive":
-            session = refs_mod.resolve_session(args.target)
-            payload = session_archive.publish(
-                session, parts=args.part, nodes=args.nodes, note=args.note
-            )
-            payload = {"status": "committed", "command": "session archive", **payload}
         elif args.action == "attach":
             if not args.attach_source:
                 raise ProjectError("session attach 需要 <path>（要挂进该页 files/ 的本地文件）")
@@ -628,16 +621,6 @@ def cmd_session(args) -> int:
                 expected_revision=args.expected_revision,
             )
             payload = {"status": "committed", "command": "session write-body", **payload}
-        elif args.action == "versions":
-            session = refs_mod.resolve_session(args.target)
-            if args.revert:
-                reverted = session_archive.revert(
-                    session, args.revert, note=args.note
-                )
-                payload = {"status": "committed", "command": "session versions", **reverted}
-            else:
-                payload = session_archive.versions(session)
-                payload = {"status": "ok", "command": "session versions", **payload}
         elif args.action in ("suspend", "resume"):
             session = refs_mod.resolve_session(args.target)
             if args.action == "suspend":
@@ -660,32 +643,18 @@ def cmd_session(args) -> int:
                 _emit({"command": "session cite --verify", **verify})
                 return 1 if verify["status"] == "broken" else 0
             if not args.source:
-                raise ProjectError(
-                    "session cite 需要 --from <project>@<commit>（或旧形态 --from <session> --version vN）"
+                raise ProjectError("session cite 需要 --from <project>@<commit>")
+            project_spec, commit_spec = commit_reader.split_ref(args.source)
+            project_ref = commit_reader.resolve_project(
+                project_spec, space=target.project_ref.space_ref
+            )
+            try:
+                payload = citation.cite_from_commit(
+                    target, project_ref, commit_spec, args.node
                 )
-            if args.archive_version is None and "@" in args.source:
-                project_spec, commit_spec = commit_reader.split_ref(args.source)
-                project_ref = commit_reader.resolve_project(
-                    project_spec, space=target.project_ref.space_ref
-                )
-                try:
-                    payload = citation.cite_from_commit(
-                        target, project_ref, commit_spec, args.node
-                    )
-                except citation.CitationError as exc:
-                    raise ProjectError(str(exc)) from exc
-                payload = {"status": "committed", "command": "session cite", **payload}
-            else:
-                if not args.archive_version:
-                    raise ProjectError(
-                        "session cite 需要 --version <vN>（引用具体版本；"
-                        "源有哪些版本看 `sa session versions`）；"
-                        "或改用 --from <project>@<commit>"
-                    )
-                source_session = refs_mod.resolve_session(args.source)
-                source_ref = refs_mod.ArchiveRef(source_session, args.archive_version)
-                payload = session_archive.cite(target, source_ref, args.node)
-                payload = {"status": "committed", "command": "session cite", **payload}
+            except citation.CitationError as exc:
+                raise ProjectError(str(exc)) from exc
+            payload = {"status": "committed", "command": "session cite", **payload}
         else:
             raise ProjectError(f"未知 session 操作：{args.action}")
     except (SessionError, RefError, NetworkError) as exc:
@@ -695,9 +664,9 @@ def cmd_session(args) -> int:
 
 
 def cmd_narrative(args) -> int:
-    """`sa section|chapter|book new|list|show|archive|versions|cite|suspend|resume|check`。
+    """`sa section|chapter|book new|list|show|cite|suspend|resume|check|attach|write-body`。
 
-     叙事元类 + 生命周期/体检/引用修订（`cite-add`/`cite-remove`）/`versions --revert`。
+     叙事元类 + 生命周期/体检/引用修订（`cite-add`/`cite-remove`）/commit 引用。
         与 session 命令族对称；实现是四级共用的一份（`study_arca.entity.*`），本函数只做
         kind 绑定与回执组装。输出纪律同：成功为**单行 JSON**；语义拒绝走 `ProjectError`
         （退出码 2）；`check` 的 fail 退码 1。
@@ -708,7 +677,6 @@ def cmd_narrative(args) -> int:
     from .entity import page as page_mod
     from .entity.errors import SessionError
     from .network.errors import NetworkError
-    from .narrative import archive as narrative_archive
     from .narrative import cites as narrative_cites
     from .narrative import lifecycle as narrative_lifecycle
     from .narrative import query as narrative_query
@@ -749,12 +717,6 @@ def cmd_narrative(args) -> int:
                 "command": f"{kind} show",
                 **narrative_query.show_entity(entity),
             }
-        elif args.action == "archive":
-            entity = refs_mod.resolve_entity(args.target, kind=kind)
-            payload = narrative_archive.publish(
-                entity, parts=args.part, nodes=args.nodes, note=args.note
-            )
-            payload = {"status": "committed", "command": f"{kind} archive", **payload}
         elif args.action == "attach":
             if not args.attach_source:
                 raise ProjectError(f"{kind} attach 需要 <path>（要挂进该页 files/ 的本地文件）")
@@ -783,16 +745,6 @@ def cmd_narrative(args) -> int:
                 expected_revision=args.expected_revision,
             )
             payload = {"status": "committed", "command": f"{kind} write-body", **payload}
-        elif args.action == "versions":
-            entity = refs_mod.resolve_entity(args.target, kind=kind)
-            if args.revert:
-                reverted = narrative_archive.revert(
-                    entity, args.revert, note=args.note
-                )
-                payload = {"status": "committed", "command": f"{kind} versions", **reverted}
-            else:
-                payload = narrative_archive.versions(entity)
-                payload = {"status": "ok", "command": f"{kind} versions", **payload}
         elif args.action in ("suspend", "resume"):
             entity = refs_mod.resolve_entity(args.target, kind=kind)
             if args.action == "suspend":
@@ -826,33 +778,18 @@ def cmd_narrative(args) -> int:
                 _emit({"command": f"{kind} cite --verify", **verify})
                 return 1 if verify["status"] == "broken" else 0
             if not args.source:
-                raise ProjectError(
-                    f"{kind} cite 需要 --from <project>@<commit>"
-                    "（或旧形态 --from <源实体> --version vN）"
+                raise ProjectError(f"{kind} cite 需要 --from <project>@<commit>")
+            project_spec, commit_spec = commit_reader.split_ref(args.source)
+            project_ref = commit_reader.resolve_project(
+                project_spec, space=target.project_ref.space_ref
+            )
+            try:
+                payload = citation.cite_from_commit(
+                    target, project_ref, commit_spec, args.node
                 )
-            if args.archive_version is None and "@" in args.source:
-                project_spec, commit_spec = commit_reader.split_ref(args.source)
-                project_ref = commit_reader.resolve_project(
-                    project_spec, space=target.project_ref.space_ref
-                )
-                try:
-                    payload = citation.cite_from_commit(
-                        target, project_ref, commit_spec, args.node
-                    )
-                except citation.CitationError as exc:
-                    raise ProjectError(str(exc)) from exc
-                payload = {"status": "committed", "command": f"{kind} cite", **payload}
-            else:
-                if not args.archive_version:
-                    raise ProjectError(
-                        f"{kind} cite 需要 --version <vN>（引用具体版本；"
-                        f"源有哪些版本看 `sa <entity> versions`）；"
-                        "或改用 --from <project>@<commit>"
-                    )
-                source_entity = refs_mod.resolve_entity(args.source)
-                source_ref = refs_mod.ArchiveRef(source_entity, args.archive_version)
-                payload = narrative_archive.cite(target, source_ref, args.node)
-                payload = {"status": "committed", "command": f"{kind} cite", **payload}
+            except citation.CitationError as exc:
+                raise ProjectError(str(exc)) from exc
+            payload = {"status": "committed", "command": f"{kind} cite", **payload}
         else:
             raise ProjectError(f"未知 {kind} 操作：{args.action}")
     except (SessionError, RefError, NetworkError) as exc:
@@ -2377,7 +2314,7 @@ def build_parser() -> argparse.ArgumentParser:
         "session",
         help=(
             "session 元类实例：new 按模板实例化，list 列出，show 查看，"
-            "archive 发布归档切片，versions 归档版本链（--revert 回拨），cite 引用他人归档（fork），"
+            "cite 引用他人 commit，suspend/resume 生命周期，"
             "suspend/resume 生命周期，check 引用完整性体检"
         ),
     )
@@ -2388,8 +2325,6 @@ def build_parser() -> argparse.ArgumentParser:
             "add-component",
             "list",
             "show",
-            "archive",
-            "versions",
             "cite",
             "suspend",
             "resume",
@@ -2403,7 +2338,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         default=None,
         help=(
-            "项目目录/ID（new/list）或 session 目录/ID（show/archive/versions；"
+            "项目目录/ID（new/list）或 session 目录/ID（show；"
             "cite 时为**目标** session）"
         ),
     )
@@ -2419,20 +2354,8 @@ def build_parser() -> argparse.ArgumentParser:
             "非空时校验准入）。省略 = 项目顶层 session"
         ),
     )
-    session.add_argument(
-        "--part",
-        action="append",
-        default=None,
-        help="部分归档：只归档该 part（可重复；省略 = 整归档）",
-    )
     session.add_argument("--note", default=None, help="发布者声明/挂起原因（按动作取义）")
-    session.add_argument(
-        "--revert", dest="revert", default=None, help="versions：把 current 回拨到 vN（追加式新版本）"
-    )
     session.add_argument("--from", dest="source", default=None, help="cite：源 session 或 <project>@<commit>")
-    session.add_argument(
-        "--version", dest="archive_version", default=None, help="cite（旧形态）：引用的归档版本（vN）"
-    )
     session.add_argument(
         "--node",
         action="append",
@@ -2444,12 +2367,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="cite --verify：校验 citation 记录（ok/drifted/broken）",
-    )
-    session.add_argument(
-        "--nodes",
-        action="append",
-        default=None,
-        help="archive：显式指定归档节点集（可重复；优先于 props.part 自动收集）",
     )
     session.add_argument(
         "--date",
@@ -2495,7 +2412,7 @@ def build_parser() -> argparse.ArgumentParser:
             name,
             help=(
                 f"{name} 叙事元类实例：new 按模板实例化，list 列出，show 查看，"
-                "archive 发布归档切片，versions 归档版本链（--revert 回拨），cite 引用他人归档（fork），"
+                "cite 引用他人 commit，suspend/resume 生命周期，"
                 "cite-add/cite-remove 修订跨级引用，suspend/resume 生命周期，check 体检"
             ),
         )
@@ -2505,8 +2422,6 @@ def build_parser() -> argparse.ArgumentParser:
                 "new",
                 "list",
                 "show",
-                "archive",
-                "versions",
                 "cite",
                 "cite-add",
                 "cite-remove",
@@ -2522,7 +2437,7 @@ def build_parser() -> argparse.ArgumentParser:
             nargs="?",
             default=None,
             help=(
-                "项目目录/ID（new/list）或实体目录/ID（show/archive/versions；"
+                "项目目录/ID（new/list）或实体目录/ID（show；"
                 "cite 时为**目标**实体）"
             ),
         )
@@ -2546,20 +2461,8 @@ def build_parser() -> argparse.ArgumentParser:
                 "只写本级卡的 cites[]）"
             ),
         )
-        narrative_cli.add_argument(
-            "--part",
-            action="append",
-            default=None,
-            help="部分归档：只归档该 part（可重复；省略 = 整归档）",
-        )
         narrative_cli.add_argument("--note", default=None, help="发布者声明/挂起原因/cite 说明（按动作取义）")
-        narrative_cli.add_argument(
-            "--revert", dest="revert", default=None, help="versions：把 current 回拨到 vN（追加式新版本）"
-        )
         narrative_cli.add_argument("--from", dest="source", default=None, help="cite：源实体或 <project>@<commit>")
-        narrative_cli.add_argument(
-            "--version", dest="archive_version", default=None, help="cite（旧形态）：引用的归档版本（vN）"
-        )
         narrative_cli.add_argument(
             "--node",
             action="append",
@@ -2571,12 +2474,6 @@ def build_parser() -> argparse.ArgumentParser:
             action="store_true",
             default=False,
             help="cite --verify：校验 citation 记录（ok/drifted/broken）",
-        )
-        narrative_cli.add_argument(
-            "--nodes",
-            action="append",
-            default=None,
-            help="archive：显式指定归档节点集（可重复；优先于 props.part 自动收集）",
         )
         narrative_cli.add_argument(
             "--date",

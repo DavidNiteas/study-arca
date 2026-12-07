@@ -387,7 +387,7 @@ class BuiltinInstantiateTests(SessionWorkspaceTest):
         )
         comp_ref = refs.resolve_entity(str(Path(component["entity_ref"])))
         card = dict(component["card"])
-        card["lifecycle_inputs"] = {"suspended_at": None, "archived_at": None}
+        card["lifecycle_inputs"] = {"suspended_at": None}
         comp_ref.card_path.write_text(
             json.dumps(card, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )

@@ -88,8 +88,7 @@ An entity card is `files/session.json` (`arca.session/1`; narrative kinds use
   "template_version": "1",
   "template_sha256": "fa96321b0665...",
   "parts": {"abstract": {"page_id": "page_...", "section": "abstract"}},
-  "archive": {"current": null, "versions": []},
-  "lifecycle_inputs": {"suspended_at": null, "archived_at": null},
+  "lifecycle_inputs": {"suspended_at": null},
   "created_at": "2026-11-30T09:00:00+00:00"
 }
 ```
@@ -189,9 +188,9 @@ edge types: basis (conclusion -> support) | contradiction
 
 ## 10. Lifecycle
 
-Projects and sessions share `active`, `suspended` (via `sa session suspend --note`),
-and `archived` (a full archive sets `archived_at`). Resuming only clears the
-pointer; history is never deleted. A partial archive does not change the lifecycle.
+Projects and sessions share `active` and `suspended` (via `sa session suspend --note`).
+Resuming only clears the pointer; history is never deleted. Versions are carried by
+git commits.
 
 ## 11. Write-path discipline
 

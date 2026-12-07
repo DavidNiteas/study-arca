@@ -30,7 +30,6 @@ from narrative_support import NarrativeWorkspaceTest
 
 from study_arca.entity import card as card_mod
 from study_arca.entity import check as check_mod
-from study_arca.session import archive as archive_mod
 
 
 class CheckTest(NarrativeWorkspaceTest):
@@ -80,8 +79,7 @@ class CheckTest(NarrativeWorkspaceTest):
                 "cites",
                 "network",
                 "template",
-                "archive_chain",
-                "features",
+                        "features",
                 "component_lifecycle",
             },
         )
@@ -166,25 +164,6 @@ class CheckPartsAndArchiveTests(CheckTest):
         self.assertTrue(parts["missing"])
         self.assertEqual(self.statuses(report)["card_file_hash"], "ok")
 
-    def test_missing_slice_fails_archive_chain(self):
-        archive_mod.publish(self.section)
-        self.section.archive_slice_path("v1").unlink()
-        report = check_mod.check_entity(self.section)
-        chain = self.item(report, "archive_chain")
-        self.assertEqual(chain["status"], "fail")
-        self.assertEqual(chain["missing"], ["v1"])
-        self.assertEqual(report["status"], "fail")
-
-    def test_orphan_slice_is_warn(self):
-        archive_mod.publish(self.section)
-        source = self.section.archive_slice_path("v1")
-        target = self.section.archive_slice_path("v9")
-        target.write_bytes(source.read_bytes())
-        report = check_mod.check_entity(self.section)
-        chain = self.item(report, "archive_chain")
-        self.assertEqual(chain["status"], "warn")
-        self.assertEqual(chain["orphan"], ["v9"])
-
     def test_unreadable_card_skips_dependent_items(self):
         self.section.card_path.write_text("{ not json", encoding="utf-8")
         report = check_mod.check_entity(self.section)
@@ -194,8 +173,7 @@ class CheckPartsAndArchiveTests(CheckTest):
             "cites",
             "network",
             "template",
-            "archive_chain",
-            "card_file_hash",
+                "card_file_hash",
             "features",
             "component_lifecycle",
         ):
@@ -205,7 +183,6 @@ class CheckPartsAndArchiveTests(CheckTest):
 
 class CheckReadOnlyTests(CheckTest):
     def test_check_does_not_write(self):
-        archive_mod.publish(self.section)
         before = self.tree_bytes(self.project.space_ref.root)
         check_mod.check_entity(self.section)
         check_mod.check_entity(self.session)

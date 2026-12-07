@@ -9,7 +9,6 @@ from __future__ import annotations
 from session_support import FIXED_DATE, SessionWorkspaceTest, template_data
 
 from study_arca import refs
-from study_arca.narrative import cite, publish, versions
 from study_arca.narrative import instantiate as narrative_instantiate
 from study_arca.narrative import query as narrative_query
 from study_arca.session import registry as registry_mod
@@ -88,16 +87,7 @@ class NarrativeWorkspaceTest(SessionWorkspaceTest):
     def new_session(self, *, title: str, slug: str) -> dict:
         return self.instantiate(template_id="stl-demo", title=title, slug=slug)
 
-    # -- 归档 / 查询便捷 ----------------------------------------------------
-
-    def publish(self, entity, **kwargs) -> dict:
-        return publish(entity, **kwargs)
-
-    def versions(self, entity) -> dict:
-        return versions(entity)
-
-    def cite(self, target, source, node_ids=None, **kwargs) -> dict:
-        return cite(target, source, node_ids, **kwargs)
+    # -- 查询便捷 ----------------------------------------------------------
 
     def show(self, entity) -> dict:
         return narrative_query.show_entity(entity)

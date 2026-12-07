@@ -50,7 +50,7 @@
       "page_policy": "inline",
       "title": "归档",
       "versioned": true,
-      "description": "发布即 vN 不可变切片（多输出多版本）：同一受众迭代=同一视图的多次 archive；目标/受众变了=新视图 session。归档 = 「这些内容可以拿去用」，不强制结束生命周期（整归档同时置 archived_at）。"
+      "description": "视图页：同一受众迭代=同一视图的多次 git commit；目标/受众变了=新视图 session。版本由 commit 承载，不再有归档切片。"
     }
   ],
   "constraints": [

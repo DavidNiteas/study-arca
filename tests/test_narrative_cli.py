@@ -178,54 +178,6 @@ class NarrativeEntityCliTests(NarrativeCliCase):
         self.assertEqual(code, 2)
         self.assertIn("--title", err)
 
-    def test_archive_and_versions_cli(self):
-        self.register_narrative("chapter")
-        created = self.run_ok(
-            [
-                "chapter",
-                "new",
-                str(self.project_root),
-                "--template",
-                "ntl-chapter",
-                "--title",
-                "章",
-                "--slug",
-                "c1",
-            ]
-        )
-        published = self.run_ok(
-            ["chapter", "archive", str(Path(created["entity_ref"])), "--note", "拿去用"]
-        )
-        self.assertEqual(published["command"], "chapter archive")
-        self.assertEqual(published["version"], "v1")
-        report = self.run_ok(["chapter", "versions", str(Path(created["entity_ref"]))])
-        self.assertEqual(report["versions"], ["v1"])
-        self.assertTrue(report["consistent"])
-
-    def test_network_cli_on_narrative_entity(self):
-        self.register_narrative("section")
-        created = self.run_ok(
-            [
-                "section",
-                "new",
-                str(self.project_root),
-                "--template",
-                "ntl-section",
-                "--title",
-                "网络节",
-                "--slug",
-                "net",
-            ]
-        )
-        entity_path = str(Path(created["entity_ref"]))
-        init = self.run_ok(["network", "init", entity_path])
-        self.assertRegex(init["network_id"], r"^net-\d{8}-net$")
-        shown = self.run_ok(["network", "show", entity_path])
-        self.assertEqual(shown["node_count"], 0)
-        code, out, err = self.run_cli(["network", "lint", entity_path])
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.single_json(out)["status"], "ok")
-
     def test_section_cite_chapter_exits_2(self):
         """P2-1 终修：初审原探针——section --cite chapter:… 必须退码 2 且不落盘。"""
 

@@ -21,7 +21,6 @@ from pathlib import Path
 from session_support import FIXED_DATE, SessionWorkspaceTest, section, template_data
 
 from study_arca import refs, views
-from study_arca.entity import archive as archive_mod
 from study_arca.entity import check as check_mod
 from study_arca.entity import features as features_mod
 from study_arca.entity import instantiate as entity_instantiate
@@ -209,15 +208,11 @@ class ComponentIronLawTests(SessionWorkspaceTest):
         )
         return payload, refs.resolve_entity(str(Path(payload["entity_ref"])))
 
-    def test_six_commands_are_refused_for_component(self):
+    def test_two_commands_are_refused_for_component(self):
         _payload, comp = self._component()
         actions = (
             lambda: entity_lifecycle.suspend(comp),
             lambda: entity_lifecycle.resume(comp),
-            lambda: entity_lifecycle.archive_inputs(comp),
-            lambda: entity_lifecycle.clear_archive_inputs(comp),
-            lambda: archive_mod.publish(comp),
-            lambda: archive_mod.cite(comp, refs.ArchiveRef(self._host_ref(), "v1")),
         )
         for action in actions:
             with self.subTest(action=action):
@@ -234,8 +229,6 @@ class ComponentIronLawTests(SessionWorkspaceTest):
         entity_lifecycle.suspend(self._host_ref(), note="整棵暂停")
         self.assertEqual(entity_lifecycle.derive_entity(first), "suspended")
         self.assertEqual(entity_lifecycle.derive_entity(second), "suspended")
-        entity_lifecycle.archive_inputs(self._host_ref())
-        self.assertEqual(entity_lifecycle.derive_entity(second), "archived")
 
     def test_component_is_invisible_to_business_views(self):
         self._component()

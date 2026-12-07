@@ -1,35 +1,23 @@
 """生命周期：**派生**（只读） + **操作**。
 
-退役，生命周期简化为 `active/suspended/archived` + 归档版本链。四级实体同规。
+版本链（1.3.0）后生命周期只剩 `active/suspended`：归档/发布语义已由 git commit 取代，
+不再有归档输入、归档切片或「整归档自动 archived」。四级实体同规。
 
 规则（顺序即优先级）：
 
-1. `archived_at` 有值 → `archived`（归档是「这些内容可以拿去用」的切片声明，不是终点）；
-2. `suspended_at` 有值且未恢复 → `suspended`；
-3. 否则 → `active`。
+1. `suspended_at` 有值且未恢复 → `suspended`；
+2. 否则 → `active`。
 
 派生值**不落卡**（卡里只有 `lifecycle_inputs`），因此「状态只经 CLI 改」的红线翻译成
 「只改输入」。本模块有两组入口：
 
-- **纯函数**：:func:`with_suspended` / :func:`with_resumed` /
-  :func:`with_archived` —— 只算新卡，不碰磁盘；
-- **操作**：:func:`suspend` / :func:`resume` / :func:`archive_inputs` /
-  :func:`clear_archive_inputs` —— 读卡 → 校验状态迁移 → :func:`card.write_card`
-  （受管写，卡的字节进 `files/manifest.json`，绕过承载层直写会被判 `file_hash_mismatch`）。
+- **纯函数**：:func:`with_suspended` / :func:`with_resumed` —— 只算新卡，不碰磁盘；
+- **操作**：:func:`suspend` / :func:`resume` —— 读卡 → 校验状态迁移 →
+  :func:`card.write_card`（受管写，卡的字节进 `files/manifest.json`，绕过承载层直写会被判
+  `file_hash_mismatch`）。
 
-状态迁移口径：
-
-| 操作 | active | suspended | archived |
-|---|---|---|---|
-| suspend | ✓ | 幂等（保留首次时间与原因） | **拒** |
-| resume | 幂等 | ✓ | **拒**（归档态优先） |
-| archive_inputs | ✓ | ✓（archived 压过 suspended，不丢弃挂起输入） | 幂等（保留首次归档时间） |
-| clear_archive_inputs | 幂等 | 清归档输入（仍 suspended） | ✓（同时把 `archive.current` 置空） |
-
-`suspend(note=...)` 可选原因：落卡为 `lifecycle_inputs.suspended_note`（**可选键**，
-0.x 不 bump schema；缺键老卡照常合法），`resume`/`clear_archive_inputs` 一并清除。
-为什么不复用 `note` 一个总名：归档原因已经落在切片 `note` 里，两处语义不同，
-分开命名才不会让「挂起原因」被归档切片覆盖。
+`suspend(note=...)` 可选原因：落卡为 `lifecycle_inputs.suspended_note`（可选键，
+0.x 不 bump schema；缺键老卡照常合法），`resume` 一并清除。
 """
 
 from __future__ import annotations
@@ -43,33 +31,30 @@ from .errors import CardError, LifecycleError
 from .kinds import SESSION, EntityKind
 
 
-LIFECYCLE_VALUES = ("active", "suspended", "archived")
+LIFECYCLE_VALUES = ("active", "suspended")
 
 
-_INPUT_FIELDS = ("suspended_at", "archived_at", "suspended_note")
+_INPUT_FIELDS = ("suspended_at", "suspended_note")
 
 
 def lifecycle_inputs(card: Mapping[str, Any]) -> dict[str, str | None]:
-    """取卡的输入域并归一为 `{suspended_at, archived_at, suspended_note}`。
+    """取卡的输入域并归一为 `{suspended_at, suspended_note}`。
 
-    缺失/`null` 域按空处理——老卡（无 `suspended_note` 键）读出来是 `None`。
+    缺失/`null` 域按空处理——老卡（含历史未知 lifecycle 字段）只忽略这些字段。
     """
 
     raw = card.get("lifecycle_inputs")
     if raw is None:
-        return {"suspended_at": None, "archived_at": None, "suspended_note": None}
+        return {"suspended_at": None, "suspended_note": None}
     if not isinstance(raw, Mapping):
         raise CardError(f"lifecycle_inputs 必须是对象或 null：{raw!r}")
     return {field: raw.get(field) for field in _INPUT_FIELDS}
 
 
 def derive(card: Mapping[str, Any]) -> str:
-    """`active` / `suspended` / `archived`（纯函数，不改卡）。"""
+    """`active` / `suspended`（纯函数，不改卡）。"""
 
-    inputs = lifecycle_inputs(card)
-    if inputs["archived_at"]:
-        return "archived"
-    if inputs["suspended_at"]:
+    if lifecycle_inputs(card)["suspended_at"]:
         return "suspended"
     return "active"
 
@@ -88,10 +73,6 @@ def is_suspended(card: Mapping[str, Any]) -> bool:
     return lifecycle_inputs(card)["suspended_at"] is not None
 
 
-def is_archived(card: Mapping[str, Any]) -> bool:
-    return lifecycle_inputs(card)["archived_at"] is not None
-
-
 def suspended_note(card: Mapping[str, Any]) -> str | None:
     """挂起原因（无则 `None`；恢复后不保留历史原因——卡不是事件日志）。"""
 
@@ -103,17 +84,18 @@ def _with_inputs(
 ) -> dict[str, Any]:
     """把输入域改动写进卡并整体校验（不改磁盘）。
 
-        空值口径：`suspended_at` / `archived_at` 恒在（`null` 表示「未挂起/未归档」，
-     起的卡形状不变）；`suspended_note` 只在有值时出现，清空即**删键**
-        （避免 `suspended_note: null` 这种无信息噪音写进新卡的默认字节）。
+    空值口径：`suspended_at` 恒在（`null` 表示「未挂起」，新卡形状不变）；
+    `suspended_note` 只在有值时出现，清空即**删键**（避免 `suspended_note: null`
+    这种无信息噪音写进新卡的默认字节）。
     """
 
     raw = card.get("lifecycle_inputs")
     inputs: dict[str, Any] = (
-        dict(raw) if isinstance(raw, Mapping) else {"suspended_at": None, "archived_at": None}
+        {key: raw[key] for key in _INPUT_FIELDS if key in raw}
+        if isinstance(raw, Mapping)
+        else {"suspended_at": None}
     )
     inputs.setdefault("suspended_at", None)
-    inputs.setdefault("archived_at", None)
     for field, value in changes.items():
         if field == "suspended_note" and value is None:
             inputs.pop(field, None)
@@ -142,43 +124,11 @@ def with_suspended(
 
 
 def with_resumed(card: Mapping[str, Any], *, kind: EntityKind = SESSION) -> dict[str, Any]:
-    """恢复：清除 `suspended_at` 与挂起原因（归档输入不受影响）。"""
+    """恢复：清除 `suspended_at` 与挂起原因。"""
 
     if not is_suspended(card):
         return dict(card)
     return _with_inputs(card, kind, suspended_at=None, suspended_note=None)
-
-
-def with_archived(
-    card: Mapping[str, Any], at: str | None = None, *, kind: EntityKind = SESSION
-) -> dict[str, Any]:
-    """归档：写 `archived_at`（幂等——保留首次归档时间；不丢弃既有的挂起输入）。"""
-
-    if is_archived(card):
-        return dict(card)
-    return _with_inputs(card, kind, archived_at=at or now_iso())
-
-
-def with_unarchived(
-    card: Mapping[str, Any], *, kind: EntityKind = SESSION
-) -> dict[str, Any]:
-    """撤销归档输入：清 `archived_at` + 归档指针（`archive.versions` 与切片一律保留）。
-
-    为什么连 `archive.current` 一起置空：`current` 的语义是「当前可用结论切片」，
-    撤销归档却留着指针会让卡自相矛盾（派生 active + 「当前可用切片 v2」）。置空是
-    **指针**级撤销，不是历史重写：`versions` 列表与 `files/archive/vN.json` 一律不动。
-    """
-
-    if not is_archived(card) and not (card.get("archive") or {}).get("current"):
-        return dict(card)
-    updated = _with_inputs(card, kind, archived_at=None)
-    archive = card.get("archive")
-    if isinstance(archive, Mapping) and archive.get("current") is not None:
-        cleared = dict(archive)
-        cleared["current"] = None
-        updated["archive"] = cleared
-        validate_card(updated, kind)
-    return updated
 
 
 def _entity_kind(entity: Any) -> EntityKind:
@@ -202,8 +152,6 @@ def _receipt(
         "changed": changed,
         "suspended_at": inputs["suspended_at"],
         "suspended_note": inputs["suspended_note"],
-        "archived_at": inputs["archived_at"],
-        "archive_current": (card.get("archive") or {}).get("current"),
         "card_path": str(entity.card_path),
     }
     if kind.name == "session":
@@ -211,21 +159,12 @@ def _receipt(
     return payload
 
 
-def _apply(
-    entity: Any, transform: Any, *, action: str, forbidden_when_archived: bool
-) -> dict[str, Any]:
-    """公共流程：读卡 → （归档态拒绝）→ 算新卡 → 有变化才受管写。"""
+def _apply(entity: Any, transform: Any) -> dict[str, Any]:
+    """公共流程：读卡 → 算新卡 → 有变化才受管写。"""
 
     kind = _entity_kind(entity)
     card = card_mod.load_card(entity)
     previous = derive(card)
-    if forbidden_when_archived and is_archived(card):
-        raise LifecycleError(
-            f"{kind.label} {entity.entity_id} 已归档（archived_at="
-            f"{lifecycle_inputs(card)['archived_at']}）：归档态优先，拒绝 {action}。"
-            f"归档是「这些内容可以拿去用」的切片声明；要重新纳入演进，先用 "
-            f"clear_archive_inputs（库 API）撤销归档输入（切片与版本链保留）"
-        )
     updated = transform(card)
     changed = updated != dict(card)
     if changed:
@@ -244,74 +183,27 @@ def suspend(
         raise LifecycleError("suspend 的 --note 不能是空白字符串（不要给就省略）")
     text = str(note).strip() if note is not None else None
     return _apply(
-        entity,
-        lambda card: with_suspended(card, at, kind=kind, note=text),
-        action="suspend",
-        forbidden_when_archived=True,
+        entity, lambda card: with_suspended(card, at, kind=kind, note=text)
     )
 
 
 def resume(entity: Any) -> dict[str, Any]:
-    """恢复挂起（未挂起时幂等返回 `changed=False`；归档实体拒绝）。"""
+    """恢复挂起（未挂起时幂等返回 `changed=False`）。"""
 
     require_business_entity(entity, action="resume")
     kind = _entity_kind(entity)
-    return _apply(
-        entity,
-        lambda card: with_resumed(card, kind=kind),
-        action="resume",
-        forbidden_when_archived=True,
-    )
-
-
-def archive_inputs(entity: Any, *, at: str | None = None) -> dict[str, Any]:
-    """置归档输入（`archived_at`）——底层生命周期输入操作，不发切片。
-
-        消费方要的是「切片」请走 `archive.publish`；本操作只改派生输入，
-        用于「先声明归档状态、稍后补切片」或迁移期对齐。
-    """
-
-    kind = _entity_kind(entity)
-    require_business_entity(entity, action="archive_inputs")
-    return _apply(
-        entity,
-        lambda card: with_archived(card, at, kind=kind),
-        action="archive_inputs",
-        forbidden_when_archived=False,
-    )
-
-
-def clear_archive_inputs(entity: Any) -> dict[str, Any]:
-    """撤销归档输入：清 `archived_at` 与 `archive.current`（版本链与切片一律保留）。
-
-    这是「不再声明当前可用切片」的显式动作，不是历史重写：`archive.versions` 不动，
-    `files/archive/vN.json` 一个字节都不删（不可变链）。
-    """
-
-    kind = _entity_kind(entity)
-    require_business_entity(entity, action="clear_archive_inputs")
-    return _apply(
-        entity,
-        lambda card: with_unarchived(card, kind=kind),
-        action="clear_archive_inputs",
-        forbidden_when_archived=False,
-    )
+    return _apply(entity, lambda card: with_resumed(card, kind=kind))
 
 
 __all__ = [
     "LIFECYCLE_VALUES",
-    "archive_inputs",
-    "clear_archive_inputs",
     "derive",
     "derive_entity",
-    "is_archived",
     "is_suspended",
     "lifecycle_inputs",
     "resume",
     "suspend",
     "suspended_note",
-    "with_archived",
     "with_resumed",
     "with_suspended",
-    "with_unarchived",
 ]

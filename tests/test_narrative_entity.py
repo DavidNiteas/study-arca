@@ -60,7 +60,7 @@ class SharedCardEngineTests(unittest.TestCase):
         for kind in kinds.NARRATIVE_KINDS:
             self.assertEqual(kind.skeleton_parts, ("abstract", "body"))
 
-    def test_narrative_card_does_not_require_archive(self):
+    def test_narrative_card_has_no_archive_semantics(self):
         card = entity_card.new_card(
             kinds.BOOK,
             entity_id="bk-20261130-demo",
@@ -73,7 +73,7 @@ class SharedCardEngineTests(unittest.TestCase):
             },
             created_at="2026-11-30T00:00:00+00:00",
         )
-        self.assertEqual(card["archive"], {"current": None, "versions": []})
+        self.assertNotIn("archive", card)
         self.assertEqual(card["cites"], [])
 
     def test_narrative_card_requires_abstract_and_body(self):
@@ -237,7 +237,6 @@ class NarrativeInstantiateTests(NarrativeWorkspaceTest):
     def test_card_managed_write_and_hand_edit_is_caught(self):
         payload = self.new_entity("section", title="受管", slug="managed")
         entity = self.entity_ref(payload)
-        self.publish(entity)
         digest = hashlib.sha256(entity.card_path.read_bytes()).hexdigest()
         model, _paths = entity_substrate.load_model(self.project.space_ref)
         records = [

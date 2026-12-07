@@ -7,7 +7,7 @@
 - W1 `attach_file`（Page 级原语）+ 同名更新 + 大文件 + 受管哈希一致 + 材料段联动；
 - W3 `section/chapter/book new` 无模板（元类骨架）+ 卡 schema 演进 + 带模板不回归；
 - W4 `write_body`（受管写 + revision 冲突）；
-- W8 `archive --nodes` 显式节点集；
+- W8 `archive --nodes` 显式节点集（历史用例已随归档面退役）；
 - W9 `is_component_card` / `is_component_ref` 公开助手；
 - W11 CLI `--date`（四级对称）；
 - W12 归档摘要两维度文案；
@@ -31,11 +31,10 @@ from study_arca import refs
 from study_arca.cli import main
 from study_arca.entity import _substrate as entity_substrate
 from study_arca.entity import attach_file, is_component_card, is_component_ref, write_body
-from study_arca.entity import archive as archive_mod
 from study_arca.entity import card as entity_card
 from study_arca.entity import check as check_mod
 from study_arca.entity import kinds
-from study_arca.entity.errors import ArchiveError, CardError, NarrativeError, SessionError
+from study_arca.entity.errors import CardError, NarrativeError, SessionError
 from study_arca.narrative import instantiate as narrative_instantiate
 from study_arca.network import lint as network_lint
 from study_arca.network import ops as network_ops
@@ -458,95 +457,6 @@ class SkeletonInstantiateTests(SessionWorkspaceTest):
                 parts=parts,
             )
 
-    def test_publish_skeleton_section_has_null_template(self):
-        payload = narrative_instantiate.instantiate(
-            self.project,
-            kind="section",
-            title="无模板归档",
-            slug="archive-plain",
-            date=FIXED_DATE,
-        )
-        entity = refs.resolve_entity(payload["entity_id"], project=self.project)
-        published = archive_mod.publish(entity, note="裸骨架切片")
-        self.assertEqual(published["version"], "v1")
-        data = archive_mod.read_slice(entity, "v1")
-        self.assertIsNone(data["template"]["id"])
-        self.assertIsNone(data["template"]["version"])
-
-
-class ArchiveNodesTests(SessionWorkspaceTest):
-    """W8：`archive --nodes` 显式节点集（含与 --part 并存、未知节点拒绝）。"""
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.register(
-            template_data(
-                template_id="stl-archive",
-                sections=[
-                    section("abstract", "inline"),
-                    section("body", "inline"),
-                    section("conclusions", "inline"),
-                ],
-            )
-        )
-        payload = self.instantiate(
-            template_id="stl-archive", title="归档选择", slug="nodes-select"
-        )
-        self.session = self.session_ref(payload)
-        network_ops.init_network(self.session, created_at="2026-11-30T00:00:00+00:00")
-        self.conclusion = network_ops.add_node(
-            self.session,
-            type="structured",
-            label="结论 A",
-            props={"part": "conclusions"},
-        )["node"]["node_id"]
-        self.gap = network_ops.add_node(
-            self.session, type="gap", label="缺口 B"
-        )["node"]["node_id"]
-        self.other = network_ops.add_node(
-            self.session, type="structured", label="别的 C", props={"part": "body"}
-        )["node"]["node_id"]
-        network_ops.link(
-            self.session, rel="basis", from_node=self.conclusion, to_node=self.gap
-        )
-
-    def test_explicit_nodes_selects_plus_basis_closure(self):
-        published = archive_mod.publish(self.session, nodes=[self.conclusion])
-        self.assertFalse(published["full"])
-        self.assertEqual(published["selection"], "nodes")
-        self.assertEqual(published["explicit_nodes"], [self.conclusion])
-        self.assertEqual(published["nodes"], 2)  # 结论 + basis 闭包里的 gap
-        slice_data = archive_mod.read_slice(self.session, published["version"])
-        self.assertEqual(
-            {node["node_id"] for node in slice_data["nodes"]},
-            {self.conclusion, self.gap},
-        )
-        self.assertEqual(slice_data["selection"]["node_ids"], [self.conclusion])
-        # 只给 --nodes 不推进 lifecycle（部分归档，不是整归档结题）
-        self.assertEqual(published["lifecycle"], "active")
-
-    def test_nodes_prevails_over_part_auto_collection(self):
-        published = archive_mod.publish(
-            self.session, nodes=[self.other], parts=["conclusions"]
-        )
-        slice_data = archive_mod.read_slice(self.session, published["version"])
-        self.assertIn(self.other, {n["node_id"] for n in slice_data["nodes"]})
-        self.assertNotIn(self.conclusion, {n["node_id"] for n in slice_data["nodes"]})
-        self.assertEqual(slice_data["selection"]["parts"], ["conclusions"])
-        self.assertEqual(published["parts"], ["conclusions"])
-
-    def test_unknown_node_is_rejected(self):
-        with self.assertRaises(ArchiveError):
-            archive_mod.publish(self.session, nodes=["n-x9999-ghost"])
-
-    def test_summary_keeps_two_dimensions(self):
-        published = archive_mod.publish(self.session, parts=["conclusions"])
-        self.assertEqual(
-            published["summary"],
-            "已发布 v1（部分：conclusions）｜lifecycle: active",
-        )
-
-
 class ComponentHelperTests(SessionWorkspaceTest):
     """W9：公开助手 is_component_card / is_component_ref。"""
 
@@ -656,23 +566,6 @@ class CliEntryTests(unittest.TestCase):
             ["session", "write-body", session_arg, "--file", str(source)]
         )
         self.assertEqual(written["part"], "body")
-
-        session_dir = Path(payload["session_ref"])
-        network_ops.init_network(refs.resolve_session(str(session_dir)))
-        _stub_id = network_ops.add_node(
-            refs.resolve_session(str(session_dir)), type="gap", label="缺口"
-        )["node"]["node_id"]
-        archived = self.run_ok(
-            [
-                "session",
-                "archive",
-                session_arg,
-                "--nodes",
-                _stub_id,
-            ]
-        )
-        self.assertEqual(archived["selection"], "nodes")
-        self.assertIn("已发布 v1", archived["summary"])
 
     def test_bad_date_is_usage_error(self):
         self.register(template_data(template_id="stl-demo"))

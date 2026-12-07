@@ -175,18 +175,12 @@ def _entity_rows(project: ProjectRef) -> tuple[list[dict[str, Any]], list[str]]:
             if is_component_card(card):
 
                 continue
-            archive = card.get("archive") or {}
-            current = archive.get("current")
-            coverage = (archive.get("parts") or {}).get(current) if current else None
             rows.append(
                 {
                     "kind": kind.name,
                     "entity_id": card[kind.id_field],
                     "title": card["title"],
                     "lifecycle": lifecycle.derive(card),
-                    "archive_current": current,
-                    "archive_versions": len(archive.get("versions") or []),
-                    "archive_coverage": list(coverage) if coverage else None,
                 }
             )
     rows.sort(key=lambda row: (row["kind"], row["entity_id"]))
@@ -198,13 +192,11 @@ def _totals(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
         "total": 0,
         "by_kind": {kind.name: 0 for kind in VIEW_KINDS},
         "by_lifecycle": {state: 0 for state in lifecycle.LIFECYCLE_VALUES},
-        "archive_versions": 0,
     }
     for row in rows:
         totals["total"] += 1
         totals["by_kind"][row["kind"]] += 1
         totals["by_lifecycle"][row["lifecycle"]] += 1
-        totals["archive_versions"] += row["archive_versions"]
     return totals
 
 
@@ -214,8 +206,7 @@ def _project_status_line(totals: dict[str, Any]) -> str:
     return (
         f"{totals['total']} 个实体（session {kinds['session']} / section {kinds['section']}"
         f" / chapter {kinds['chapter']} / book {kinds['book']}）"
-        f"｜活动 {states['active']}｜挂起 {states['suspended']}｜归档 {states['archived']}"
-        f"｜归档版本 {totals['archive_versions']}"
+        f"｜活动 {states['active']}｜挂起 {states['suspended']}"
     )
 
 
@@ -329,7 +320,6 @@ def space_view(
         "total": 0,
         "by_kind": {kind.name: 0 for kind in VIEW_KINDS},
         "by_lifecycle": {state: 0 for state in lifecycle.LIFECYCLE_VALUES},
-        "archive_versions": 0,
     }
     projects: list[dict[str, Any]] = []
     for row in sorted(listing["projects"], key=lambda item: item["project_id"]):
@@ -338,7 +328,6 @@ def space_view(
         problems.extend(f"{row['project_id']}: {item}" for item in row_problems)
         totals = _totals(entity_rows)
         aggregate["total"] += totals["total"]
-        aggregate["archive_versions"] += totals["archive_versions"]
         for kind_name, value in totals["by_kind"].items():
             aggregate["by_kind"][kind_name] += value
         for state, value in totals["by_lifecycle"].items():
@@ -391,21 +380,6 @@ def print_space_view(report: dict[str, Any]) -> None:
         print(line, file=sys.stderr)
 
 
-def _archive_phrase(row: dict[str, Any]) -> str:
-    """归档摘要：把「已发布切片」与「生命周期」拆成两个维度。
-
-        旧文案 `归档 v1（共 1 版）· active` 易被读成「归档了为什么还活动」；部分归档只声明
-        「这一片可以拿去用」，不改 lifecycle。新文案：`已发布 v1（部分：conclusions）`。
-    """
-
-    current = row.get("archive_current")
-    if not current:
-        return "无归档切片"
-    coverage = row.get("archive_coverage")
-    scope = f"部分：{', '.join(coverage)}" if coverage else "全部"
-    return f"已发布 {current}（{scope}）"
-
-
 def project_view_body(rows: list[dict[str, Any]], totals: dict[str, Any]) -> str:
     """项目根页的实体清单正文（确定性渲染）。"""
 
@@ -414,24 +388,20 @@ def project_view_body(rows: list[dict[str, Any]], totals: dict[str, Any]) -> str
         "",
         "> 本段由 `sa project view` 受管刷新（派生视图，块外内容原样保留）。",
         "",
-        "| 级 | 总数 | 活动 | 挂起 | 归档 | 归档版本 |",
-        "|---|---|---|---|---|---|",
+        "| 级 | 总数 | 活动 | 挂起 |",
+        "|---|---|---|---|",
     ]
     for kind in VIEW_KINDS:
         kind_rows = [row for row in rows if row["kind"] == kind.name]
         states = {state: 0 for state in lifecycle.LIFECYCLE_VALUES}
-        versions = 0
         for row in kind_rows:
             states[row["lifecycle"]] += 1
-            versions += row["archive_versions"]
         lines.append(
-            f"| {kind.name} | {len(kind_rows)} | {states['active']} | {states['suspended']}"
-            f" | {states['archived']} | {versions} |"
+            f"| {kind.name} | {len(kind_rows)} | {states['active']} | {states['suspended']} |"
         )
     lines.append(
         f"| **合计** | {totals['total']} | {totals['by_lifecycle']['active']} | "
-        f"{totals['by_lifecycle']['suspended']} | {totals['by_lifecycle']['archived']} | "
-        f"{totals['archive_versions']} |"
+        f"{totals['by_lifecycle']['suspended']} |"
     )
     if rows:
         lines.append("")
@@ -442,8 +412,7 @@ def project_view_body(rows: list[dict[str, Any]], totals: dict[str, Any]) -> str
             lines.append(f"### {kind.name}")
             for row in kind_rows:
                 lines.append(
-                    f"- `{row['entity_id']}` {row['title']} ｜ "
-                    f"{_archive_phrase(row)}｜ lifecycle: {row['lifecycle']}"
+                    f"- `{row['entity_id']}` {row['title']} ｜ lifecycle: {row['lifecycle']}"
                 )
             lines.append("")
         lines.pop()
@@ -544,7 +513,7 @@ def _network_signals(entity: Any) -> tuple[dict[str, Any], str | None]:
             bucket = signals.setdefault(
                 source["session_id"], {"net_refs": [], "forks": []}
             )
-            label = f"{entity.entity_id}@{source.get('archive_version') or '?'}"
+            label = f"{entity.entity_id}@{str(source.get('commit') or '?')[:12]}"
             if label not in bucket["forks"]:
                 bucket["forks"].append(label)
     return signals, None
@@ -578,7 +547,6 @@ def coverage_matrix(project: ProjectRef) -> dict[str, Any]:
                     "session_id": root.name,
                     "title": None,
                     "lifecycle": "unknown",
-                    "archive_versions": 0,
                     "error": str(exc),
                     "signals": {"cites": [], "net_refs": [], "forks": []},
                     "covered": False,
@@ -588,14 +556,11 @@ def coverage_matrix(project: ProjectRef) -> dict[str, Any]:
         if is_component_card(card):
 
             continue
-        archive = card.get("archive") or {}
         sessions.append(
             {
                 "session_id": card["session_id"],
                 "title": card["title"],
                 "lifecycle": lifecycle.derive(card),
-                "archive_versions": len(archive.get("versions") or []),
-                "archive_current": archive.get("current"),
                 "signals": {"cites": [], "net_refs": [], "forks": []},
                 "covered": False,
             }
@@ -673,8 +638,7 @@ def coverage_lines(report: dict[str, Any]) -> list[str]:
     for row in report["rows"]:
         mark = "已收编" if row["covered"] else "未收编"
         lines.append(
-            f"  {row['session_id']} · {row['lifecycle']} · 归档 {row['archive_versions']} 版"
-            f" · {mark}"
+            f"  {row['session_id']} · {row['lifecycle']} · {mark}"
             + (f"（{', '.join(row['covered_by'])}）" if row["covered_by"] else "")
         )
     if report["problems"]:

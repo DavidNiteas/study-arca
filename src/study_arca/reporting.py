@@ -3,9 +3,9 @@
 两种宿主：
 
 - **v1 Project**（`record.json`，session-network 原生体系）：来源可以是 session 的
-  **归档切片**（`<session_id>@vN`）、**session 卡**或 session 的**材料 File**
+  **commit**（`<project>@<commit>`）、**session 卡**或 session 的**材料 File**
   （`<session_id>#<filename>`）；报告工作区落 `files/report/rpt-NNNN/`——`files/`
-  子目录不参与 Page/File 扫描（与归档切片 `files/archive/vN.json` 同参数），
+  子目录不参与 Page/File 扫描（旧 `files/archive/` 遗留切片同样如此），
   在项目根开可见 `report/` 会触发 `missing_page_meta`。
 - **synthesis 工作区**（`project.json` + `synthesis/ledger.json`）：冻结来源
   （snapshot / material / reference / design_artifact / alignment）与
@@ -44,7 +44,7 @@ DELIVERABLE_MEDIA_TYPE = {
 
 LEGACY_SOURCE_KINDS = {"snapshot", "material", "reference", "design_artifact", "alignment"}
 
-V1_SOURCE_KINDS = {"archive", "session", "commit"}
+V1_SOURCE_KINDS = {"session", "commit"}
 SOURCE_KINDS = LEGACY_SOURCE_KINDS | V1_SOURCE_KINDS
 DISPOSITIONS = {"include", "compress", "omit", "redact", "defer"}
 BLOCK_TYPES = {"heading", "paragraph", "callout", "list", "table", "figure", "code"}
@@ -54,8 +54,6 @@ SOURCE_ID_RE = re.compile(r"^[a-z]-\d{4}$")
 SECTION_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,79}$")
 CITATION_RE = re.compile(r"\[\^([a-z]-\d{4})\]")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
-
-ARCHIVE_SOURCE_RE = re.compile(r"^([a-z]+-\d{8}-[a-z0-9][a-z0-9-]{0,63})@(v[1-9][0-9]*)$")
 
 
 def _now() -> str:
@@ -557,18 +555,10 @@ def _session_card(path: Path) -> dict:
 def _resolve_v1_entity_source(
     project: Path, source_id: str, kind: str, ref: str
 ) -> tuple[dict | None, list[str]]:
-    """v1 来源：`archive`（`<session>@vN`）/ `session`（session 卡）。"""
+    """v1 来源：`session`（session 卡；commit 来源见 :func:`_resolve_v1_commit_source`）。"""
+
     session_id = ref
-    version = None
-    if kind == "archive":
-        match = ARCHIVE_SOURCE_RE.fullmatch(ref)
-        if not match:
-            return None, [
-                f"source {source_id}.ref 形态非法：{ref!r}"
-                "（归档来源应为 `<session_id>@vN`，如 task-20261204-round-1@v1）"
-            ]
-        session_id, version = match.group(1), match.group(2)
-    elif not refs.ENTITY_ID_RES["session"].match(ref):
+    if not refs.ENTITY_ID_RES["session"].match(ref):
         return None, [
             f"source {source_id}.ref 形态非法：{ref!r}"
             "（session 来源应为 `<session_id>`，如 task-20261204-round-1）"
@@ -576,26 +566,6 @@ def _resolve_v1_entity_source(
     directory = _session_dir(project, session_id)
     if directory is None:
         return None, [f"source {source_id} 引用了项目中不存在的 session：{session_id}"]
-    if kind == "archive":
-        from .entity.archive import ArchiveError, read_slice
-
-        try:
-            entity = refs.resolve_entity(str(directory))
-            read_slice(entity, version)
-        except (ArchiveError, refs.RefError) as exc:
-            return None, [f"source {source_id} 的归档切片不可用：{exc}"]
-        slice_file = directory / "files" / "archive" / f"{version}.json"
-        if not slice_file.is_file():
-            return None, [f"source {source_id} 的归档切片文件不存在：{slice_file}"]
-        card = _session_card(directory)
-        return {
-            "id": source_id,
-            "kind": kind,
-            "ref": ref,
-            "sha256": _digest_file(slice_file),
-            "title": f"{card.get('title') or session_id} · {version}",
-            "locator": slice_file.relative_to(project).as_posix(),
-        }, []
     card_file = directory / "files" / "session.json"
     if not card_file.is_file():
         return None, [f"source {source_id} 的 session 卡不存在：{card_file}"]
@@ -723,7 +693,7 @@ def _resolve_source(project: Path, source: dict) -> tuple[dict | None, list[str]
         if expected is not None and expected != item["sha256"]:
             return None, [f"source {source_id}.sha256 与当前来源不一致"]
         return item, []
-    if kind in {"archive", "session"}:
+    if kind == "session":
         if workspace_kind != "v1":
             return None, [
                 f"source {source_id}.kind={kind} 只在 v1 Project 可用"
@@ -738,7 +708,7 @@ def _resolve_source(project: Path, source: dict) -> tuple[dict | None, list[str]
     if workspace_kind == "v1" and kind in LEGACY_SOURCE_KINDS - {"material"}:
         return None, [
             f"source {source_id}.kind={kind} 只在 synthesis 工作区可用"
-            "（v1 Project 来源是 archive/session/material）"
+            "（v1 Project 来源是 session/commit/material）"
         ]
     if workspace_kind == "v1" and kind == "material":
         item, source_errors = _resolve_v1_material(project, source_id, ref)

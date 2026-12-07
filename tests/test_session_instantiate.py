@@ -114,7 +114,7 @@ class PagePolicyExpansionTests(SessionWorkspaceTest):
         self.assertLessEqual(set(card), set(card_mod.CARD_KEYS))
         self.assertEqual(card["template_id"], "stl-demo")
         self.assertEqual(card["template_version"], "1")
-        self.assertEqual(card["archive"], {"current": None, "versions": []})
+        self.assertEqual(card["lifecycle_inputs"], {"suspended_at": None})
         # 卡里没有正文：所有 part 描述符只有 page_id/section
         for descriptor in card["parts"].values():
             self.assertEqual(set(descriptor), {"page_id", "section"})

@@ -473,9 +473,9 @@ def import_nodes(
         与 :func:`fork` 的分工：
 
         - `fork` 读的是**源 session 的当前网络**（活引用：源已撤回则拒绝）；
-        - `import_nodes` 读的是调用方给的**冻结节点数据**（切片）：内容与来源坐标都由调用方
-          给（`forked_from` 四字段 + 可选 `archive_version`），网络层只做结构合法性与一次
-          落盘——「引哪个版本、要不要跟源」属归档层语义，不属网络层。
+        - `import_nodes` 读的是调用方给的**冻结节点数据**（commit 引用）：内容与来源坐标
+          都由调用方给（`forked_from` 四字段 + 可选 `commit`），网络层只做结构合法性与一次
+          落盘——「引哪个 commit、要不要跟源」属引用层语义，不属网络层。
 
         `nodes[i]` 形如 `{type, label, props, refs, created_at, forked_from}`；
         `edges[j]` 形如 `{rel, from_index, to_index, note?}`，索引指向本次 `nodes`。

@@ -20,20 +20,10 @@ class CardError(SessionError):
 
 
 class LifecycleError(SessionError):
-    """生命周期操作被拒绝：归档态优先、操作与当前状态不相容等。"""
-
-
-class ArchiveError(SessionError):
-    """归档操作被拒绝（切片内容、版本链、引用坐标等不成立）。"""
-
-
-class ArchiveConflict(ArchiveError):
-    """切片不可变：同版本二次写被拒（或版本链在并发写入后已前移）。"""
+    """生命周期操作被拒绝：操作与当前状态不相容等。"""
 
 
 __all__ = [
-    "ArchiveConflict",
-    "ArchiveError",
     "CardError",
     "LifecycleError",
     "NarrativeError",

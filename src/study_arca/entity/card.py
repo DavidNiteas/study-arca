@@ -34,7 +34,6 @@ from . import _substrate
 from .errors import CardError
 from .kinds import (
     ABSTRACT_PART,
-    ARCHIVE_PART,
     SESSION,
     EntityKind,
 )
@@ -47,16 +46,13 @@ SCHEMA = SESSION.card_schema
 PARENT_MODES = ("direct", "reference")
 
 
-ARCHIVE_VERSION_RE = refs.ARCHIVE_VERSION_RE
-
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 _PART_DESCRIPTOR_KEYS = frozenset({"page_id", "section"})
 _PARENT_KEYS = frozenset({"session_id", "mode"})
 
-_ARCHIVE_KEYS = frozenset({"current", "versions", "parts"})
-
-_LIFECYCLE_KEYS = frozenset({"suspended_at", "archived_at", "suspended_note"})
+#: 历史卡的 `archive{}` 字段：版本链删除面（M3-A）后只做**读容错**，save 即丢弃。
+_LEGACY_KEYS = frozenset({"archive"})
 
 
 _CITE_KEYS = frozenset({"kind", "id", "project_id", "note"})
@@ -84,7 +80,6 @@ def required_keys(kind: EntityKind = SESSION) -> frozenset[str]:
         kind.id_field,
         "title",
         "parts",
-        "archive",
         "created_at",
     }
     if kind.name == SESSION.name:
@@ -116,7 +111,7 @@ def optional_keys(kind: EntityKind = SESSION) -> frozenset[str]:
 
 
 def all_keys(kind: EntityKind = SESSION) -> frozenset[str]:
-    return required_keys(kind) | optional_keys(kind)
+    return required_keys(kind) | optional_keys(kind) | _LEGACY_KEYS
 
 
 def entity_id_of(card: Mapping[str, Any], kind: EntityKind = SESSION) -> str:
@@ -170,57 +165,14 @@ def _validate_part_descriptor(part: str, value: Any) -> None:
         raise CardError(f"parts[{part!r}].section 必须是 section id 或 null：{section!r}")
 
 
-def _validate_archive(archive: Any) -> None:
-    if not isinstance(archive, Mapping):
-        raise CardError(f"archive 必须是对象：{archive!r}")
-    unknown = set(archive) - _ARCHIVE_KEYS
-    if unknown:
-        raise CardError(f"archive 含未知字段：{sorted(unknown)}")
-    versions = archive.get("versions")
-    if not isinstance(versions, (list, tuple)):
-        raise CardError(f"archive.versions 必须是数组：{versions!r}")
-    for version in versions:
-        if not isinstance(version, str) or not ARCHIVE_VERSION_RE.match(version):
-            raise CardError(f"archive.versions 元素必须是 vN：{version!r}")
-    if len(set(versions)) != len(versions):
-        raise CardError(f"archive.versions 不得重复：{list(versions)}")
-    current = archive.get("current")
-    if current is not None and current not in versions:
-        raise CardError(f"archive.current 必须是 versions 之一或 null：{current!r}")
-    coverage = archive.get("parts")
-    if coverage is None:
-        return
-    if not isinstance(coverage, Mapping):
-        raise CardError(f"archive.parts 必须是对象（版本 → 覆盖范围）：{coverage!r}")
-    for version, parts in coverage.items():
-        if version not in versions:
-            raise CardError(
-                f"archive.parts 的键必须是 archive.versions 之一：{version!r}"
-                f"（既有：{list(versions)}）"
-            )
-        if parts is None:
-            continue
-        if not isinstance(parts, (list, tuple)):
-            raise CardError(
-                f"archive.parts[{version!r}] 必须是 null（整归档）或 part 名数组：{parts!r}"
-            )
-        for part in parts:
-            if not isinstance(part, str) or not PART_RE.match(part):
-                raise CardError(f"archive.parts[{version!r}] 含非法 part 名：{part!r}")
-
-
 def _validate_lifecycle_inputs(inputs: Any) -> None:
     if inputs is None:
         return
     if not isinstance(inputs, Mapping):
         raise CardError(f"lifecycle_inputs 必须是对象或 null：{inputs!r}")
-    unknown = set(inputs) - _LIFECYCLE_KEYS
-    if unknown:
-        raise CardError(f"lifecycle_inputs 含未知字段：{sorted(unknown)}")
-    for key in ("suspended_at", "archived_at"):
-        value = inputs.get(key)
-        if value is not None:
-            _require_timestamp(value, f"lifecycle_inputs.{key}")
+    value = inputs.get("suspended_at")
+    if value is not None:
+        _require_timestamp(value, "lifecycle_inputs.suspended_at")
     note = inputs.get("suspended_note")
     if note is not None:
         if not isinstance(note, str) or not note.strip():
@@ -358,7 +310,6 @@ def validate_card(data: Any, kind: EntityKind = SESSION) -> None:
             f"{kind.label} 骨架 = {' + '.join(kind.skeleton_parts)}）"
         )
 
-    _validate_archive(data.get("archive"))
     _validate_lifecycle_inputs(data.get("lifecycle_inputs"))
     if "features" in data:
         _validate_features(data["features"])
@@ -374,7 +325,6 @@ def new_card(
     title: str,
     parts: Mapping[str, Mapping[str, Any]],
     parent: Mapping[str, Any] | None = None,
-    archive: Mapping[str, Any] | None = None,
     lifecycle_inputs: Mapping[str, Any] | None = None,
     created_at: str | None = None,
     template_sha256: str | None = None,
@@ -407,9 +357,6 @@ def new_card(
     if kind.supports_parent:
         card["parent"] = dict(parent) if parent is not None else None
     card["parts"] = {part: dict(descriptor) for part, descriptor in parts.items()}
-    card["archive"] = (
-        dict(archive) if archive is not None else {"current": None, "versions": []}
-    )
     if component:
         if lifecycle_inputs:
             raise CardError(
@@ -419,7 +366,7 @@ def new_card(
         card["lifecycle_inputs"] = (
             dict(lifecycle_inputs)
             if lifecycle_inputs is not None
-            else {"suspended_at": None, "archived_at": None}
+            else {"suspended_at": None}
         )
     if kind.supports_cites:
         card["cites"] = [dict(entry) for entry in (cites or ())]
@@ -431,45 +378,27 @@ def new_card(
 
 
 def card_bytes(card: Mapping[str, Any], kind: EntityKind = SESSION) -> bytes:
-    """卡的落盘字节（UTF-8、缩进 2、尾随换行；File 权威，sha256 由写入方算）。"""
+    """卡的落盘字节（UTF-8、缩进 2、尾随换行；File 权威，sha256 由写入方算）。
 
-    validate_card(card, kind)
-    return (json.dumps(card, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    **旧数据收口**：历史卡的 `archive{}` 与未知 lifecycle 输入只读容错，
+    任何一次 save 都按本函数丢弃（版本链删除面 M3-A）。
+    """
 
-
-def next_archive_version(card: Mapping[str, Any]) -> str:
-    """下一个归档版本（`vN+1`；首次为 `v1`）——只读卡索引，不看磁盘。"""
-
-    archive = card.get("archive") or {}
-    versions = archive.get("versions") or []
-    if not versions:
-        return "v1"
-    return f"v{max(refs.archive_version_number(item) for item in versions) + 1}"
-
-
-def with_archive_version(
-    card: Mapping[str, Any],
-    version: str,
-    *,
-    parts: list[str] | None = None,
-    kind: EntityKind = SESSION,
-) -> dict[str, Any]:
-    """在卡上登记一个归档版本（`versions` 追加、`current` 前移、`parts` 记覆盖范围）。"""
-
-    updated = dict(card)
-    archive = dict(card.get("archive") or {"current": None, "versions": []})
-    versions = list(archive.get("versions") or [])
-    if version in versions:
-        raise CardError(f"归档版本已在卡索引中：{version}（版本链只增不改）")
-    versions.append(version)
-    archive["versions"] = versions
-    archive["current"] = version
-    coverage = dict(archive.get("parts") or {})
-    coverage[version] = list(parts) if parts else None
-    archive["parts"] = coverage
-    updated["archive"] = archive
-    validate_card(updated, kind)
-    return updated
+    payload = dict(card)
+    payload.pop("archive", None)
+    lifecycle = payload.get("lifecycle_inputs")
+    if isinstance(lifecycle, Mapping):
+        cleaned = {
+            key: lifecycle[key]
+            for key in ("suspended_at", "suspended_note")
+            if key in lifecycle
+        }
+        if cleaned:
+            payload["lifecycle_inputs"] = cleaned
+        else:
+            payload.pop("lifecycle_inputs", None)
+    validate_card(payload, kind)
+    return (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
 def load_card(entity: Any) -> dict[str, Any]:

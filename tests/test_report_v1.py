@@ -1,10 +1,10 @@
-"""P6.2b：报告编排域的 v1 原生链（session-network → 归档切片 → 报告 → 输出登记）。
+"""P6.2b：报告编排域的 v1 原生链（session-network → commit → 报告 → 输出登记）。
 
 与 `test_reporting.py`（v0 synthesis 存量链）互补：本文件只用 v1 Project
-（`record.json` + session + network + archive slice），验证：
+（`record.json` + session + network + git commit），验证：
 
 - 报告落点 `files/report/rpt-NNNN/` 不污染 Space 模型（`sa project check` 仍 ok）；
-- 来源三类：`archive:<session>@vN` / `session:<session>` / `material:<session>#<file>`；
+- 来源三类：`commit:<project>@<commit>` / `session:<session>` / `material:<session>#<file>`；
 - 哈希钉版本（发 v2 不改变已绑定 v1 的报告）与篡改检出；
 - DOCX / HTML / PPTX 内容级断言；
 - 统一登记落 `files/outputs/registry.json`，output 记 `source_basis`。
@@ -22,10 +22,8 @@ from pathlib import Path
 
 from session_support import FIXED_DATE, SessionWorkspaceTest
 
-from study_arca import reporting
+from study_arca import commit_reader, reporting
 from study_arca.cli import main
-from study_arca.entity import archive as archive_mod
-from study_arca.entity.archive import read_slice
 from study_arca.entity.page import attach_file
 from study_arca.network import ops as network_ops
 from study_arca.output_registry import output_status, registry_path
@@ -84,11 +82,28 @@ class ReportV1Tests(SessionWorkspaceTest):
             to_node="n-mat-01",
             created_at=FIXED_TS,
         )
-        archive_mod.publish(self.session, note="第一轮整归档", created_at=FIXED_TS)
+        self.commit = self._git_commit("report v1 source")
         self.report_id = "rpt-0001"
         self.plan_file = reporting.init_report(
             self.project_root, self.report_id, "底座可用性阶段报告"
         )
+
+    def _git_commit(self, message: str) -> str:
+        def git(*args: str):
+            return subprocess.run(
+                ["git", "-C", str(self.project_root), *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+
+        git("add", "-A")
+        result = git(
+            "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", message
+        )
+        assert result.returncode == 0, result.stderr
+        return git("rev-parse", "HEAD").stdout.strip()
 
     # -- 夹具 --------------------------------------------------------------
 
@@ -98,8 +113,8 @@ class ReportV1Tests(SessionWorkspaceTest):
         plan["sources"] = [
             {
                 "id": "s-0001",
-                "kind": "archive",
-                "ref": f"{self.session.entity_id}@v1",
+                "kind": "commit",
+                "ref": f"{self.project.project_id}@{self.commit}",
             },
             {"id": "s-0002", "kind": "session", "ref": self.session.entity_id},
             {
@@ -166,7 +181,7 @@ class ReportV1Tests(SessionWorkspaceTest):
                 },
             ],
         }
-        plan["footnotes"] = {"s-0001": "归档切片 v1", "s-0003": "材料 source-note.md"}
+        plan["footnotes"] = {"s-0001": "commit 来源", "s-0003": "材料 source-note.md"}
         plan.update(overrides)
         self.plan_file.parent.mkdir(parents=True, exist_ok=True)
         self.plan_file.write_text(
@@ -207,17 +222,17 @@ class ReportV1Tests(SessionWorkspaceTest):
             code = main(["project", "check", str(self.project_root)])
         self.assertEqual(code, 0)
 
-    def test_v1_sources_resolve_archive_session_and_material(self):
+    def test_v1_sources_resolve_commit_session_and_material(self):
         self._write_plan()
         document_file = reporting.build_report_document(self.project_root, self.report_id)
         document = json.loads(document_file.read_text(encoding="utf-8"))
         digests = {item["id"]: item for item in document["source_digests"]}
-        slice_file = self.session.root / "files/archive/v1.json"
         card_file = self.session.root / "files/session.json"
         material_file = self.session.root / "files/source-note.md"
-        self.assertEqual(digests["s-0001"]["kind"], "archive")
+        self.assertEqual(digests["s-0001"]["kind"], "commit")
         self.assertEqual(
-            digests["s-0001"]["sha256"], reporting._digest_file(slice_file)
+            digests["s-0001"]["sha256"],
+            commit_reader.text_tree_hash(self.project_root, self.commit),
         )
         self.assertEqual(digests["s-0002"]["kind"], "session")
         self.assertEqual(digests["s-0002"]["sha256"], reporting._digest_file(card_file))
@@ -227,29 +242,29 @@ class ReportV1Tests(SessionWorkspaceTest):
         )
         self.assertEqual(
             digests["s-0001"]["locator"],
-            slice_file.relative_to(self.project_root).as_posix(),
+            f"{self.project.project_id}@{self.commit}",
         )
-        read_slice(self.session, "v1")
 
-    def test_archive_source_pins_v1_across_later_versions(self):
+    def test_commit_source_pins_hash_across_later_commits(self):
         plan = self._write_plan()
         first = reporting.resolve_report_sources(self.project_root, plan)
         pinned = {item["id"]: item["sha256"] for item in first}["s-0001"]
-        archive_mod.publish(self.session, note="第二轮整归档", created_at=FIXED_TS)
+        (self.project_root / "later.md").write_text("later\n", encoding="utf-8")
+        self._git_commit("later")
         second = reporting.resolve_report_sources(self.project_root, plan)
         self.assertEqual({item["id"]: item["sha256"] for item in second}["s-0001"], pinned)
         self.assertEqual(reporting.validate_report(self.project_root, self.report_id), [])
 
     def test_v1_rejects_bad_or_foreign_sources(self):
         plan = self._write_plan()
-        plan["sources"][0]["ref"] = "task-29991231-missing@v1"
+        plan["sources"][0]["ref"] = f"{self.project.project_id}@{'0' * 40}"
         errors = reporting.validate_report_plan(self.project_root, plan)
-        self.assertTrue(any("不存在的 session" in error for error in errors), errors)
+        self.assertTrue(any("commit 不可达" in error for error in errors), errors)
 
         plan = self._write_plan()
         plan["sources"][0]["ref"] = f"{self.session.entity_id}"
         errors = reporting.validate_report_plan(self.project_root, plan)
-        self.assertTrue(any("形态非法" in error for error in errors), errors)
+        self.assertTrue(any("<project>@<commit>" in error for error in errors), errors)
 
         plan = self._write_plan()
         plan["sources"][0] = {"id": "s-0001", "kind": "snapshot", "ref": "snap-0001"}
@@ -284,7 +299,7 @@ class ReportV1Tests(SessionWorkspaceTest):
         self.assertTrue(any("当前进展" in text for text in texts))
         self.assertTrue(any("底座可以承载一轮调研循环" in text for text in texts))
         self.assertIn("来源与引用", texts)
-        self.assertTrue(any("轮次一 · v1" in text for text in texts))
+        self.assertTrue(any(self.commit[:12] in text for text in texts))
         self.assertTrue(any("source-note.md" in text for text in texts))
         superscripts = [
             run for paragraph in document.paragraphs for run in paragraph.runs
@@ -505,7 +520,9 @@ class ReportV1Tests(SessionWorkspaceTest):
         self.assertEqual(path, self.project_root / "files/outputs/registry.json")
         data = json.loads(path.read_text(encoding="utf-8"))
         record = next(item for item in data["records"] if item["id"] == output_id)
-        self.assertIn(f"archive:{self.session.entity_id}@v1", record["source_basis"])
+        self.assertIn(
+            f"commit:{self.project.project_id}@{self.commit}", record["source_basis"]
+        )
         self.assertIn(f"session:{self.session.entity_id}", record["source_basis"])
         self.assertIn(
             f"material:{self.session.entity_id}#source-note.md", record["source_basis"]

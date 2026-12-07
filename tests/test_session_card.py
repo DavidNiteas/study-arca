@@ -55,9 +55,8 @@ class CardShapeTests(unittest.TestCase):
         card = make_card()
         for part, descriptor in card["parts"].items():
             self.assertEqual(set(descriptor), {"page_id", "section"}, part)
-        self.assertEqual(card["archive"], {"current": None, "versions": []})
         self.assertEqual(
-            card["lifecycle_inputs"], {"suspended_at": None, "archived_at": None}
+            card["lifecycle_inputs"], {"suspended_at": None}
         )
         self.assertIsNone(card["parent"])
 
@@ -131,25 +130,19 @@ class CardShapeTests(unittest.TestCase):
         with self.assertRaises(CardError):
             make_card(parent={"session_id": "ses-20261130-parent", "mode": "direct", "x": 1})
 
-    def test_archive_index_rules(self):
-        good = {"current": "v2", "versions": ["v1", "v2"]}
-        self.assertEqual(make_card(archive=good)["archive"], good)
-        with self.assertRaises(CardError):
-            make_card(archive={"current": "v3", "versions": ["v1", "v2"]})
-        with self.assertRaises(CardError):
-            make_card(archive={"current": None, "versions": ["v1", "v1"]})
-        with self.assertRaises(CardError):
-            make_card(archive={"current": None, "versions": ["1"]})
-        with self.assertRaises(CardError):
-            make_card(archive={"current": "v1", "versions": ["v1"], "extra": 1})
+    def test_legacy_archive_field_is_tolerated_and_dropped_on_serialize(self):
+        card = make_card()
+        card["archive"] = {"current": "v2", "versions": ["v1", "v2"]}
+        card_mod.validate_card(card)
+        self.assertNotIn(b"archive", card_mod.card_bytes(card))
 
     def test_lifecycle_inputs_are_timestamps_or_null(self):
-        inputs = {"suspended_at": "2026-11-30T01:00:00+00:00", "archived_at": None}
+        inputs = {"suspended_at": "2026-11-30T01:00:00+00:00"}
         self.assertEqual(make_card(lifecycle_inputs=inputs)["lifecycle_inputs"], inputs)
         with self.assertRaises(CardError):
             make_card(lifecycle_inputs={"suspended_at": "yesterday"})
-        with self.assertRaises(CardError):
-            make_card(lifecycle_inputs={"suspended_at": None, "archived_at": None, "x": None})
+        # 未知 lifecycle 键只读容错（save 时按 card_bytes 丢弃）
+        make_card(lifecycle_inputs={"suspended_at": None, "x": None})
         # `null 域`（整个对象为 null）也是合法形态：校验放行，派生按「无输入」处理
         card = make_card()
         card["lifecycle_inputs"] = None
@@ -204,29 +197,19 @@ class CardFileTests(unittest.TestCase):
 
 
 class LifecycleDerivationTests(unittest.TestCase):
-    """任务②：派生三态 + resume（无闭合判据）。"""
+    """派生两态 + resume（无闭合判据）。"""
 
-    def test_three_states(self):
+    def test_two_states(self):
         self.assertEqual(lifecycle.derive(make_card()), "active")
         suspended = lifecycle.with_suspended(make_card(), at="2026-11-30T02:00:00+00:00")
         self.assertEqual(lifecycle.derive(suspended), "suspended")
-        archived = lifecycle.with_archived(make_card(), at="2026-11-30T03:00:00+00:00")
-        self.assertEqual(lifecycle.derive(archived), "archived")
-        self.assertEqual(sorted(lifecycle.LIFECYCLE_VALUES), ["active", "archived", "suspended"])
+        self.assertEqual(sorted(lifecycle.LIFECYCLE_VALUES), ["active", "suspended"])
 
-    def test_archived_wins_over_suspended(self):
-        card = lifecycle.with_suspended(make_card(), at="2026-11-30T02:00:00+00:00")
-        card = lifecycle.with_archived(card, at="2026-11-30T03:00:00+00:00")
-        self.assertEqual(lifecycle.derive(card), "archived")
-
-    def test_resume_clears_only_suspension(self):
+    def test_resume_clears_suspension(self):
         card = lifecycle.with_suspended(make_card(), at="2026-11-30T02:00:00+00:00")
         resumed = lifecycle.with_resumed(card)
         self.assertEqual(lifecycle.derive(resumed), "active")
         self.assertIsNone(resumed["lifecycle_inputs"]["suspended_at"])
-        # 归档输入不受恢复影响
-        archived = lifecycle.with_archived(card, at="2026-11-30T03:00:00+00:00")
-        self.assertEqual(lifecycle.derive(lifecycle.with_resumed(archived)), "archived")
 
     def test_inputs_are_idempotent_and_input_only(self):
         first = lifecycle.with_suspended(make_card(), at="2026-11-30T02:00:00+00:00")

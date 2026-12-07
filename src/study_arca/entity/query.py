@@ -193,7 +193,6 @@ def show_entity(entity: Any, kind: EntityKind | None = None) -> dict[str, Any]:
         "lifecycle": lifecycle.derive_entity(entity),
         "component": is_component_card(card),
         "features": list(card.get("features") or []),
-        "archive": card["archive"],
         "parts": parts,
         "card": card,
         "file_verify": "skipped",

@@ -47,7 +47,7 @@ sa network trace <session> --node <node>   # 沿 basis 回溯依据链
 2. **再读最近轮的 round_close**（对应轮次 `index.md` 的 `{#progress}` 里 `cycle.round_close` 段，或 `{vN}` 归档）：最后一轮做完没有、它明确列出的「未决」是什么。
 3. **最后看 session 状态**：`sa project view` 的 `by_lifecycle` 常显示大量 `active`——这些是历史承载，不是待办清单。
 
-- 真实例：`p-demo-project-alpha` 的 `record.json` 是 `lifecycle=archived` / `legacy_status=delivered`，`sa project view` 显示 `active=61` / `archive_versions=0`；最近轮 `task-20261101-cycle-round-r-demo-cases-v1` 的 `{#progress}` 已有 `round_close rc-demo-cases`（「机制研究已完成、修订与发布完成」＋未决项）。
+- 真实例：`p-demo-project-alpha` 的 `record.json` 是 `legacy_status=delivered`，`sa project view` 显示 `active=61`；最近轮 `task-20261101-cycle-round-r-demo-cases-v1` 的 `{#progress}` 已有 `round_close rc-demo-cases`（「机制研究已完成、修订与发布完成」＋未决项）。
 - 结论：项目已收口，61 个 `active` 是历史承载而非授权待办。**不把 active 旧任务当待办逐个执行**；接手动作是先解读「已完成 / 未决」并等首席研究员授权，不自行开轮或选循环出口。
 
 ### 1.3 建立「我知道什么 / 我缺什么」
@@ -55,7 +55,7 @@ sa network trace <session> --node <node>   # 沿 basis 回溯依据链
 - 已定论：`{#conclusions}` + `structured` 节点；可用版本 = `archive.current`（`vN`）。
 - 证据：`source` / `material` 节点与 `basis` 边；沿反向 DAG（结论 → 依据）确认支撑是否完整。
 - 未决：`gap` 节点（未来 session 的种子）、`dispute` 节点 + `contradiction` 边（未决冲突）。
-- 引用来源：`forked_from`（`project_id` / `network_id` / `session_id` / `node_id` / 可选 `archive_version`）说明「这一版结论从哪里来」。
+- 引用来源：`forked_from`（`project_id` / `network_id` / `session_id` / `node_id` / 可选 `commit`）说明「这一版结论从哪里来」。
 - 迁移项目注意：`edges=0` 是已登记退化（D2）；需要可追溯性时按 09 §3 补边，不改迁移字节。
 
 ### 1.3.1 迁移项目只读导航（网络空边 + 旧证据号）

@@ -10,7 +10,6 @@
 | `cites` | | `cites[]` 方向 + 目标存在性（:mod:`study_arca.entity.cites`） |
 | `network` | | 迷你网络 lint（结构错误 fail / 悬空 refs warn / 开放矛盾 info） |
 | `template` | | 卡钉住的模板摘要 vs 注册表生效摘要（漂移/已不在注册表 → **WARN**） |
-| `archive_chain` | | 卡索引 ↔ 磁盘切片：缺切片 fail / 孤儿切片 warn / 坏切片 fail |
 | `features` |R | 卡 `features` 标签：依赖序（互动→话题…）+ 段落锚点存在性（缺席 **WARN**） |
 | `component_lifecycle` |R | 组件卡出现 `lifecycle_inputs` → **FAIL**（状态必须派生自宿主） |
 | `page_baseline` | 1.0.1 | 页面正文 vs `.wiki/page-baseline.json`（受管写背书）：不一致/未登记/基线缺失 → **WARN**（手改是允许的编辑方式，本项只如实报告偏离） |
@@ -237,54 +236,6 @@ def _check_template(card: dict[str, Any], project: ProjectRef | None) -> dict[st
     )
 
 
-def _check_archive_chain(entity: Any, card: dict[str, Any], kind: EntityKind) -> dict[str, Any]:
-    from .archive import list_slice_versions, read_slice
-    from .errors import ArchiveError
-
-    declared = list((card.get("archive") or {}).get("versions") or [])
-    on_disk = list_slice_versions(entity)
-    missing = [version for version in declared if version not in on_disk]
-    orphan = [version for version in on_disk if version not in declared]
-    invalid: list[dict[str, str]] = []
-    for version in declared:
-        if version in missing:
-            continue
-        try:
-            read_slice(entity, version)
-        except ArchiveError as exc:
-            invalid.append({"version": version, "error": str(exc)})
-    if missing or invalid:
-        detail = []
-        if missing:
-            detail.append(f"卡索引声明但切片缺失：{missing}")
-        if invalid:
-            detail.append(f"切片不可用：{invalid}")
-        return _item(
-            "archive_chain",
-            "archive",
-            "fail",
-            "；".join(detail),
-            missing=missing,
-            invalid=invalid,
-            orphan=orphan,
-        )
-    if orphan:
-        return _item(
-            "archive_chain",
-            "archive",
-            "warn",
-            f"磁盘上有卡索引未登记的切片：{orphan}（版本链只增不改，人工核对）",
-            orphan=orphan,
-        )
-    current = (card.get("archive") or {}).get("current")
-    return _item(
-        "archive_chain",
-        "archive",
-        "ok",
-        f"{len(declared)} 个版本切片齐全（current={current or '无'}）",
-    )
-
-
 def _page_has_anchor(content: Any, anchor: str) -> bool:
     """页正文里是否有约定锚点。
 
@@ -443,7 +394,6 @@ def check_entity(
             ("cites", "cites"),
             ("network", "network"),
             ("template", "archive"),
-            ("archive_chain", "archive"),
             ("features", "features"),
             ("component_lifecycle", "features"),
         ):
@@ -454,7 +404,6 @@ def check_entity(
         checks.append(_check_cites(card, kind, project))
         checks.append(_check_network(entity))
         checks.append(_check_template(card, project))
-        checks.append(_check_archive_chain(entity, card, kind))
         checks.append(_check_features(card, model))
         checks.append(_check_component(card))
 

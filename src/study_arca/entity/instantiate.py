@@ -284,7 +284,7 @@ def _meta_skeleton_template(kind: EntityKind) -> template_mod.Template:
 
         设计依据：chapter/book「不发模板不发标签（永缓）」，section 的性质
         由持有拓扑决定；`section/chapter/book new` 因此**不需要**业务模板。骨架 = 摘要
-        （inline）+ 正文（inline）；归档可选、不预铺（`sa <entity> archive` 照常可用）。
+        （inline）+ 正文（inline）；版本由 git commit 承载，不再预铺归档目录。
     """
 
     sections = (

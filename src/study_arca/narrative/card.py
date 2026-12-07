@@ -1,7 +1,7 @@
 """叙事级卡的绑定门面。
 
 叙事级卡 schema：`arca.section/1` / `arca.chapter/1` / `arca.book/1`。与 session 卡结构
-对齐（`session_id` → `entity_id`、模板钉住、parts 落位索引、归档索引、lifecycle_inputs、
+对齐（`session_id` → `entity_id`、模板钉住、parts 落位索引、lifecycle_inputs、
 created_at），另有跨级引用 `cites[]`（单向，只写本级卡）。
 """
 
@@ -36,7 +36,6 @@ def new_card(
     template_version: str,
     title: str,
     parts: Mapping[str, Mapping[str, Any]],
-    archive: Mapping[str, Any] | None = None,
     lifecycle_inputs: Mapping[str, Any] | None = None,
     created_at: str | None = None,
     template_sha256: str | None = None,
@@ -49,7 +48,6 @@ def new_card(
         template_version=template_version,
         title=title,
         parts=parts,
-        archive=archive,
         lifecycle_inputs=lifecycle_inputs,
         created_at=created_at,
         template_sha256=template_sha256,
@@ -60,21 +58,6 @@ def new_card(
 def card_bytes(card: Mapping[str, Any], kind: str | EntityKind | None = None) -> bytes:
     target = _kind(kind) if kind is not None else _card.kind_spec_for_schema(card.get("schema"))
     return _card.card_bytes(card, target)
-
-
-def next_archive_version(card: Mapping[str, Any]) -> str:
-    return _card.next_archive_version(card)
-
-
-def with_archive_version(
-    card: Mapping[str, Any],
-    version: str,
-    *,
-    parts: list[str] | None = None,
-    kind: str | EntityKind | None = None,
-) -> dict[str, Any]:
-    target = _kind(kind) if kind is not None else _card.kind_spec_for_schema(card.get("schema"))
-    return _card.with_archive_version(card, version, parts=parts, kind=target)
 
 
 def load_card(entity: Any) -> dict[str, Any]:

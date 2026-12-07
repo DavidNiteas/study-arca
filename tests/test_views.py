@@ -29,7 +29,6 @@ from study_arca import views
 from study_arca.cli import main
 from study_arca.entity import _substrate as entity_substrate
 from study_arca.network import ops as network_ops
-from study_arca.session import archive as archive_mod
 
 
 class BlockMergeConvergenceTests(unittest.TestCase):
@@ -265,17 +264,15 @@ class ViewsLibraryTest(NarrativeWorkspaceTest):
         self.assertIn(self.book.entity_id, text)
         self.assertIn("| **合计** | 5 |", text)
 
-    def test_project_view_reports_lifecycle_and_versions(self):
-        archive_mod.publish(self.section, note="拿去用")
+    def test_project_view_reports_lifecycle(self):
+        from study_arca.entity import lifecycle as lifecycle_mod
+
+        lifecycle_mod.suspend(self.section, note="稍后再做")
         payload = views.project_view(self.project)
         row = next(item for item in payload["entities"] if item["kind"] == "section")
-        self.assertEqual(row["lifecycle"], "archived")
-        self.assertEqual(row["archive_versions"], 1)
-        self.assertEqual(row["archive_current"], "v1")
+        self.assertEqual(row["lifecycle"], "suspended")
         text = self.page_text(self.project_root_page_id())
-        # P3.3 W12：已发布切片与生命周期分开说（旧文案 `归档 v1（共 1 版）· archived`）
-        self.assertIn("已发布 v1（全部）｜ lifecycle: archived", text)
-        self.assertNotIn("归档 v1（共 1 版）", text)
+        self.assertIn("lifecycle: suspended", text)
 
     def test_project_view_is_idempotent_and_keeps_manual_text(self):
         page_id = self.project_root_page_id()
@@ -357,17 +354,15 @@ class ViewsLibraryTest(NarrativeWorkspaceTest):
         self.assertEqual(row["signals"]["net_refs"], [self.chapter.entity_id])
         self.assertEqual(report["by_signal"]["net_refs"], 1)
 
-    def test_coverage_matrix_counts_forks_with_version(self):
-        from study_arca import refs as refs_mod
-
+    def test_coverage_matrix_counts_forks(self):
         network_ops.init_network(self.chapter)
         network_ops.init_network(self.session)
-        network_ops.add_node(self.session, type="structured", label="结论节点")
-        archive_mod.publish(self.session, note="v1")
-        archive_mod.cite(self.chapter, refs_mod.ArchiveRef(self.session, "v1"))
+        node = network_ops.add_node(
+            self.session, type="structured", label="结论节点"
+        )["node"]["node_id"]
+        network_ops.fork(self.chapter, self.session, node)
         report = views.coverage_matrix(self.project)
         row = next(item for item in report["rows"] if item["session_id"] == self.session.entity_id)
-        self.assertIn(f"{self.chapter.entity_id}@v1", row["signals"]["forks"])
         self.assertEqual(report["by_signal"]["forks"], 1)
 
     def test_project_view_recovers_from_orphan_end_marker(self):

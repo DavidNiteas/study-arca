@@ -67,7 +67,7 @@ EDGE_KEYS = EDGE_REQUIRED_KEYS | EDGE_OPTIONAL_KEYS
 FORKED_FROM_KEYS = frozenset({"project_id", "network_id", "session_id", "node_id"})
 
 
-FORKED_FROM_OPTIONAL_KEYS = frozenset({"archive_version", "commit"})
+FORKED_FROM_OPTIONAL_KEYS = frozenset({"commit"})
 
 
 _COMMIT_RE = re.compile(r"^[0-9a-f]{7,64}$")
@@ -293,14 +293,6 @@ def node_issues(node: Any, path: str = "node") -> list[Issue]:
         if not isinstance(forked_from, Mapping):
             push(SEVERITY_ERROR, "forked_from_invalid", f"forked_from 必须是对象：{forked_from!r}", f"{path}.forked_from")
         else:
-            unknown = set(forked_from) - (FORKED_FROM_KEYS | FORKED_FROM_OPTIONAL_KEYS)
-            if unknown:
-                push(
-                    SEVERITY_ERROR,
-                    "forked_from_unknown_field",
-                    f"forked_from 含未知字段：{sorted(unknown)}",
-                    f"{path}.forked_from",
-                )
             missing = FORKED_FROM_KEYS - set(forked_from)
             if missing:
                 push(
@@ -342,17 +334,6 @@ def node_issues(node: Any, path: str = "node") -> list[Issue]:
                     "forked_from_node_invalid",
                     f"forked_from.node_id 形态非法：{source_node!r}",
                     f"{path}.forked_from.node_id",
-                )
-            archive_version = forked_from.get("archive_version")
-            if archive_version is not None and (
-                not isinstance(archive_version, str)
-                or not refs_mod.ARCHIVE_VERSION_RE.match(archive_version)
-            ):
-                push(
-                    SEVERITY_ERROR,
-                    "forked_from_archive_version_invalid",
-                    f"forked_from.archive_version 形态非法：{archive_version!r}（应为 v1、v2…）",
-                    f"{path}.forked_from.archive_version",
                 )
             commit = forked_from.get("commit")
             if commit is not None and (

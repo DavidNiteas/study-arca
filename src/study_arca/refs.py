@@ -22,7 +22,6 @@
 `files/network.json`，01 §2.9.2），故 id 由所属 session_id 一一派生
 （:func:`network_id_for_session`），`NetworkRef` 的落点也由 `SessionRef` 推出。
 **Archive 定稿**：归档切片是 `files/archive/vN.json`（不可变版本链），引用坐标是
-:class:`ArchiveRef`（`{session_ref, version}`）——引用的是**具体版本**，不是「最新版本」
 （发布者/引用者解耦，01 §2.9.1）。
 """
 
@@ -38,9 +37,6 @@ __all__ = [
     "ARCA_ID_RE",
     "ARCA_META_NAME",
     "ARCA_SCHEMA",
-    "ARCHIVE_DIR_REL",
-    "ARCHIVE_SCHEMA",
-    "ARCHIVE_VERSION_RE",
     "ENTITY_CARD_FILES",
     "ENTITY_CARD_SCHEMAS",
     "ENTITY_ID_PREFIXES",
@@ -62,7 +58,6 @@ __all__ = [
     "SHORT_NAME_RE",
     "SPACE_META_REL",
     "TEMPLATE_ID_RE",
-    "ArchiveRef",
     "ArcaRef",
     "EntityRef",
     "NetworkRef",
@@ -71,7 +66,6 @@ __all__ = [
     "SessionRef",
     "SpaceMember",
     "SpaceRef",
-    "archive_version_number",
     "default_spaces_cache_path",
     "entity_id_re",
     "entity_kind_for_id",
@@ -118,10 +112,6 @@ SESSION_CARD_SCHEMA = "arca.session/1"
 
 NETWORK_REL = Path("files") / "network.json"
 NETWORK_SCHEMA = "arca.network/1"
-
-
-ARCHIVE_DIR_REL = Path("files") / "archive"
-ARCHIVE_SCHEMA = "arca.archive/1"
 
 
 SIDECAR_ENTRIES = frozenset({PROJECT_RECORD_NAME, ".templates"})
@@ -186,9 +176,6 @@ TEMPLATE_ID_RE = re.compile(r"^(?:stl|ntl|stp|vtl|tst|ftl|cmp)-[a-z0-9][a-z0-9-]
 
 
 NETWORK_ID_RE = re.compile(r"^net-\d{8}-[a-z0-9][a-z0-9-]{0,63}$")
-
-ARCHIVE_VERSION_RE = re.compile(r"^v[1-9][0-9]*$")
-
 
 _FALLBACK_HASH_CHARS = 8
 
@@ -382,19 +369,6 @@ class SessionRef:
 
         return self.root / NETWORK_REL
 
-    @property
-    def archive_dir(self) -> Path:
-        """归档切片目录：`<session>/files/archive/`（不可变切片链，01 §2.9.1）。"""
-
-        return self.root / ARCHIVE_DIR_REL
-
-    def archive_slice_path(self, version: str) -> Path:
-        """某个归档版本的切片文件：`<session>/files/archive/vN.json`。"""
-
-        if not isinstance(version, str) or not ARCHIVE_VERSION_RE.match(version):
-            raise RefError(f"归档版本形态非法：{version!r}（应为 v1、v2…）")
-        return self.archive_dir / f"{version}.json"
-
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"session_id": self.session_id}
         if self.project_ref is not None:
@@ -413,7 +387,7 @@ class EntityRef:
         物理落点 = `<project>/<entity_id>/`（与 session 同层的一级实体，见施工报告 §2）。
 
         提供与 SessionRef 一致的访问面（`kind`/`entity_id`/`session_id` 别名/`root`/
-        `card_path`/`network_path`/`archive_dir`/`archive_slice_path`），使/ 的
+        `card_path`/`network_path`），使/ 的
         网络与归档原语无需感知实体级别。
     """
 
@@ -468,25 +442,6 @@ class EntityRef:
 
         return self.root / NETWORK_REL
 
-    @property
-    def archive_dir(self) -> Path:
-        """归档切片目录：`<entity>/files/archive/`。"""
-
-        return self.root / ARCHIVE_DIR_REL
-
-    def archive_slice_path(self, version: str) -> Path:
-        if not isinstance(version, str) or not ARCHIVE_VERSION_RE.match(version):
-            raise RefError(f"归档版本形态非法：{version!r}（应为 v1、v2…）")
-        return self.archive_dir / f"{version}.json"
-
-    def to_dict(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {"kind": self.kind, "entity_id": self.entity_id}
-        if self.project_ref is not None:
-            payload["project"] = self.project_ref.to_dict()
-        if self.root_dir is not None:
-            payload["root"] = str(self.root_dir)
-        return payload
-
 
 def is_entity_ref(value: Any) -> bool:
     """是否四级实体引用（session 或叙事级）——网络/归档原语的统一入参判定。"""
@@ -531,49 +486,6 @@ class NetworkRef:
         if self.session_ref is not None:
             payload["session"] = self.session_ref.to_dict()
         return payload
-
-
-@dataclass(frozen=True)
-class ArchiveRef:
-    """归档切片引用：`{session_ref, version}`——**引用的是具体版本**。
-
-        源后续发布 `vN+1` 不影响它（如同 git push/pull 的自觉同步）。故本值类型
-        不持有「最新版本」语义，只持**具体版本**；要最新版本由调用方自行读卡。
-
-    ：`session_ref` 放宽为任一实体引用（:class:`SessionRef` / :class:`EntityRef`），
-        字段名保留。
-    """
-
-    session_ref: SessionRef | EntityRef
-    version: str
-
-    def __post_init__(self) -> None:
-        if not is_entity_ref(self.session_ref):
-            raise RefError(
-                f"ArchiveRef.session_ref 必须是实体引用（SessionRef/EntityRef）："
-                f"{self.session_ref!r}"
-            )
-        if not isinstance(self.version, str) or not ARCHIVE_VERSION_RE.match(self.version):
-            raise RefError(f"ArchiveRef.version 形态非法：{self.version!r}（应为 v1、v2…）")
-
-    @property
-    def entity_ref(self) -> SessionRef | EntityRef:
-        """统一访问名：切片所属的实体。"""
-
-        return self.session_ref
-
-    @property
-    def slice_path(self) -> Path:
-        """切片文件落点：`<entity>/files/archive/vN.json`。"""
-
-        return self.session_ref.archive_slice_path(self.version)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "session": self.session_ref.to_dict(),
-            "version": self.version,
-            "slice_path": str(self.slice_path),
-        }
 
 
 def _text(value: Any, field_name: str) -> str:
@@ -687,14 +599,6 @@ def network_id_for_session(session_id: str) -> str:
             f"session_id 形态非法：{sid!r}（应为 ses-/task-/view-YYYYMMDD-<小写 slug>）"
         )
     return network_id_for_entity(sid)
-
-
-def archive_version_number(version: str) -> int:
-    """`vN` → 整数 N（排序/取下一版用；形态非法即 :class:`RefError`）。"""
-
-    if not isinstance(version, str) or not ARCHIVE_VERSION_RE.match(version):
-        raise RefError(f"归档版本形态非法：{version!r}（应为 v1、v2…）")
-    return int(version[1:])
 
 
 def slugify(value: str) -> str:

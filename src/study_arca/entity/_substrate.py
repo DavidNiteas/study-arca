@@ -11,16 +11,13 @@ import os
 from pathlib import Path
 from typing import Any, Mapping
 
-from arca_wiki import fsops as wiki_fsops
 from arca_wiki.adapters.filesystem import backend as wiki_backend
 from arca_wiki.adapters.filesystem.errors import AdapterRejected
 from arca_wiki.core.errors import CommandRejected
 from arca_wiki.core.space import commands as wiki_commands
-from arca_wiki.snapshot import normalize_scope, snapshot_document, subtree_scope
-from arca_wiki.snapshot.errors import SnapshotError
 
 from ..refs import SpaceRef
-from .errors import ArchiveConflict, SessionError
+from .errors import SessionError
 from .. import large_text, managed_write
 
 
@@ -423,71 +420,3 @@ def owner_page_id(
     return next((page_id for page_id, path in page_paths.items() if path == relative), None)
 
 
-def write_immutable(space: SpaceRef, relative: str, payload: bytes) -> Path:
-    """**只创建一次**地写一个文件。
-
-        用于归档切片：同版本二次写必拒（不可变链），而不是「静默覆盖」。写在 `files/` 下的
-        子目录里（如 `files/archive/v1.json`）：这不是受管 File（不进 `manifest.json`），
-        承载层扫描对 `files/` 的子目录显式跳过，因此既不报 `file_unregistered`，也不会被
-        全量物化的 prune 逻辑当成受管产物删除。
-    """
-
-    try:
-        guarded = wiki_fsops.write_guarded(
-            str(require_space(space).root), relative, payload, if_match_sha256=wiki_fsops.MATCH_ABSENT
-        )
-    except wiki_fsops.PathGuardError as exc:
-        if exc.code == wiki_fsops.E_REVISION_CONFLICT:
-            raise ArchiveConflict(
-                f"切片已存在，拒绝覆盖（归档切片不可变）：{relative}"
-            ) from exc
-        raise SessionError(f"切片写入被拒绝（{exc.code}）：{relative}（{exc.message}）") from exc
-    except OSError as exc:
-        raise SessionError(f"切片写入失败：{relative}（{exc}）") from exc
-    return Path(guarded.path)
-
-
-def snapshot_subtree(
-    space: SpaceRef,
-    *,
-    page_id: str,
-    label: str,
-    trigger: str = "archive",
-) -> dict[str, Any]:
-    """对 `<page_id>` 子树计算一次**纯锚点**（version-chain M1-C1 垫片）。
-
-        账本与对象池已退役（01 §2.6）：本函数只做语义投影 + 锚点计算
-        （`load_space_model` + `snapshot_document` + `subtree_scope`，**零 I/O 到对象池**），
-        返回的 `snapshot_id` 是快照文档摘要派生的锚点；切片据此可复算语义，但**不再**有
-        账本行可解析（旧实现写入 ledger，现已删除）。
-
-        `seq` 固定为 `0`：账本已退役，保留该键仅为回执/切片字段形状兼容（M3 到期删除本垫片）。
-
-        签名与返回键与旧实现一致：`snapshot_id / semantic_hash / scope / seq /
-        document_digest / files / pages`。`label` 仅为签名兼容保留（旧实现写入账本 label，
-        账本退役后不再使用）。
-    """
-
-    space = require_space(space)
-    try:
-        model = wiki_backend.load_space_model(str(space.root))
-        document = snapshot_document(
-            model,
-            trigger=trigger,
-            scope=normalize_scope(subtree_scope(page_id)),
-        )
-    except SnapshotError as exc:
-        raise SessionError(f"子树快照被拒绝（{page_id}）：{exc}") from exc
-    except AdapterRejected as exc:
-        hints = "；".join(exc.hints) if getattr(exc, "hints", ()) else ""
-        suffix = f"（提示：{hints}）" if hints else ""
-        raise SessionError(f"子树快照被拒绝（{page_id}）：{exc.message}{suffix}") from exc
-    return {
-        "snapshot_id": document.snap_id,
-        "semantic_hash": document.semantic_hash,
-        "scope": document.scope,
-        "seq": 0,
-        "document_digest": document.document_digest,
-        "files": len(document.semantics.get("files") or ()),
-        "pages": len(document.semantics.get("pages") or ()),
-    }
