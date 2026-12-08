@@ -1,4 +1,4 @@
-"""`sa blob status`：按项目 manifest 统计 blob 的本地可用性（blob-transport B1）。
+"""`sa blob status`：按项目 manifest 统计 blob 的本地可用性（blob-transport B1/B2）。
 
 **复用 wiki 的 integrity 判定**（不在 arca 侧重复实现字节探测），把逐条状态折算成
 分发诊断需要的四态：
@@ -12,19 +12,33 @@
 
 `ref != None` 的上游引用（reference-only）不属本地 blob，单列计数、不计入四态。
 
-**坏页 / 结构错误**：`load_space` 的 error 与 integrity 里 `state="broken"` 的页（含
-manifest 不可读、entries=0 的页）会让回执 `degraded=true`、`state="error"`、`errors[]`
-非空——四态计数可能全是 0，但绝不能因此报 `ok`。
+回执带项目当前的 `blob_transport` 模式（`local` / `lfs-swap` / `lfs-dedup`；未知值
+fail-closed）。**模式决定指针语义**（B2 初审 P2-2）：`lfs-*` 模式下指针 = `not_fetched`
+（可恢复，退 0）；`local` 模式下出现指针 = `degraded=true`、`state="error"`
+（`pointer_in_local_mode`，local 没有 LFS 可拉，退出码 1）。
 
-退出码由调用方决定：`state=="error"` 或有 `missing` → 1；仅 `not_fetched` → 0
-（可恢复，但给出提示）。
+**只按本项目收敛**（B1 初审 P1）：同 Space 其它项目的坏页/坏 manifest 不得让本项目
+报 `state="error"`。
+
+- `broken_pages`：本项目页（`page.path` 落在项目前缀下）里 `state="broken"` 的页；
+- `errors`：结构错误里**能归属到本项目**的部分（`object_id` 是项目相对路径，或该页
+  的路径在本项目下）——二者任一非空即 `degraded=true`、`state="error"`；
+- `space_errors`：无法归属到本项目（或任何路径前缀）的 Space 级错误，**只列出**，
+  不降级本项目。
+
+退出码由调用方决定：`state=="error"` 或有 `missing` → 1；仅 `not_fetched`
+（`lfs-*` 模式下）→ 0（可恢复，但给出提示）。
+
+`state=="missing"`（有缺失且无坏页）是**防御性分支**：目前 wiki integrity 把任何
+缺失/不符的对象页判成 `broken`，所以实际缺失会先落 `state=="error"`（`counts.missing`
+仍如实计数）；保留该分支是为了不依赖 integrity 的页状态实现细节。
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from . import refs
+from . import blob_transport, refs
 from .entity import _substrate
 
 SCHEMA = "sa.blob-status/1"
@@ -44,6 +58,10 @@ def inspect_blob_status(project_root: str, *, deep: bool = False) -> dict[str, A
         project = refs.resolve_project(str(project_root))
     except refs.RefError as exc:
         raise BlobStatusError(f"无法解析项目：{exc}") from exc
+    try:
+        mode = blob_transport.read_mode(project)
+    except blob_transport.BlobTransportError as exc:
+        raise BlobStatusError(str(exc)) from exc
 
     try:
         result = _substrate.load_space_result(project.space_ref, deep=deep, integrity=True)
@@ -96,7 +114,18 @@ def inspect_blob_status(project_root: str, *, deep: bool = False) -> dict[str, A
         for item in page.get("incomplete") or []:
             entries.append(_detail(page_id, "missing", item))
 
-    errors = [f"{item.code}: {item.message}" for item in result.errors]
+    errors, space_errors = _split_errors(
+        list(result.errors), project.project_id, dict(result.page_paths or {})
+    )
+    if mode not in blob_transport.LFS_MODES and counts["not_fetched"]:
+        # local（含记录缺失/不可读）没有 LFS 可拉：落点是指针 = 对象实际拿不到
+        degraded = True
+        errors.append(
+            "pointer_in_local_mode: "
+            f"{counts['not_fetched']} 个对象落点是 LFS 指针，但 blob_transport={mode}"
+            "（local 没有 LFS 可拉，clone/提交后对象永久缺失；如确需 LFS："
+            "`sa blob switch <project> lfs-swap`）"
+        )
     degraded = bool(errors or broken_pages)
 
     if degraded:
@@ -110,17 +139,26 @@ def inspect_blob_status(project_root: str, *, deep: bool = False) -> dict[str, A
 
     hint = ""
     if counts["not_fetched"]:
-        hint = (
-            f"检测到 {counts['not_fetched']} 个未拉取的 LFS 指针对象：在工作区执行 "
-            "`git lfs pull` 拉取真实字节后重试（这不是损坏，不要删除对象路径）"
-        )
+        if mode in blob_transport.LFS_MODES:
+            hint = (
+                f"检测到 {counts['not_fetched']} 个未拉取的 LFS 指针对象：在工作区执行 "
+                "`git lfs pull` 拉取真实字节后重试（这不是损坏，不要删除对象路径）"
+            )
+        else:
+            hint = (
+                f"检测到 {counts['not_fetched']} 个 LFS 指针对象，但当前模式是 {mode}："
+                "local 没有 LFS 可拉。如确需 LFS 传输，先 "
+                "`sa blob switch <project> lfs-swap`，再 `git lfs pull`"
+            )
     return {
         "schema": SCHEMA,
         "project_id": project.project_id,
         "project_root": str(project.root),
+        "mode": mode,
         "state": state,
         "degraded": degraded,
         "errors": errors,
+        "space_errors": space_errors,
         "broken_pages": broken_pages,
         "counts": counts,
         "reference_only": reference_only,
@@ -135,6 +173,39 @@ def inspect_blob_status(project_root: str, *, deep: bool = False) -> dict[str, A
         ),
         "hint": hint,
     }
+
+
+def _belongs_to_project(object_id: Any, project_id: str, page_paths: dict) -> bool:
+    """结构错误的 `object_id` 是否落在本项目（项目相对路径或本项目页的 page_id）。"""
+
+    value = str(object_id or "").replace("\\", "/").strip("/")
+    if not value:
+        return False
+    if value == project_id or value.startswith(project_id + "/"):
+        return True
+    page_path = page_paths.get(value)
+    if page_path is None:
+        return False
+    path = str(page_path).replace("\\", "/")
+    return path == project_id or path.startswith(project_id + "/")
+
+
+def _split_errors(
+    violations: list, project_id: str, page_paths: dict
+) -> tuple[list[str], list[str]]:
+    """把结构错误拆成（本项目 / 不可归属），避免别的项目坏页污染本项目诊断。"""
+
+    project_errors: list[str] = []
+    space_errors: list[str] = []
+    for item in violations:
+        message = f"{item.code}: {item.message}"
+        bucket = (
+            project_errors
+            if _belongs_to_project(item.object_id, project_id, page_paths)
+            else space_errors
+        )
+        bucket.append(message)
+    return project_errors, space_errors
 
 
 def _detail(page_id: Any, status: str, item: dict[str, Any]) -> dict[str, Any]:
@@ -157,7 +228,8 @@ def report_lines(report: dict[str, Any]) -> list[str]:
 
     counts = report["counts"]
     lines = [
-        f"== blob status · {report['state']} · {report['project_id']} ==",
+        f"== blob status · {report['state']} · {report['project_id']}"
+        f"（mode {report.get('mode') or 'local'}） ==",
         f"  present {counts['present']} / not_fetched {counts['not_fetched']} / "
         f"folded {counts['folded']} / missing {counts['missing']}"
         f"（reference-only {report['reference_only']}）",
@@ -179,6 +251,8 @@ def report_lines(report: dict[str, Any]) -> list[str]:
         )
     for error in report.get("errors") or []:
         lines.append(f"  ✗ {error}")
+    for error in report.get("space_errors") or []:
+        lines.append(f"  · Space 级（未计入本项目）：{error}")
     if report.get("hint"):
         lines.append(f"  WARN {report['hint']}")
     return lines

@@ -169,12 +169,14 @@ class ProjectCliTests(CliTestCase):
                 "root_page_id",
                 "created_at",
                 "legacy",
+                "blob_transport",
                 "git",
             },
         )
         self.assertEqual(record["schema"], "sa.project/1")
         self.assertEqual(record["space_id"], "space_research")
         self.assertFalse(record["legacy"])
+        self.assertEqual(record["blob_transport"], "local", "B2：blob 分发默认 local")
         self.assertEqual(
             record["git"]["large_text_threshold_bytes"],
             1 << 20,

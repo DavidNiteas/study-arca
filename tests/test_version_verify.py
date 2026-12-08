@@ -153,9 +153,12 @@ class VersionVerifyTests(SessionWorkspaceTest):
         self.assertIn("__temp__/old.txt", payload["temp_clean"]["removed"])
         self.assertTrue(fresh.is_file())
 
-    def test_tracked_objects_pointer_is_allowed(self):
-        """blob-transport B1：受跟踪的 **LFS 指针**允许（计入 objects_tracked_pointers）。"""
+    def test_tracked_objects_pointer_is_allowed_in_lfs_mode(self):
+        """blob-transport B1/B2：`lfs-swap` 下受跟踪的 **LFS 指针**允许（计入 pointers）。"""
 
+        from study_arca import blob_transport
+
+        blob_transport.write_mode(self.project_root, "lfs-swap")
         relative = "__files__/objects/ab/cd/" + "e" * 64
         path = self.project_root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -169,9 +172,32 @@ class VersionVerifyTests(SessionWorkspaceTest):
         self.assertEqual(code, 0, payload)
         vc = payload["version_chain"]
         self.assertEqual(vc["status"], "ok")
+        self.assertEqual(vc["blob_transport"], "lfs-swap")
         self.assertEqual(vc["tracked"]["objects_tracked"], [])
         self.assertIn(relative, vc["tracked"]["objects_tracked_pointers"])
         self.assertFalse(any("objects 被 git 跟踪" in item for item in vc["errors"]))
+
+    def test_tracked_objects_pointer_is_error_in_local_mode(self):
+        """B2 初审 P2-2：local 模式受跟踪指针 = error（local 无 LFS 可拉）。"""
+
+        relative = "__files__/objects/ab/cd/" + "f" * 64
+        path = self.project_root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(LFS_POINTER)
+        self._git("add", "-f", relative)
+        try:
+            code, payload, _ = self._verify()
+        finally:
+            self._git("reset", "-q")
+            path.unlink(missing_ok=True)
+        self.assertNotEqual(code, 0)
+        vc = payload["version_chain"]
+        self.assertEqual(vc["status"], "error")
+        self.assertEqual(vc["blob_transport"], "local")
+        self.assertIn(relative, vc["tracked"]["objects_tracked_pointers"])
+        self.assertTrue(
+            any("blob_transport=local" in item for item in vc["errors"]), vc["errors"]
+        )
 
     def test_objects_pointer_is_reported_not_fetched(self):
         """未拉取的 LFS 指针：integrity 记 not_fetched（非 error），并给 git lfs pull 提示。"""

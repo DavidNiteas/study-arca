@@ -42,7 +42,7 @@ from .refs import (
     SpaceMember,
     SpaceRef,
 )
-from . import blob_policy, version_control
+from . import blob_policy, blob_transport, version_control
 
 __all__ = [
     "ArcaError",
@@ -471,6 +471,8 @@ def new_project(
         "root_page_id": page_id,
         "created_at": _now_iso(),
         "legacy": False,
+        # blob 分发模式（blob-transport B2）：默认 local（对象区不进 git）
+        "blob_transport": blob_transport.DEFAULT_MODE,
         # 版本链（M2）：阈值闸门的项目级配置（默认 1 MiB）
         "git": {
             "large_text_threshold_bytes": blob_policy.DEFAULT_LARGE_TEXT_THRESHOLD,

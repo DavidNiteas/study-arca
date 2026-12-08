@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from . import blob_policy, large_text, refs, tempdirs
+from .blob_transport import LFS_MODES, BlobTransportError, read_mode
 from .entity import _substrate
 from .version_control import (
     GITATTRIBUTES_NAME,
@@ -284,6 +285,7 @@ def inspect_version_chain(
             "objects_tracked_pointers": [],
         },
         "derived": {"tracked": []},
+        "blob_transport": None,
         "large_text": {"threshold": blob_policy.DEFAULT_LARGE_TEXT_THRESHOLD, "unregistered": []},
         "objects": {
             "state": "skipped",
@@ -301,6 +303,11 @@ def inspect_version_chain(
         return payload
 
     payload["text_normalization"] = _text_normalization(root)
+    if (root / refs.PROJECT_RECORD_NAME).is_file():
+        try:
+            payload["blob_transport"] = read_mode(root)
+        except BlobTransportError as exc:
+            errors.append(str(exc))
     threshold = blob_policy.large_text_threshold(root)
     payload["large_text"]["threshold"] = threshold
     try:
@@ -333,6 +340,15 @@ def inspect_version_chain(
         )
     for path in objects_tracked:
         errors.append(f"__files__/objects/ 被 git 跟踪（真实字节）：{path}")
+    if objects_tracked_pointers and payload["blob_transport"] not in LFS_MODES:
+        # local（含记录缺失/不可读）没有 LFS 可拉：受跟踪指针 = 提交后对象永久缺失
+        for path in objects_tracked_pointers:
+            errors.append(
+                "对象路径以 LFS 指针被 git 跟踪，但 blob_transport="
+                f"{payload['blob_transport'] or 'local'}：local 没有 LFS 可拉，"
+                "提交后对象永久缺失；如确需 LFS 先 `sa blob switch <project> lfs-swap`："
+                f"{path}"
+            )
     for path in derived_tracked:
         errors.append(f"__cache__/__temp__ 被 git 跟踪：{path}")
     for item in unregistered:
@@ -370,15 +386,24 @@ def report_lines(payload: dict[str, Any]) -> list[str]:
         f"（LFS 指针 {len(tracked.get('objects_tracked_pointers') or [])}）；"
         f"cache/temp 被跟踪 {len(derived['tracked'])}；"
         f"未注册 large-text {len(large['unregistered'])}",
-        f"  对象完整性 {objects.get('state')}（pages {objects.get('pages')} / "
+        f"  blob_transport {payload.get('blob_transport') or '—'}；"
+        f"对象完整性 {objects.get('state')}（pages {objects.get('pages')} / "
         f"entries {objects.get('entries')}）",
     ]
     for item in tracked["blobs"]:
         lines.append(f"  ✗ blob {item['path']} [{item['reason']}] {item['size']}B")
     for path in tracked["objects_tracked"]:
         lines.append(f"  ✗ objects 被 git 跟踪（真实字节）：{path}")
+    local_pointers = [
+        path
+        for path in tracked.get("objects_tracked_pointers") or []
+        if payload.get("blob_transport") not in LFS_MODES
+    ]
     for path in tracked.get("objects_tracked_pointers") or []:
-        lines.append(f"  · objects 受跟踪 LFS 指针（允许）：{path}")
+        if path in local_pointers:
+            lines.append(f"  ✗ objects 受跟踪 LFS 指针（local 模式拒绝）：{path}")
+        else:
+            lines.append(f"  · objects 受跟踪 LFS 指针（允许）：{path}")
     for path in derived["tracked"]:
         lines.append(f"  ✗ __cache__/__temp__ 被 git 跟踪：{path}")
     for item in large["unregistered"]:

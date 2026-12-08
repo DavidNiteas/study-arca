@@ -73,17 +73,40 @@ class BlobStatusTests(SessionWorkspaceTest):
         self.assertIn("git lfs pull", report["hint"])
         self.assertTrue(self._object_path(present).is_file())
 
-    def test_only_not_fetched_exits_zero_with_hint(self):
+    def test_only_not_fetched_exits_zero_with_hint_in_lfs_mode(self):
+        from study_arca import blob_transport
+
+        blob_transport.write_mode(self.project_root, "lfs-swap")
         pointer = self._attach("pointer.pdf", b"%PDF-1.7 pointer")
         self._object_path(pointer).write_bytes(LFS_POINTER)
 
         code, out, _ = self._status("--json")
         self.assertEqual(code, 0)
         report = json.loads(out)
+        self.assertEqual(report["mode"], "lfs-swap")
         self.assertEqual(report["state"], "not_fetched")
         self.assertEqual(report["counts"]["not_fetched"], 1)
         self.assertEqual(report["counts"]["missing"], 0)
         self.assertIn("git lfs pull", report["hint"])
+
+    def test_pointer_in_local_mode_is_error(self):
+        """B2 初审 P2-2：local 模式出现指针 → state=error/degraded，理由单列，退 1。"""
+
+        pointer = self._attach("pointer.pdf", b"%PDF-1.7 pointer")
+        self._object_path(pointer).write_bytes(LFS_POINTER)
+
+        code, out, _ = self._status("--json")
+        self.assertEqual(code, 1)
+        report = json.loads(out)
+        self.assertEqual(report["mode"], "local")
+        self.assertEqual(report["state"], "error")
+        self.assertTrue(report["degraded"])
+        self.assertEqual(report["counts"]["not_fetched"], 1)
+        self.assertTrue(
+            any("pointer_in_local_mode" in item for item in report["errors"]),
+            report["errors"],
+        )
+        self.assertIn("sa blob switch", report["hint"])
 
     def test_corrupt_object_reported_as_missing_with_state_kept(self):
         """broken（sha 不符）计入 missing 四态，但明细保留 state=broken/reason=sha_mismatch。"""
@@ -160,6 +183,9 @@ class BlobStatusTests(SessionWorkspaceTest):
         self.assertEqual(report["hint"], "")
 
     def test_human_output_lists_details(self):
+        from study_arca import blob_transport
+
+        blob_transport.write_mode(self.project_root, "lfs-swap")
         pointer = self._attach("pointer.pdf", b"%PDF-1.7 pointer")
         self._object_path(pointer).write_bytes(LFS_POINTER)
         code, out, err = self._status()

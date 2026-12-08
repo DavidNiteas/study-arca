@@ -3,10 +3,13 @@
 git 用 sh 执行 `<project>/.arca/hooks/pre-commit`；该脚本只负责定位解释器，然后把
 控制权交给 `python -m study_arca.hooks.pre_commit`。本模块检查 **staged** 内容：
 
-1. `__files__/objects/` 下任何 staged 条目 → 拒绝（对象区永不进 git）；
+1. `__files__/objects/` 下 staged 条目：**`lfs-swap`/`lfs-dedup` 模式下 LFS 指针允许**
+   （计入回执），**真实字节与 `local` 模式下的指针一律拒**（`objects_tracked`——
+   local 没有 LFS 可拉，指针提交后对象永久缺失）；
 2. 已知 blob 扩展名 → 拒绝（附件走 Page objects）；
 3. 内容嗅探（NUL / 非法 UTF-8）→ 拒绝；
-4. 超阈值文本未注册 → 拒绝（列出 path/size + 两条出路）。
+4. 超阈值文本未注册 → 拒绝（列出 path/size + 两条出路）；
+5. git-lfs 自动安装的转发 hook（`LFS_HOOK_EXCLUDES`）→ 一律拒绝（机器产物，不入库）。
 
 分类/注册逻辑**不复制**：直接调用 `blob_policy.classify` 与 `large_text`。
 """
@@ -20,11 +23,23 @@ import sys
 from pathlib import Path
 from typing import Iterable
 
-from .. import blob_policy, large_text
-from ..version_control import is_objects_path
+from arca_wiki.adapters.filesystem.objects import is_lfs_pointer
+
+from .. import blob_policy, blob_transport, large_text
+from ..version_control import (
+    GITATTRIBUTES_LFS_RULE,
+    GITATTRIBUTES_NAME,
+    LFS_HOOK_EXCLUDES,
+    is_objects_path,
+)
 
 SKIP_ENV = "SA_SKIP_HOOKS"
 SKIP_LOG_REL = ".arca/logs/hook-skips.log"
+
+#: git-lfs 自动安装的转发 hook（机器产物，任何模式下都不许进 git）
+_LFS_HOOK_PATHS = frozenset(
+    path.replace("\\", "/").casefold() for path in LFS_HOOK_EXCLUDES
+)
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
@@ -97,11 +112,48 @@ def _append_skip_log(root: Path, *, reason: str) -> str:
     return str(path)
 
 
-def check_staged(root: Path) -> list[dict]:
-    """返回拒绝项（空 = 通过）。每项含 `path`/`reason`/`detail`。"""
+def _blob_transport_mode(root: Path) -> str:
+    """hook 里的模式判定：记录缺失/不可读/非法一律按 `local`（fail-closed）。"""
+
+    try:
+        return blob_transport.read_mode(root)
+    except Exception:  # noqa: BLE001 - 读不到记录时不能放行指针
+        return blob_transport.TRANSPORT_LOCAL
+
+
+def _index_has_lfs_attributes(root: Path, entries: dict[str, tuple[str, str]]) -> bool:
+    """**索引里**的 `.gitattributes` 是否含对象区 LFS 规则（半套提交防护，P3-3）。
+
+    只看索引（`git commit -- <path>` 的临时索引同样生效），不看工作树——工作树有规则
+    但没随本次提交带上时，新 clone 里 `git lfs pull` 会静默无效。
+    """
+
+    mode_sha = entries.get(GITATTRIBUTES_NAME)
+    if mode_sha is None:
+        return False
+    data = _blob_bytes(root, mode_sha[1])
+    if data is None:
+        return False
+    text = data.decode("utf-8", errors="surrogateescape")
+    return any(
+        line.strip() == GITATTRIBUTES_LFS_RULE
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    )
+
+
+def check_staged(root: Path, *, allowed: list[str] | None = None) -> list[dict]:
+    """返回拒绝项（空 = 通过）。每项含 `path`/`reason`/`detail`。
+
+    `allowed` 传入列表时，把「受跟踪且**当前模式允许**的 LFS 指针对象路径」追加进去
+    （回执用，不算拒绝）。指针只在 `lfs-swap` / `lfs-dedup` 模式下放行；`local`（含
+    记录不可读）一律按真实对象拒绝——local 没有 LFS 可拉，提交后对象永久缺失。
+    """
 
     entries = _index_entries(root)
     threshold = blob_policy.large_text_threshold(root)
+    transport = _blob_transport_mode(root)
+    pointers_allowed = transport in blob_transport.LFS_MODES
     try:
         registry = {entry.path: entry.sha256 for entry in large_text.read_registry(root)}
     except large_text.LargeTextError as exc:
@@ -121,7 +173,40 @@ def check_staged(root: Path) -> list[dict]:
         mode, sha = mode_sha
         if mode == "160000":  # 子模块 gitlink，不是 blob
             continue
+        if path.replace("\\", "/").casefold() in _LFS_HOOK_PATHS:
+            # 机器产物：git-lfs 自己会重新生成，进仓后强推/换机器会互相覆盖
+            errors.append(
+                {
+                    "path": path,
+                    "reason": "lfs_hook_tracked",
+                    "detail": (
+                        "这是 git-lfs 自动安装的转发 hook（机器产物），不入库；"
+                        "请用 `sa blob switch` 或重新 `sa verify --install-hooks` "
+                        "让其回到本机忽略（`.git/info/exclude`）"
+                    ),
+                }
+            )
+            continue
         if is_objects_path(path):
+            data = _blob_bytes(root, sha)
+            if data is not None and is_lfs_pointer(data):
+                if pointers_allowed:
+                    # blob-transport：lfs-swap/lfs-dedup 的对象指针是正常形态
+                    if allowed is not None:
+                        allowed.append(path)
+                    continue
+                errors.append(
+                    {
+                        "path": path,
+                        "reason": "objects_tracked",
+                        "detail": (
+                            "对象区在 blob_transport=local 下不得进 git：这是 LFS 指针文本，"
+                            "但 local 模式没有 LFS 可拉，提交后对象会永久缺失。"
+                            "如确需 LFS：先 `sa blob switch <project> lfs-swap` 再提交"
+                        ),
+                    }
+                )
+                continue
             errors.append(
                 {
                     "path": path,
@@ -171,6 +256,19 @@ def check_staged(root: Path) -> list[dict]:
                         ),
                     }
                 )
+    if allowed and not _index_has_lfs_attributes(root, entries):
+        errors.append(
+            {
+                "path": GITATTRIBUTES_NAME,
+                "reason": "missing_lfs_attributes",
+                "detail": (
+                    f"对象以 LFS 指针提交，但本次索引里的 {GITATTRIBUTES_NAME} 缺 "
+                    f"`{GITATTRIBUTES_LFS_RULE}`：新 clone 里 `git lfs pull` 会静默无效"
+                    "（对象仍是指针）。先 `sa blob switch <project> lfs-swap` 并确保 "
+                    f"{GITATTRIBUTES_NAME} 一并提交"
+                ),
+            }
+        )
     return errors
 
 
@@ -193,11 +291,17 @@ def main(argv: Iterable[str] | None = None) -> int:
         return 0
 
     try:
-        errors = check_staged(root)
+        allowed: list[str] = []
+        errors = check_staged(root, allowed=allowed)
     except Exception as exc:  # noqa: BLE001 - 任何内部错误都 fail-closed
         print(f"[study-arca] pre-commit: 检查异常（fail-closed）：{exc}", file=sys.stderr)
         return 1
 
+    if allowed:
+        print(
+            f"[study-arca] pre-commit：{len(allowed)} 个 LFS 指针对象（lfs-swap/dedup，允许提交）",
+            file=sys.stderr,
+        )
     if not errors:
         return 0
     print(

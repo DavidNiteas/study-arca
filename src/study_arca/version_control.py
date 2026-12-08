@@ -25,7 +25,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Mapping
 
 from arca_wiki import fsops
 from arca_wiki.adapters.filesystem.layout import FILES_DIR
@@ -33,6 +33,8 @@ from arca_wiki.adapters.filesystem.layout import FILES_DIR
 GITIGNORE_NAME = ".gitignore"
 GITATTRIBUTES_NAME = ".gitattributes"
 GITATTRIBUTES_RULE = "* -text"
+#: `lfs-swap` / `lfs-dedup` 模式下的对象区属性：交给 git-lfs 传输（工作树仍是真实字节）
+GITATTRIBUTES_LFS_RULE = "**/__files__/objects/** filter=lfs diff=lfs merge=lfs -text"
 HOOKS_REL = ".arca/hooks"
 HOOKS_PATH_CONFIG = ".arca/hooks"
 LOGS_REL = ".arca/logs"
@@ -41,9 +43,21 @@ RUNNER_REL = f"{HOOKS_REL}/{RUNNER_NAME}"
 HOOK_NAME = "pre-commit"
 RUNNER_SCHEMA = "sa.hook-runner/1"
 RUNNER_MODULE = "study_arca.hooks.pre_commit"
+#: 对象区受管忽略规则（`local` 模式忽略；LFS 模式下由 `remove_gitignore_rule` 移出）。
+GITIGNORE_OBJECTS_RULE = "**/__files__/objects/"
+#: git-lfs 自带的转发 hook（`lfs-swap`/`lfs-dedup` 下会被装进 core.hooksPath）：
+#: 机器产物、不是项目内容。它们写进 **`.git/info/exclude`**（本机、不入库）——
+#: 既保持 `.gitignore`（版本化）的规则集合不变，也不影响 `local ⇄ lfs-swap` 的
+#: 字节级往返。
+LFS_HOOK_EXCLUDES: tuple[str, ...] = (
+    ".arca/hooks/post-checkout",
+    ".arca/hooks/post-commit",
+    ".arca/hooks/post-merge",
+    ".arca/hooks/pre-push",
+)
 #: 受管忽略规则（顺序即追加顺序）。`**/` = 任意深度，覆盖每个 Page 的对象区。
 GITIGNORE_RULES: tuple[str, ...] = (
-    "**/__files__/objects/",
+    GITIGNORE_OBJECTS_RULE,
     # 业务缓存与临时区：页面根、不进 git；无 manifest、不参与完整性
     "**/__cache__/",
     "**/__temp__/",
@@ -112,48 +126,380 @@ def _git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProc
     return result
 
 
-def ensure_gitignore(project_root: Path | str) -> tuple[str, ...]:
-    """增量合并项目 `.gitignore`：缺的受管规则追加、用户内容与顺序保留、幂等。
+def _read_optional_text(root: Path, relative: str) -> str | None:
+    """读受管文本文件；不存在返回 `None`，其它读取失败硬错。"""
 
-    返回本次追加的规则（空 = 已齐全，未写盘）。
-    """
-
-    root = Path(project_root)
-    relative = GITIGNORE_NAME
     try:
-        existing = fsops.read_guarded(str(root), relative).data
+        data = fsops.read_guarded(str(root), relative).data
     except fsops.PathGuardError as exc:
         if exc.code != fsops.E_PATH_MISSING:
-            raise VersionControlError(f"读取 {GITIGNORE_NAME} 失败（{exc.code}）") from exc
-        payload = (
-            "# --- study-arca 受管（版本链）---\n"
-            "# blob 域不进 git：每个 Page 的 __files__/objects/ 任意深度\n"
-            "**/__files__/objects/\n"
-            "# 业务缓存与临时区（页面根；无 manifest、不参与完整性）\n"
-            "**/__cache__/\n"
-            "**/__temp__/\n"
-            "# hook 跳过日志（本机事实，不进 git）\n"
-            ".arca/logs/\n"
-            "# hook 解释器/安装记录（本机事实，不进 git）\n"
-            ".arca/hooks/_runner.json\n"
-            "# 报告派生件（预览 / 中间物 / plan·layout 缓存）；交付物走对象区\n"
-            "**/__files__/report/*/plans/\n"
-            "**/__files__/report/*/previews/\n"
-            "**/__files__/report/*/artifacts/\n"
-            "report/*/plans/\n"
-            "report/*/previews/\n"
-            "report/*/artifacts/\n"
-        ).encode("utf-8")
-        fsops.write_guarded(str(root), relative, payload)
-        return GITIGNORE_RULES
+            raise VersionControlError(f"读取 {relative} 失败（{exc.code}）") from exc
+        return None
+    return data.decode("utf-8", errors="surrogateescape")
 
-    text = existing.decode("utf-8", errors="surrogateescape")
-    present = {
+
+def _write_text(root: Path, relative: str, text: str) -> None:
+    fsops.write_guarded(
+        str(root), relative, text.encode("utf-8", errors="surrogateescape")
+    )
+
+
+def _active_rules(text: str) -> set[str]:
+    """生效行集合（去注释、去空行、去行尾空白）。"""
+
+    return {
         line.strip()
         for line in text.splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     }
-    missing = tuple(rule for rule in GITIGNORE_RULES if rule not in present)
+
+
+def _append_rules(
+    root: Path,
+    relative: str,
+    rules: tuple[str, ...],
+    *,
+    comments: Mapping[str, str] | None = None,
+) -> tuple[str, ...]:
+    """把缺的规则行追加到受管段尾（保留用户内容与顺序、沿用原行尾风格、幂等）。
+
+    `comments` 只用于**首次创建文件**：给每条规则前加一行受管说明（如
+    `.gitattributes` 的 `# 禁止行尾/编码转换…`）；对已有文件追加时不写说明行
+    （与历史行为一致，也保证往返字节稳定）。
+    返回本次追加的规则（空 = 已齐全，未写盘）。
+    """
+
+    text = _read_optional_text(root, relative)
+    if text is None:
+        lines = [_MANAGED_MARKER]
+        for rule in rules:
+            comment = (comments or {}).get(rule)
+            if comment:
+                lines.append(comment)
+            lines.append(rule)
+        _write_text(root, relative, "\n".join(lines) + "\n")
+        return rules
+    present = _active_rules(text)
+    missing = tuple(rule for rule in rules if rule not in present)
+    if not missing:
+        return ()
+    newline = "\r\n" if "\r\n" in text else "\n"
+    addition = newline.join([_MANAGED_MARKER, *missing]) + newline
+    if text and not text.endswith("\n"):
+        addition = newline + addition
+    _write_text(root, relative, text + addition)
+    return missing
+
+
+def _section_heads(lines: list[str]) -> list[int]:
+    return [index for index, line in enumerate(lines) if line.strip() == _MANAGED_MARKER]
+
+
+def _managed_comment_texts() -> frozenset[str]:
+    """受管段头/说明行的精确文本（只回收这些，用户注释一律当用户行）。"""
+
+    values: set[str] = set()
+    for mapping in (_GITIGNORE_COMMENTS, _GITATTRIBUTES_COMMENTS):
+        values.update(text for text in mapping.values() if text)
+    return frozenset(values)
+
+
+def _prune_empty_sections(lines: list[str]) -> list[str]:
+    """删掉「已无生效规则、且只剩受管注释」的受管段：marker + 受管注释行。
+
+    受管段 = 一个 `_MANAGED_MARKER` 到下一个 marker（或文件尾）之间的行。规则删光后
+    留下空 marker 会让多次往返不断累积段头（B2 初审 P2-3），所以整段回收；但段内若
+    还有**无法识别的注释**（用户自己写的），视为段非空、整段保留（复审 P2-1）。
+    段内空行保留；用户行一律不动。
+    """
+
+    heads = _section_heads(lines)
+    if not heads:
+        return lines
+    managed = _managed_comment_texts()
+    drop: set[int] = set()
+    for position, head in enumerate(heads):
+        end = heads[position + 1] if position + 1 < len(heads) else len(lines)
+        section = lines[head + 1 : end]
+        if any(
+            line.strip() and not line.lstrip().startswith("#") for line in section
+        ):
+            continue  # 还有生效规则
+        comments = [line.strip() for line in section if line.strip()]
+        if any(text not in managed for text in comments):
+            continue  # 有用户注释 → 不是空受管段
+        drop.add(head)
+        for offset, line in enumerate(section, start=head + 1):
+            if line.lstrip().startswith("#"):
+                drop.add(offset)
+    if not drop:
+        return lines
+    return [line for index, line in enumerate(lines) if index not in drop]
+
+
+def _remove_rule(
+    root: Path,
+    relative: str,
+    rule: str,
+    *,
+    comment: str | None = None,
+) -> bool:
+    """移除**精确匹配**的生效规则行（注释行与其它用户行一律保留）。
+
+    `comment` 给出时，同时移除紧贴该规则行上方的同一行说明（受管注释随规则一起走）。
+    规则删掉后若其所在受管段已无任何生效规则，连该段 marker/段内注释一并回收
+    （否则反复切换会累积 marker，B2 初审 P2-3）。
+    返回是否真的改写了文件（幂等：没有该行 → False）。
+    """
+
+    text = _read_optional_text(root, relative)
+    if text is None:
+        return False
+    lines = text.splitlines(keepends=True)
+    drop: set[int] = set()
+    for index, line in enumerate(lines):
+        if line.strip() == rule and not line.lstrip().startswith("#"):
+            drop.add(index)
+            if comment and index and lines[index - 1].strip() == comment:
+                drop.add(index - 1)
+    if not drop:
+        return False
+    kept = [line for index, line in enumerate(lines) if index not in drop]
+    kept = _prune_empty_sections(kept)
+    _write_text(root, relative, "".join(kept))
+    return True
+
+
+def ensure_gitattributes_rule(
+    project_root: Path | str,
+    rule: str,
+    *,
+    comment: str | None = None,
+) -> bool:
+    """增量确保 `.gitattributes` 含某条规则（幂等）。返回是否写盘。"""
+
+    return bool(
+        _append_rules(
+            Path(project_root),
+            GITATTRIBUTES_NAME,
+            (rule,),
+            comments={rule: comment} if comment else None,
+        )
+    )
+
+
+def remove_gitattributes_rule(project_root: Path | str, rule: str) -> bool:
+    """移除 `.gitattributes` 中的某条受管规则（保留用户行）。返回是否写盘。"""
+
+    return _remove_rule(Path(project_root), GITATTRIBUTES_NAME, rule)
+
+
+def ensure_gitignore_rule(project_root: Path | str, rule: str) -> bool:
+    """增量确保 `.gitignore` 含某条规则（幂等）。返回是否写盘。"""
+
+    return bool(_append_rules(Path(project_root), GITIGNORE_NAME, (rule,)))
+
+
+def ensure_gitignore_rules(project_root: Path | str, rules: tuple[str, ...]) -> tuple[str, ...]:
+    """增量确保 `.gitignore` 含一组规则（幂等）。返回本次追加的规则。"""
+
+    return _append_rules(Path(project_root), GITIGNORE_NAME, rules)
+
+
+def remove_gitignore_rule(project_root: Path | str, rule: str) -> bool:
+    """移除 `.gitignore` 中的某条受管规则（保留用户行，受管说明随规则一并移除）。"""
+
+    return _remove_rule(
+        Path(project_root), GITIGNORE_NAME, rule, comment=_GITIGNORE_COMMENTS.get(rule) or None
+    )
+
+
+def restore_gitignore_rule(
+    project_root: Path | str, rule: str, *, comment: str | None = None
+) -> bool:
+    """把规则（连同受管说明）插回**第一个受管段**的段首；幂等。
+
+    用途：`lfs-swap → local` 恢复对象区忽略规则。插回段首（而不是追加到文件尾）
+    才能让 `local ⇄ lfs-swap` 往返后 `.gitignore` 字节与初始**完全一致**
+    （B2 初审 P2-3）。文件没有受管段时退回普通追加。
+    返回是否写盘。
+    """
+
+    root = Path(project_root)
+    text = _read_optional_text(root, GITIGNORE_NAME)
+    if text is None:
+        return bool(_append_rules(root, GITIGNORE_NAME, (rule,)))
+    if rule in _active_rules(text):
+        return False
+    lines = text.splitlines(keepends=True)
+    newline = "\r\n" if "\r\n" in text else "\n"
+    note = comment if comment is not None else (_GITIGNORE_COMMENTS.get(rule) or None)
+    block: list[str] = []
+    if note and note not in {line.strip() for line in lines}:
+        block.append(note + newline)
+    block.append(rule + newline)
+    heads = _section_heads(lines)
+    if not heads:
+        return bool(_append_rules(root, GITIGNORE_NAME, (rule,)))
+    at = heads[0] + 1
+    lines[at:at] = block
+    _write_text(root, GITIGNORE_NAME, "".join(lines))
+    return True
+
+
+# ---------------------------------------------------------------------------
+# 本机排除（`.git/info/exclude`）：git-lfs 的转发 hook 等机器产物
+# ---------------------------------------------------------------------------
+
+
+def _git_path(root: Path, relative: str) -> Path | None:
+    """`git rev-parse --git-path <relative>`（worktree 下也能拿到正确路径）。"""
+
+    result = _git(root, "rev-parse", "--git-path", relative, check=False)
+    if result.returncode != 0:
+        return None
+    value = result.stdout.strip()
+    if not value:
+        return None
+    path = Path(value)
+    return path if path.is_absolute() else root / path
+
+
+def _local_exclude_path(root: Path) -> Path:
+    return _git_path(root, "info/exclude") or (root / ".git" / "info" / "exclude")
+
+
+def local_exclude_path(project_root: Path | str) -> Path:
+    """项目的本机排除文件路径（`.git/info/exclude`；worktree 下由 git 解析）。"""
+
+    return _local_exclude_path(Path(project_root))
+
+
+def ensure_local_excludes(project_root: Path | str, rules: tuple[str, ...]) -> bool:
+    """增量把规则写进 `.git/info/exclude`（本机、不入库；幂等）。返回是否写盘。"""
+
+    root = Path(project_root)
+    path = _local_exclude_path(root)
+    try:
+        text = path.read_text(encoding="utf-8", errors="surrogateescape") if path.is_file() else None
+    except OSError as exc:
+        raise VersionControlError(f"读取本机排除文件失败：{path}（{exc}）") from exc
+    if text is None:
+        payload = "\n".join(
+            [f"{_MANAGED_MARKER}（git-lfs hook）", *rules]
+        ) + "\n"
+    else:
+        present = _active_rules(text)
+        missing = tuple(rule for rule in rules if rule not in present)
+        if not missing:
+            return False
+        newline = "\r\n" if "\r\n" in text else "\n"
+        addition = newline.join([f"{_MANAGED_MARKER}（git-lfs hook）", *missing]) + newline
+        if text and not text.endswith("\n"):
+            addition = newline + addition
+        payload = text + addition
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(payload, encoding="utf-8", errors="surrogateescape")
+    except OSError as exc:
+        raise VersionControlError(f"写入本机排除文件失败：{path}（{exc}）") from exc
+    return True
+
+
+def is_git_repository(project_root: Path | str) -> bool:
+    """是否是 git 仓库（`git rev-parse --git-dir`；worktree 的 `.git` 是文件也成立）。"""
+
+    result = _git(Path(project_root), "rev-parse", "--git-dir", check=False)
+    return result.returncode == 0
+
+
+def _ensure_lfs_excludes(root: Path) -> bool:
+    """LFS 模式自愈：把 git-lfs 转发 hook 写进本机 `.git/info/exclude`。
+
+    其它模式 / 非 git 仓库 / 缺 git 时 no-op（返回 False），由调用方忽略返回值。
+    """
+
+    from . import blob_transport
+
+    if _blob_transport_mode(root) not in blob_transport.LFS_MODES:
+        return False
+    if not shutil.which("git") or not is_git_repository(root):
+        return False
+    return ensure_local_excludes(root, LFS_HOOK_EXCLUDES)
+
+
+def _blob_transport_mode(root: Path) -> str:
+    """best-effort 读项目 `blob_transport`；记录缺失/不可读 → `local`。
+
+    只给「该不该忽略对象区」这类结构决策用；`sa blob` 命令本身用
+    :func:`study_arca.blob_transport.read_mode`（未知值 fail-closed）。
+    """
+
+    from . import blob_transport
+
+    try:
+        return blob_transport.read_mode(root)
+    except Exception:  # noqa: BLE001 - 无记录/记录损坏：保守按 local（对象区不进 git）
+        return blob_transport.DEFAULT_MODE
+
+
+def _required_gitignore_rules(root: Path) -> tuple[str, ...]:
+    """`local` 模式忽略对象区；LFS 模式（swap/dedup）**不**忽略（指针要进 git）。"""
+
+    from . import blob_transport
+
+    if _blob_transport_mode(root) == blob_transport.TRANSPORT_LOCAL:
+        return GITIGNORE_RULES
+    return tuple(rule for rule in GITIGNORE_RULES if rule != GITIGNORE_OBJECTS_RULE)
+
+
+#: 首建 `.gitignore` 时每条规则前的说明行（仅为可读性；空串 = 不写注释）
+_GITIGNORE_COMMENTS: dict[str, str] = {
+    GITIGNORE_OBJECTS_RULE: "# blob 域不进 git：每个 Page 的 __files__/objects/ 任意深度",
+    "**/__cache__/": "# 业务缓存与临时区（页面根；无 manifest、不参与完整性）",
+    "**/__temp__/": "",
+    ".arca/logs/": "# hook 跳过日志（本机事实，不进 git）",
+    ".arca/hooks/_runner.json": "# hook 解释器/安装记录（本机事实，不进 git）",
+    "**/__files__/report/*/plans/": "# 报告派生件（预览 / 中间物 / plan·layout 缓存）；交付物走对象区",
+    "**/__files__/report/*/previews/": "",
+    "**/__files__/report/*/artifacts/": "",
+    "report/*/plans/": "",
+    "report/*/previews/": "",
+    "report/*/artifacts/": "",
+}
+
+#: 首建 `.gitattributes` 时 `* -text` 前的受管说明（B1 文案，勿丢）
+_GITATTRIBUTES_COMMENTS: dict[str, str] = {
+    GITATTRIBUTES_RULE: "# 禁止行尾/编码转换：large-text 注册与 pre-commit 都按工作树字节校验",
+}
+
+
+def _initial_gitignore(rules: tuple[str, ...]) -> str:
+    lines = [_MANAGED_MARKER]
+    for rule in rules:
+        comment = _GITIGNORE_COMMENTS.get(rule) or ""
+        if comment:
+            lines.append(comment)
+        lines.append(rule)
+    return "\n".join(lines) + "\n"
+
+
+def ensure_gitignore(project_root: Path | str) -> tuple[str, ...]:
+    """增量合并项目 `.gitignore`：缺的受管规则追加、用户内容与顺序保留、幂等。
+
+    `blob_transport` 为 `lfs-swap` / `lfs-dedup` 时**不**把
+    `**/__files__/objects/` 列为必需规则（对象指针要进 git）；`local` 模式照旧。
+    返回本次追加的规则（空 = 已齐全，未写盘）。
+    """
+
+    root = Path(project_root)
+    required = _required_gitignore_rules(root)
+    text = _read_optional_text(root, GITIGNORE_NAME)
+    if text is None:
+        _write_text(root, GITIGNORE_NAME, _initial_gitignore(required))
+        return required
+    present = _active_rules(text)
+    missing = tuple(rule for rule in required if rule not in present)
     if not missing:
         return ()
     newline = "\r\n" if "\r\n" in text else "\n"
@@ -161,9 +507,7 @@ def ensure_gitignore(project_root: Path | str) -> tuple[str, ...]:
     addition = newline.join(block) + newline
     if text and not text.endswith("\n"):
         addition = newline + addition
-    fsops.write_guarded(
-        str(root), relative, (text + addition).encode("utf-8", errors="surrogateescape")
-    )
+    _write_text(root, GITIGNORE_NAME, text + addition)
     return missing
 
 
@@ -175,39 +519,13 @@ def ensure_gitattributes(project_root: Path | str) -> tuple[str, ...]:
     - 不覆盖用户已有规则（追加在最后，git 以后匹配者为准）。
     """
 
-    root = Path(project_root)
-    relative = GITATTRIBUTES_NAME
-    try:
-        existing = fsops.read_guarded(str(root), relative).data
-    except fsops.PathGuardError as exc:
-        if exc.code != fsops.E_PATH_MISSING:
-            raise VersionControlError(
-                f"读取 {GITATTRIBUTES_NAME} 失败（{exc.code}）"
-            ) from exc
-        payload = (
-            "# --- study-arca 受管（版本链）---\n"
-            "# 禁止行尾/编码转换：large-text 注册与 pre-commit 都按工作树字节校验\n"
-            f"{GITATTRIBUTES_RULE}\n"
-        ).encode("utf-8")
-        fsops.write_guarded(str(root), relative, payload)
+    if ensure_gitattributes_rule(
+        project_root,
+        GITATTRIBUTES_RULE,
+        comment=_GITATTRIBUTES_COMMENTS.get(GITATTRIBUTES_RULE),
+    ):
         return (GITATTRIBUTES_RULE,)
-
-    text = existing.decode("utf-8", errors="surrogateescape")
-    present = {
-        line.strip()
-        for line in text.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    }
-    if GITATTRIBUTES_RULE in present:
-        return ()
-    newline = "\r\n" if "\r\n" in text else "\n"
-    addition = newline.join([_MANAGED_MARKER, GITATTRIBUTES_RULE]) + newline
-    if text and not text.endswith("\n"):
-        addition = newline + addition
-    fsops.write_guarded(
-        str(root), relative, (text + addition).encode("utf-8", errors="surrogateescape")
-    )
-    return (GITATTRIBUTES_RULE,)
+    return ()
 
 
 def _hook_script() -> str:
@@ -328,6 +646,9 @@ def ensure_hooks(project_root: Path | str) -> dict[str, Any]:
 
     if (root / ".git").exists():
         _git(root, "config", "core.hooksPath", HOOKS_PATH_CONFIG)
+    # 自愈：clone 来的 lfs-swap 项目本地配置不带 hooksPath，ensure 装上 git-lfs 转发
+    # hook 后必须同时把它们放回本机忽略（`.git/info/exclude`），否则会被 `git add -A` 收进仓
+    _ensure_lfs_excludes(root)
     return {
         "hooks_path": HOOKS_PATH_CONFIG,
         "runner": str(runner_path),
@@ -381,8 +702,13 @@ def ensure_project_git(
     # 禁止行尾/编码转换：large-text 注册按工作树字节，hook 按 staged 字节；
     # 二者必须一致（否则 Windows autocrlf 会把 CRLF 归一成 LF，误拒已注册大文本）。
     attributes_added = ensure_gitattributes(root)
+    # LFS 模式：对象区属性必须存在，否则 `git add -A` 会把真实字节收进索引（hook 会拒）
+    if _blob_transport_mode(root) != "local":
+        ensure_gitattributes_rule(root, GITATTRIBUTES_LFS_RULE)
     _git(root, "config", "--local", "core.autocrlf", "false")
     ensure_hooks(root)
+    # 显式再走一次自愈（ensure_hooks 内已调用；幂等，保证 `git add -A` 前 exclude 已就位）
+    _ensure_lfs_excludes(root)
     # `_runner.json` 是本机安装事实：曾误入过索引的存量项目，下次 ensure 时从索引移除
     # （工作区文件保留；`.gitignore` 已覆盖，`git add -A` 不会再收）。
     tracked_runner = _git(
@@ -415,19 +741,31 @@ def ensure_project_git(
 
 
 __all__ = [
+    "GITATTRIBUTES_LFS_RULE",
     "GITATTRIBUTES_NAME",
     "GITATTRIBUTES_RULE",
     "GITIGNORE_NAME",
+    "GITIGNORE_OBJECTS_RULE",
     "GITIGNORE_RULES",
     "HOOKS_PATH_CONFIG",
     "HOOKS_REL",
     "HOOK_NAME",
+    "LFS_HOOK_EXCLUDES",
     "RUNNER_NAME",
     "VersionControlError",
     "ensure_gitattributes",
+    "ensure_gitattributes_rule",
     "ensure_gitignore",
+    "ensure_gitignore_rule",
+    "ensure_gitignore_rules",
     "ensure_hooks",
+    "ensure_local_excludes",
     "ensure_project_git",
+    "is_git_repository",
     "is_objects_path",
+    "local_exclude_path",
+    "remove_gitattributes_rule",
+    "remove_gitignore_rule",
     "require_git",
+    "restore_gitignore_rule",
 ]

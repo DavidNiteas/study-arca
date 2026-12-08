@@ -344,11 +344,19 @@ def cmd_verify(args) -> int:
 
 
 def cmd_blob(args) -> int:
-    """`sa blob status`：按 manifest 统计 blob 四态（present/not_fetched/folded/missing）。
+    """`sa blob status|switch`：blob 分发诊断与 `local ⇄ lfs-swap` 迁移。
 
-    退出码：有 missing → 1；仅 not_fetched → 0（可恢复，但提示 `git lfs pull`）。
+        `status`：按 manifest 统计四态（present/not_fetched/folded/missing），回执带
+        项目 `blob_transport` 模式；结构错误只按**本项目**收敛（同 Space 其它项目的坏页
+        不降级本项目），无法归属的错误进 `space_errors`。退出码：有 missing → 1；
+        仅 not_fetched → 0（可恢复，提示 `git lfs pull`）。`state=="missing"` 表示有缺失
+        且无结构错误/坏页；损坏（sha 不符）通常同时是坏页，落 `state=="error"`。
+
+        `switch`：切 `local` / `lfs-swap`（`lfs-dedup` 行为留 B3）。只改工作树/索引与
+        `.gitattributes`/`.gitignore`/record，**不 commit**；回执提示用户自行提交。
     """
 
+    from . import blob_transport
     from .blob_status import BlobStatusError, inspect_blob_status, report_lines
 
     raw = args.project
@@ -357,8 +365,26 @@ def cmd_blob(args) -> int:
         raise ProjectError(f"项目目录不存在：{target}")
     if not (target / PROJECT_RECORD_NAME).is_file():
         raise ProjectError(
-            f"blob status 需要 v1 项目目录（含 {PROJECT_RECORD_NAME}）：{target}"
+            f"blob {args.action} 需要 v1 项目目录（含 {PROJECT_RECORD_NAME}）：{target}"
         )
+
+    if args.action == "switch":
+        mode = args.mode
+        if not mode:
+            raise ProjectError(
+                "blob switch 需要 <mode>：local / lfs-swap（lfs-dedup 行为留 B3）"
+            )
+        try:
+            receipt = blob_transport.switch_mode(target, mode)
+        except blob_transport.BlobTransportError as exc:
+            raise ProjectError(str(exc)) from exc
+        if args.json:
+            _emit(receipt)
+        else:
+            for line in blob_transport.report_lines(receipt):
+                print(line, file=sys.stderr)
+        return 0
+
     try:
         report = inspect_blob_status(str(target))
     except BlobStatusError as exc:
@@ -3387,14 +3413,23 @@ def build_parser() -> argparse.ArgumentParser:
 
     blob = sub.add_parser(
         "blob",
-        help="blob 分发诊断：status 按 manifest 统计 present/not_fetched/folded/missing",
+        help=(
+            "blob 分发：status 按 manifest 统计 present/not_fetched/folded/missing；"
+            "switch 切 local ⇄ lfs-swap（不自动 commit）"
+        ),
     )
-    blob.add_argument("action", choices=["status"])
+    blob.add_argument("action", choices=["status", "switch"])
     blob.add_argument(
         "project",
         nargs="?",
         default=None,
         help="项目目录（含 __record__.json；省略则用当前目录）",
+    )
+    blob.add_argument(
+        "mode",
+        nargs="?",
+        default=None,
+        help="switch 的目标模式：local / lfs-swap（lfs-dedup 行为留 B3）",
     )
     blob.add_argument("--json", action="store_true", help="输出单行机器可读 JSON")
     blob.set_defaults(func=cmd_blob)
