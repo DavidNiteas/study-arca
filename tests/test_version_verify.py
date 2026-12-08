@@ -300,3 +300,30 @@ class VersionVerifyTests(SessionWorkspaceTest):
         self.assertTrue((hooks / "_runner.json").is_file())
         self.assertTrue((hooks / "pre-commit").is_file())
         self.assertTrue(Path(payload["interpreter"]).is_file())
+
+    def test_duplicate_page_id_fails_verify_and_check(self):
+        """预存 P2：Space 出现重复 PageId（不产出快照）时 verify / project check 必须退非零。
+
+        违反「宁可报缺失，不可误报完整」的旧行为：backend 以 notice + `model=None` 拒绝，
+        arca 侧却因 errors 为空判 ok、status=skipped，exit 0。
+        """
+
+        root_page_meta = self.project_root / "__page__.json"
+        duplicate_dir = self.project_root / "dup-copy"
+        duplicate_dir.mkdir()
+        (duplicate_dir / "__page__.json").write_bytes(root_page_meta.read_bytes())
+
+        code, payload, _ = self._verify()
+        self.assertEqual(code, 1, payload)
+        report = payload["check"]
+        self.assertEqual(report["status"], "fail")
+        self.assertEqual(report["space"]["status"], "fail")
+        self.assertIn("duplicate_page_id", report["space"]["detail"])
+
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            check_code = main(["project", "check", str(self.project_root)])
+        self.assertEqual(check_code, 1, out.getvalue() + err.getvalue())
+        check_report = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertEqual(check_report["status"], "fail")
+        self.assertIn("duplicate_page_id", check_report["space"]["detail"])

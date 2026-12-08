@@ -153,6 +153,8 @@ forget to update.
 - Blobs have no materialized copy.
 - **Zero deduplication**: the same bytes in Page A and Page B are two objects; within a
   Page the same sha shares one object.
+- Moving bytes to another machine (`local` out-of-band copy, `lfs-swap`, `lfs-dedup`) is
+  covered in chapter 05.
 - Material volume tiers:
 
 | Volume | Placement |

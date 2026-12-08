@@ -60,5 +60,6 @@ full chain, including registration, material mounting, and archiving.
 | [src/study_arca/resources/docs/en/02-project-layout.md](src/study_arca/resources/docs/en/02-project-layout.md) | on-disk layout, `files/` tiers, template skeletons |
 | [src/study_arca/resources/docs/en/03-workflow.md](src/study_arca/resources/docs/en/03-workflow.md) | five work domains and the full command surface |
 | [src/study_arca/resources/docs/en/04-migration.md](src/study_arca/resources/docs/en/04-migration.md) | importing an old-format source workspace |
+| [src/study_arca/resources/docs/en/05-blob-transport.md](src/study_arca/resources/docs/en/05-blob-transport.md) | blob transport modes, `sa blob switch`, platform prerequisites, diagnostics |
 
 MIT licensed.

@@ -83,6 +83,7 @@ class PackageResourcesTests(unittest.TestCase):
                 "02-项目布局.md",
                 "03-工作流.md",
                 "04-旧工作区导入.md",
+                "05-blob分发.md",
             },
         )
 

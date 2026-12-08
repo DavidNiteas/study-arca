@@ -518,7 +518,25 @@ def check_project(project: ProjectRef, *, deep: bool = False) -> dict[str, Any]:
         errors, notices = [], []
         space_item = _item("space_model", "space", "fail", str(exc))
     else:
-        if errors:
+        if model is None:
+            # 「宁可报缺失，不可误报完整」：Space 产不出模型（如重复 PageId 拒绝快照）时，
+            # 不能因为 errors 为空就报 ok——那会把结构拒绝伪装成通过。与
+            # `sa blob status` 的 `model is None` 守卫同口径，一律判 fail。
+            detail_items = list(errors) + list(notices)
+            detail = "；".join(
+                f"{item.code}: {item.message}" for item in detail_items[:5]
+            ) or "Space 快照不可用（model=None）"
+            codes = sorted({item.code for item in detail_items})
+            space_item = _item(
+                "space_model",
+                "space",
+                "fail",
+                f"Space 快照不可用（model=None）：{detail}",
+                errors=len(errors),
+                space_errors=len(space_errors),
+                codes=codes,
+            )
+        elif errors:
             space_item = _item(
                 "space_model",
                 "space",

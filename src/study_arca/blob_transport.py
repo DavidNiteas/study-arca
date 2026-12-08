@@ -285,7 +285,9 @@ def probe_dedup_support(
     旧式实现可能是硬链接，两种形态都算「字节共享」。唯一可靠判据是真跑一次：
 
     1. 在项目根下建临时目录（同卷）；`git init` + `git lfs install --local`；
-    2. 放一个 `*.bin` 对象、`.gitattributes` 打 LFS 规则，`git add` + commit；
+    2. 放一个 `*.bin` 对象、`.gitattributes` 打 LFS 规则，`git add` + commit
+       （`-c core.hooksPath=` + `--no-verify`：用户全局/模板 hook 不得让探测误报 error，
+       否则 macOS/Linux 上会把可用的 dedup 误拒）；
     3. 运行 `git lfs dedup`，看退出码/输出。
 
     返回 `{"status": "ok"|"unsupported"|"unavailable"|"error", "returncode", "output", "elapsed_ms"}`。
@@ -326,10 +328,13 @@ def probe_dedup_support(
                 [
                     "git",
                     "-c",
+                    "core.hooksPath=",
+                    "-c",
                     "user.name=sa-dedup-probe",
                     "-c",
                     "user.email=sa-dedup-probe@localhost",
                     "commit",
+                    "--no-verify",
                     "-q",
                     "-m",
                     "probe",
@@ -407,25 +412,47 @@ def project_allows_hardlinks(project: Any) -> bool:
     return _cached_mode(_root(project)) == TRANSPORT_LFS_DEDUP
 
 
-def _project_root_for_page(space_root: Path, page_rel: str) -> Path | None:
-    """某页所在的项目根（向上找最近的有 `__record__.json` 的目录；找不到 → None）。"""
+#: Space 根 → 解析后路径（`Path.resolve()` 每页只做一次）
+_RESOLVED_SPACE_ROOT: dict[str, Path] = {}
+#: 规范目录路径 → 所属项目根（**只缓存命中**：晚建的项目不会被旧的 None 挡住）
+_PAGE_PROJECT_CACHE: dict[str, Path] = {}
 
+
+def _resolved_space_root(space_root: Path) -> Path:
+    key = str(space_root)
+    cached = _RESOLVED_SPACE_ROOT.get(key)
+    if cached is not None:
+        return cached
     try:
-        root_resolved = space_root.resolve()
+        resolved = space_root.resolve()
     except OSError:
-        root_resolved = space_root
-    current = root_resolved / page_rel
-    try:
-        current = current.resolve()
-    except OSError:
-        pass
+        resolved = space_root
+    _RESOLVED_SPACE_ROOT[key] = resolved
+    return resolved
+
+
+def _project_root_for_page(space_root: Path, page_rel: str) -> Path | None:
+    """某页所在的项目根（向上找最近的有 `__record__.json` 的目录；找不到 → None）。
+
+    **按目录 memo**（P3）：大 Space 上逐页 `Path.resolve()` 是 O(pages) 次。`page_rel`
+    来自 layout 扫描（页面目录不会是重解析点），所以 `root / page_rel` 已是规范路径，
+    不必逐页再解析；命中缓存的项目根直接返回（`O(1)`/页，首次逐层向上）。
+    """
+
+    root_resolved = _resolved_space_root(space_root)
+    current = root_resolved / page_rel if page_rel else root_resolved
+    cached = _PAGE_PROJECT_CACHE.get(str(current))
+    if cached is not None:
+        return cached
     while True:
         if current != root_resolved and (current / refs.PROJECT_RECORD_NAME).is_file():
+            _PAGE_PROJECT_CACHE[str(current)] = current
             return current
         if current == root_resolved or current.parent == current:
             break
         current = current.parent
     if (root_resolved / refs.PROJECT_RECORD_NAME).is_file():
+        _PAGE_PROJECT_CACHE[str(root_resolved)] = root_resolved
         return root_resolved
     return None
 
@@ -815,7 +842,7 @@ def switch_mode(project: Any, mode: str, *, allow_unsupported: bool = False) -> 
             "config_staged": staged_config,
         },
         "record": str(root / refs.PROJECT_RECORD_NAME),
-        "next": _next_step(mode, current),
+        "next": _next_step(mode),
     }
     if dedup_probe is not None:
         receipt["dedup_probe"] = dedup_probe
@@ -831,6 +858,7 @@ def switch_mode(project: Any, mode: str, *, allow_unsupported: bool = False) -> 
             "部分路径可能被其它 .gitignore 规则挡掉（未被 LFS 接管），请检查忽略规则"
         )
     if current == TRANSPORT_LFS_DEDUP and mode == TRANSPORT_LFS_SWAP:
+        # 唯一一处拆链指引：`next` 不再重复同一句（P3-6）。
         warnings.append(
             "对象仍与 `.git/lfs` 缓存共享字节（CoW 克隆或硬链接），而 lfs-swap 要求工作树"
             "为独立副本：如需拆开，执行 `git lfs pull --force` 或 `git checkout -- <paths>`"
@@ -840,8 +868,8 @@ def switch_mode(project: Any, mode: str, *, allow_unsupported: bool = False) -> 
     return receipt
 
 
-def _next_step(mode: str, previous: str = TRANSPORT_LOCAL) -> str:
-    """迁移回执的下一步提示（按目标模式；swap 的拆链说明只在从 dedup 切回时给）。"""
+def _next_step(mode: str) -> str:
+    """迁移回执的下一步提示（按目标模式；dedup→swap 的拆链指引只在 `warning` 里给一次）。"""
 
     if mode == TRANSPORT_LFS_DEDUP:
         return (
@@ -851,16 +879,10 @@ def _next_step(mode: str, previous: str = TRANSPORT_LOCAL) -> str:
             "宿主必须支持 LFS，缓存可用 `git lfs prune` 回收"
         )
     if mode == TRANSPORT_LFS_SWAP:
-        message = (
+        return (
             "对象已生成 LFS 指针，配置/记录已一并 staged；确认后自行 `git commit`"
             "（工具不自动提交）。宿主必须支持 LFS；缓存可用 `git lfs prune` 回收"
         )
-        if previous == TRANSPORT_LFS_DEDUP:
-            message += (
-                "。对象仍与缓存共享字节：如需独立副本，执行 `git lfs pull --force` 或 "
-                "`git checkout -- <paths>`"
-            )
-        return message
     return (
         "指针已从索引移除，对象区恢复忽略；工作树字节未动。"
         "如需清理 LFS 缓存：`git lfs prune`"

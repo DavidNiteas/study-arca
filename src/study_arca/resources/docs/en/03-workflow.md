@@ -77,6 +77,20 @@ All commands are `sa <group> <action>`; `sa --version` prints the version,
 | `sa temp clean [--older-than Nd]` | clean expired `__temp__` in a project (default 24h) |
 | `sa doctor` / `sa selftest` | environment check / self test |
 
+### Blob transport (`sa blob`)
+
+The object bytes under `__files__/objects/` are not committed to git. `blob_transport` in
+`__record__.json` picks one of three modes — `local` (default, out-of-band copy), `lfs-swap`
+(LFS as transport, double cache), `lfs-dedup` (shared bytes, **macOS / Linux only**). See
+chapter 05 for the costs and prerequisites.
+
+| Command | Purpose |
+|---|---|
+| `sa blob status <project> [--json]` | four-state blob diagnosis (present / not_fetched / folded / missing), per project; exit 1 on missing or error |
+| `sa blob switch <project> local\|lfs-swap\|lfs-dedup [--allow-unsupported]` | migrate mode (dotfiles + index + record, idempotent, transactional; never commits) |
+| `sa blob dedup <project>` | run `git lfs dedup` (lfs-dedup only; no auto-commit) |
+| `sa blob prune <project>` | run `git lfs prune` (both LFS modes) |
+
 ### Presentation and output
 
 | Command | Purpose |

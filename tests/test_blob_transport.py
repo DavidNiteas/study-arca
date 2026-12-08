@@ -802,6 +802,28 @@ class BlobTransportTests(SessionWorkspaceTest):
             self.assertEqual(receipt["status"], "unsupported")
             self.assertIn("de-duplication", " ".join(receipt["output"]).lower())
 
+    def test_probe_dedup_support_ignores_global_hooks(self):
+        """P3-4：用户全局/模板 hook 不得让探测误报 error（commit 走 `--no-verify`）。
+
+        造一个必然失败的全局 `pre-commit`：修前探测会停在 commit 步（status=error），
+        macOS/Linux 上就会把可用的 dedup 误拒；修后探测能走到 dedup 步。
+        """
+
+        hooks = self.root / "hostile-hooks"
+        hooks.mkdir()
+        (hooks / "pre-commit").write_text(
+            "#!/bin/sh\necho hostile hook >&2\nexit 1\n", encoding="utf-8"
+        )
+        config = self.root / "hostile-gitconfig"
+        config.write_text(
+            "[core]\n\thooksPath = " + hooks.as_posix() + "\n", encoding="utf-8"
+        )
+        with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}, clear=False):
+            receipt = blob_transport.probe_dedup_support(self.project_root)
+        joined = " ".join(receipt["output"])
+        self.assertNotEqual(receipt["status"], "error", joined)
+        self.assertNotIn("hostile hook", joined)
+
     @unittest.skipUnless(sys.platform.startswith("win"), "平台口径回归只在 Windows 断言")
     @REQUIRES_LFS
     def test_windows_dedup_switch_rejected_and_named(self):
@@ -1104,3 +1126,45 @@ class BlobTransportTests(SessionWorkspaceTest):
             self.assertGreater(object_path.stat().st_nlink, 1, "既有对象仍应是硬链接")
         finally:
             alias.unlink(missing_ok=True)
+
+    # -- P3 收口（B4）：按目录 memo / 提示去重 --------------------------------
+
+    def test_page_allows_hardlinks_memoizes_space_root_resolve(self):
+        """P3-5：`page_allows_hardlinks` 按目录 memo——多页不重复 resolve Space 根。
+
+        旧实现每页 `Path.resolve()` + 每页再 resolve 一次根 → O(pages) 次；收口后根只解析一次。
+        """
+
+        space = refs.resolve_project(str(self.project_root)).space_ref
+        space_root = Path(str(space.root))
+        page_rels = []
+        for name in ("aa", "bb", "cc", "dd", "ee"):
+            (self.project_root / name).mkdir()
+            page_rels.append(name)
+        blob_transport._RESOLVED_SPACE_ROOT.clear()
+        blob_transport._PAGE_PROJECT_CACHE.clear()
+        calls: list[Path] = []
+        original = Path.resolve
+
+        def counting(resolve_self, *args, **kwargs):
+            calls.append(resolve_self)
+            return original(resolve_self, *args, **kwargs)
+
+        with patch.object(Path, "resolve", counting):
+            results = [
+                blob_transport.page_allows_hardlinks(space, rel) for rel in page_rels
+            ]
+        self.assertEqual(results, [False] * len(page_rels))
+        root_calls = [path for path in calls if path == space_root]
+        self.assertEqual(len(root_calls), 1, calls)
+
+    def test_dedup_to_swap_guidance_not_duplicated(self):
+        """P3-6：dedup→swap 的「拆共享字节」指引只出现一处（warning），next 不再重复。"""
+
+        self._attach("x.pdf", b"%PDF-1.7 once")
+        blob_transport.write_mode(self.project_root, "lfs-dedup")
+        receipt = blob_transport.switch_mode(self.project_root, "lfs-swap")
+        self.assertIn("共享字节", receipt["warning"])
+        self.assertIn("git lfs pull --force", receipt["warning"])
+        self.assertNotIn("共享字节", receipt["next"])
+        self.assertNotIn("git lfs pull --force", receipt["next"])

@@ -48,7 +48,7 @@ AF_MODULE = "arca_forge.cli"
 
 AGENT_SKILLS_SUBDIR = (".agents", "skills")
 
-RESOURCE_BASELINE = {"templates": 70, "docs": 12, "skills": 19}
+RESOURCE_BASELINE = {"templates": 70, "docs": 14, "skills": 19}
 
 SKILL_INJECT_SCHEMA = "sa.skill-inject/1"
 DOCTOR_SCHEMA = "sa.doctor/1"

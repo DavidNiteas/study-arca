@@ -222,9 +222,9 @@ class DoctorTests(unittest.TestCase):
         resources = checks["包内资源完整性"]
         self.assertEqual(resources.status, "PASS")
         self.assertIn("templates 70", resources.detail)
-        self.assertIn("docs 12", resources.detail)
+        self.assertIn("docs 14", resources.detail)
         self.assertIn("skills 19", resources.detail)
-        self.assertIn("合计 101", resources.detail)
+        self.assertIn("合计 103", resources.detail)
 
     def test_missing_optional_dependency_is_warn_with_install_hint(self):
         real = install_mod._module_available
@@ -240,7 +240,7 @@ class DoctorTests(unittest.TestCase):
         self.assertIn('study-arca[docx]', docx_check.hint)
 
     def test_resource_mismatch_is_fail(self):
-        checks = doctor(baseline={"templates": 1, "docs": 12, "skills": 19})
+        checks = doctor(baseline={"templates": 1, "docs": 14, "skills": 19})
         resources = next(check for check in checks if check.name == "包内资源完整性")
         self.assertEqual(resources.status, "FAIL")
         self.assertFalse(doctor_payload(checks)["ok"])
@@ -285,16 +285,17 @@ class DocsExportTests(unittest.TestCase):
     def test_export_all_docs_keeps_chinese_names(self):
         payload = export_docs(self.root / "docs")
         self.assertEqual(payload["lang"], "all")
-        self.assertEqual(payload["files"], 12)
+        self.assertEqual(payload["files"], 14)
         self.assertGreater(payload["bytes"], 0)
         exported = self.root / "docs"
         self.assertTrue((exported / "00-安装与起步.md").is_file())
+        self.assertTrue((exported / "05-blob分发.md").is_file())
         self.assertTrue((exported / "en" / "README.md").is_file())
 
     def test_export_en_subtree(self):
         payload = export_docs(self.root / "en-docs", lang="en")
         self.assertEqual(payload["lang"], "en")
-        self.assertEqual(payload["files"], 6)
+        self.assertEqual(payload["files"], 7)
         self.assertTrue((self.root / "en-docs" / "README.md").is_file())
         self.assertFalse((self.root / "en-docs" / "en").exists())
 
@@ -310,7 +311,7 @@ class DocsExportTests(unittest.TestCase):
         dest = self.root / "cli-docs"
         code, out, _ = run_cli(["docs", "export", str(dest)])
         self.assertEqual(code, 0)
-        self.assertIn("12 个文件", out)
+        self.assertIn("14 个文件", out)
         code, _, err = run_cli(["docs", "export", str(dest)])
         self.assertEqual(code, 2)
         self.assertIn("--force", err)

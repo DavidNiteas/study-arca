@@ -4,9 +4,9 @@ Study Arca is a **research information engineering** tool: it turns questions, e
 conclusions, discussions and deliverables into addressable, citable, verifiable and
 versioned records, then derives reports and presentations from the same records.
 
-Each of the six documents covers one area; read the one that matches your task.
+Each of the seven documents covers one area; read the one that matches your task.
 
-## Six documents
+## Seven documents
 
 | Document | Covers | Read when |
 |---|---|---|
@@ -15,6 +15,7 @@ Each of the six documents covers one area; read the one that matches your task.
 | [02 · Project layout](02-project-layout.md) | real on-disk layout (`.git`, `.arca/`, `__files__/objects/`) | finding files / scripting |
 | [03 · Workflow](03-workflow.md) | daily loop and command surface by purpose | day-to-day work |
 | [04 · Migration](04-migration.md) | importing legacy workspaces (`research/cycle.json` or synthesis) | moving existing work |
+| [05 · Blob transport and LFS](05-blob-transport.md) | three blob transport modes, `sa blob switch`, platform prerequisites, diagnostics and out-of-band copy recipes | moving bytes to another machine, choosing a blob mode |
 
 Chinese docs are under `docs/` with the same chapter and command structure.
 
