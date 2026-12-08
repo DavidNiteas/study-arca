@@ -15,6 +15,7 @@
 | `legacy_archive_input` | M3-A | 历史 `archived_at` 输入已忽略 → **WARN**（状态按 active；版本由 commit 表达） |
 | `page_baseline` | 1.0.1 | 页面正文 vs `.wiki/page-baseline.json`（受管写背书）：不一致/未登记/基线缺失 → **WARN**（手改是允许的编辑方式，本项只如实报告偏离） |
 | `preserved_fold` | 1.0.2 | folded 登记存在 → **skipped**（字节已外置，无字节可验；登记损坏才 WARN） |
+| `app_contract` | 1.6.0 A2a | 卡 `features` 含 `app` → 校验 `__src__/app.json`（sa.app/1）；非法 **WARN**（存量 app 未补契约不阻断），detail 列关键错误 |
 
 状态四态（机器可读）：`ok` / `warn` / `fail` / `skipped`（前置项不可用时无法判定）。
 CLI 退出码只看 `fail`（与 `sa lint`、`sa network lint` 同口径：**发现问题不是崩溃**）。
@@ -341,6 +342,35 @@ def _check_features(card: dict[str, Any], model: Any) -> dict[str, Any]:
     )
 
 
+def _check_app_contract(entity: Any, card: dict[str, Any]) -> dict[str, Any] | None:
+    """app 契约体检（1.6.0 A2a）：卡 `features` 含 `app` 时校验 `__src__/app.json`。
+
+    非法 → **WARN** 而非 FAIL：存量 app session 可能还没写启动契约，阻断体检会把
+    「还没补契约」升级成结构错误；本项只如实报告偏离，不判死。契约校验本身是
+    fail-closed 的（聚合全部错误），见 :func:`study_arca.app.contract.load_contract`。
+    """
+
+    labels = card.get("features") or []
+    if "app" not in labels:
+        return None
+    from ..app import contract as app_contract
+
+    try:
+        app_contract.load_contract(entity.root)
+    except app_contract.AppContractError as exc:
+        errors = list(exc.errors)
+        detail = f"{len(errors)} 条契约错误：" + "；".join(errors[:3])
+        if len(errors) > 3:
+            detail += f"…（共 {len(errors)} 条）"
+        return _item("app_contract", "features", "warn", detail, errors=errors)
+    return _item(
+        "app_contract",
+        "features",
+        "ok",
+        f"{app_contract.SRC_DIR}/{app_contract.APP_CONTRACT_NAME} 契约合法（{app_contract.APP_SCHEMA}）",
+    )
+
+
 def _check_component(card: dict[str, Any]) -> dict[str, Any]:
     """组件卡铁律：组件卡不得存 lifecycle_inputs（fail 级）。"""
 
@@ -429,6 +459,9 @@ def check_entity(
         checks.append(_check_network(entity))
         checks.append(_check_template(card, project))
         checks.append(_check_features(card, model))
+        app_contract = _check_app_contract(entity, card)
+        if app_contract is not None:
+            checks.append(app_contract)
         checks.append(_check_component(card))
         checks.append(_check_legacy_archive_input(card))
 

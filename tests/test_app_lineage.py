@@ -90,6 +90,26 @@ class AppSessionTests(NarrativeWorkspaceTest):
         self.app = self.instantiate(
             template_id="stp-app", title="演示应用", slug="demo-app"
         )
+        self._write_app_contract()
+
+    def _write_app_contract(self, **overrides) -> Path:
+        """写一份合法启动契约：A2a 起 check 会校验 `__src__/app.json`。"""
+
+        contract = {
+            "schema": "sa.app/1",
+            "app_id": self.app["session_id"],
+            "entry": {
+                "kind": "python",
+                "command": ["python", "main.py"],
+                "cwd": ".",
+            },
+            "write_scope": "cache-only",
+        }
+        contract.update(overrides)
+        target = Path(self.app["entity_ref"]) / "__src__" / "app.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(contract, ensure_ascii=False), encoding="utf-8")
+        return target
 
     def app_ref(self):
         return self.session_ref(self.app)
