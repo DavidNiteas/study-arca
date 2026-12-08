@@ -20,6 +20,10 @@ fail-closed）。**模式决定指针语义**（B2 初审 P2-2）：`lfs-*` 模�
 **只按本项目收敛**（B1 初审 P1）：同 Space 其它项目的坏页/坏 manifest 不得让本项目
 报 `state="error"`。
 
+`allow_hardlinks`（B3）：`lfs-dedup` 模式下传 `allow_hardlinks=True`（工作树对象与缓存共享
+字节，CoW 克隆或硬链接，均属正常形态）；`local` / `lfs-swap` 保持关闭（`st_nlink>1` 判违约）。
+回执带该字段。
+
 - `broken_pages`：本项目页（`page.path` 落在项目前缀下）里 `state="broken"` 的页；
 - `errors`：结构错误里**能归属到本项目**的部分（`object_id` 是项目相对路径，或该页
   的路径在本项目下）——二者任一非空即 `degraded=true`、`state="error"`；
@@ -64,7 +68,12 @@ def inspect_blob_status(project_root: str, *, deep: bool = False) -> dict[str, A
         raise BlobStatusError(str(exc)) from exc
 
     try:
-        result = _substrate.load_space_result(project.space_ref, deep=deep, integrity=True)
+        result = _substrate.load_space_result(
+            project.space_ref,
+            deep=deep,
+            integrity=True,
+            allow_hardlinks=(mode == blob_transport.TRANSPORT_LFS_DEDUP),
+        )
     except Exception as exc:  # noqa: BLE001 - 诊断命令如实报告不可用
         raise BlobStatusError(f"Space 不可用：{exc}") from exc
 
@@ -115,7 +124,10 @@ def inspect_blob_status(project_root: str, *, deep: bool = False) -> dict[str, A
             entries.append(_detail(page_id, "missing", item))
 
     errors, space_errors = _split_errors(
-        list(result.errors), project.project_id, dict(result.page_paths or {})
+        list(result.errors),
+        project.project_id,
+        dict(result.page_paths or {}),
+        _substrate.file_paths_for_model(result.model, dict(result.page_paths or {})),
     )
     if mode not in blob_transport.LFS_MODES and counts["not_fetched"]:
         # local（含记录缺失/不可读）没有 LFS 可拉：落点是指针 = 对象实际拿不到
@@ -150,11 +162,20 @@ def inspect_blob_status(project_root: str, *, deep: bool = False) -> dict[str, A
                 "local 没有 LFS 可拉。如确需 LFS 传输，先 "
                 "`sa blob switch <project> lfs-swap`，再 `git lfs pull`"
             )
+    elif mode == blob_transport.TRANSPORT_LFS_DEDUP and counts["missing"]:
+        # 双写风险提示（blob-transport B3）：dedup 下字节缺失/不符 = 缓存或共享 inode
+        # 被原位改坏。先强制重拉缓存，再重建字节共享；工具不自动执行。
+        hint = (
+            f"检测到 {counts['missing']} 个对象字节缺失或与 manifest 不符（lfs-dedup）："
+            "可能是 CoW/硬链接共享的缓存被原位改写。先 `git lfs pull --force` 重拉真实字节，"
+            "再重跑 `git lfs dedup` 重建字节共享（工具不自动执行）"
+        )
     return {
         "schema": SCHEMA,
         "project_id": project.project_id,
         "project_root": str(project.root),
         "mode": mode,
+        "allow_hardlinks": mode == blob_transport.TRANSPORT_LFS_DEDUP,
         "state": state,
         "degraded": degraded,
         "errors": errors,
@@ -175,37 +196,21 @@ def inspect_blob_status(project_root: str, *, deep: bool = False) -> dict[str, A
     }
 
 
-def _belongs_to_project(object_id: Any, project_id: str, page_paths: dict) -> bool:
-    """结构错误的 `object_id` 是否落在本项目（项目相对路径或本项目页的 page_id）。"""
-
-    value = str(object_id or "").replace("\\", "/").strip("/")
-    if not value:
-        return False
-    if value == project_id or value.startswith(project_id + "/"):
-        return True
-    page_path = page_paths.get(value)
-    if page_path is None:
-        return False
-    path = str(page_path).replace("\\", "/")
-    return path == project_id or path.startswith(project_id + "/")
-
-
 def _split_errors(
-    violations: list, project_id: str, page_paths: dict
+    violations: list,
+    project_id: str,
+    page_paths: dict,
+    file_paths: dict | None = None,
 ) -> tuple[list[str], list[str]]:
     """把结构错误拆成（本项目 / 不可归属），避免别的项目坏页污染本项目诊断。"""
 
-    project_errors: list[str] = []
-    space_errors: list[str] = []
-    for item in violations:
-        message = f"{item.code}: {item.message}"
-        bucket = (
-            project_errors
-            if _belongs_to_project(item.object_id, project_id, page_paths)
-            else space_errors
-        )
-        bucket.append(message)
-    return project_errors, space_errors
+    project_errors, space_errors = _substrate.split_project_errors(
+        violations, project_id, page_paths, file_paths
+    )
+    return (
+        [f"{item.code}: {item.message}" for item in project_errors],
+        [f"{item.code}: {item.message}" for item in space_errors],
+    )
 
 
 def _detail(page_id: Any, status: str, item: dict[str, Any]) -> dict[str, Any]:

@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import shutil
 import subprocess
+import sys
+import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -87,11 +92,46 @@ class BlobTransportTests(SessionWorkspaceTest):
         code, out, err = self._switch(mode, "--json")
         return code, json.loads(out) if out.strip() else None, err
 
+    def _switch_dedup_json(self):
+        """切到 lfs-dedup（--allow-unsupported）：本机 Windows 无 dedup 机制，仅用于模式测试。"""
+
+        code, out, err = self._switch("lfs-dedup", "--allow-unsupported", "--json")
+        return code, json.loads(out) if out.strip() else None, err
+
     def _status(self, root: Path, *extra: str):
         out, err = StringIO(), StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             code = main(["blob", "status", str(root), *extra])
         return code, out.getvalue(), err.getvalue()
+
+    def _blob(self, action: str, *extra: str):
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(["blob", action, str(self.project_root), *extra])
+        return code, out.getvalue(), err.getvalue()
+
+    def _verify(self):
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(["verify", str(self.project_root), "--json"])
+        payload = json.loads(out.getvalue()) if out.getvalue().strip() else None
+        return code, payload, err.getvalue()
+
+    def _can_hardlink(self, root: Path) -> bool:
+        source = root / ".hl-probe-src"
+        link = root / ".hl-probe-link"
+        try:
+            source.write_bytes(b"x")
+            os.link(source, link)
+            return True
+        except OSError:
+            return False
+        finally:
+            for path in (link, source):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
 
     def _commit(self, message: str):
         return subprocess.run(
@@ -444,14 +484,31 @@ class BlobTransportTests(SessionWorkspaceTest):
         gitignore = (self.project_root / ".gitignore").read_text(encoding="utf-8")
         self.assertNotIn(version_control.GITIGNORE_OBJECTS_RULE, gitignore)
 
-    def test_switch_rejects_unknown_and_dedup(self):
+    def test_switch_rejects_unknown_mode(self):
         code, _, err = self._switch("bogus")
         self.assertEqual(code, 2)
         self.assertIn("未知 blob_transport 模式", err)
-        code, _, err = self._switch("lfs-dedup")
-        self.assertEqual(code, 2)
-        self.assertIn("B3", err)
         self.assertEqual(blob_transport.read_mode(self.project_root), "local")
+
+    @REQUIRES_LFS
+    def test_switch_to_dedup_is_legal_and_explicit_dedup(self):
+        """B3：lfs-dedup 成为合法目标态；切换只改 record，不自动 `git lfs dedup`。"""
+
+        self._attach("x.pdf", b"%PDF-1.7 payload")
+        self._switch_json("lfs-swap")
+        code, receipt, err = self._switch_dedup_json()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(receipt["mode"], "lfs-dedup")
+        self.assertEqual(receipt["previous_mode"], "lfs-swap")
+        self.assertEqual(blob_transport.read_mode(self.project_root), "lfs-dedup")
+        self.assertIn("git lfs dedup", receipt["next"])
+        self.assertIn("不自动执行", receipt["next"])
+        # 本机（Windows）机制不可用时，覆盖切换必须带 warning
+        if receipt.get("dedup_probe", {}).get("status") != "ok":
+            self.assertIn("无空间收益", receipt.get("warning", ""))
+        # 幂等：同模式重复切换不再改动（当前已是 dedup，不重复探测/告警）
+        again = self._switch_dedup_json()[1]
+        self.assertFalse(again["changed"])
 
     def test_switch_requires_mode_argument(self):
         code, _, err = self._switch()
@@ -659,3 +716,391 @@ class BlobTransportTests(SessionWorkspaceTest):
         self.assertTrue(report["degraded"])
         self.assertTrue(report["broken_pages"])
         self.assertEqual(report["counts"]["missing"], 1)
+
+    # -- lfs-dedup（B3；机制仅 macOS / Linux） --------------------------------
+
+    @REQUIRES_LFS
+    def test_full_chain_roundtrip_is_byte_identical(self):
+        """local → swap → dedup → swap → local：dotfile 字节回到初始、模式正确、幂等。"""
+
+        self._attach("x.pdf", b"%PDF-1.7 dedup payload")
+        names = (".gitattributes", ".gitignore", "__record__.json")
+        initial = {name: (self.project_root / name).read_bytes() for name in names}
+
+        expected = ["lfs-swap", "lfs-dedup", "lfs-swap", "local"]
+        for mode in expected:
+            if mode == "lfs-dedup":
+                code, receipt, err = self._switch_dedup_json()
+            else:
+                code, receipt, err = self._switch_json(mode)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(receipt["mode"], mode)
+            self.assertEqual(blob_transport.read_mode(self.project_root), mode)
+            self.assertTrue(receipt["changed"], mode)
+            # 同模式重复切换：幂等
+            repeat = (
+                self._switch_dedup_json() if mode == "lfs-dedup" else self._switch_json(mode)
+            )
+            self.assertFalse(repeat[1]["changed"], mode)
+
+        for name in names:
+            self.assertEqual(
+                (self.project_root / name).read_bytes(), initial[name], name
+            )
+
+    def test_dedup_switch_rejects_when_mechanism_unsupported(self):
+        """机制探测不可用 → 默认拒绝、record 不变；`--allow-unsupported` 放行且回执带 warning。"""
+
+        from unittest.mock import patch
+
+        self._attach("x.pdf", b"%PDF-1.7 no-dedup")
+        record_before = (self.project_root / "__record__.json").read_bytes()
+        probe = {
+            "status": "unsupported",
+            "returncode": 2,
+            "output": ["This system does not support de-duplication."],
+            "elapsed_ms": 1,
+        }
+        with patch.object(blob_transport, "probe_dedup_support", return_value=probe):
+            with self.assertRaises(blob_transport.BlobTransportError) as ctx:
+                blob_transport.switch_mode(self.project_root, "lfs-dedup")
+            message = str(ctx.exception)
+            self.assertIn("lfs-dedup 仅支持", message)
+            self.assertIn("lfs-swap", message)
+            self.assertIn("--allow-unsupported", message)
+            self.assertEqual(blob_transport.read_mode(self.project_root), "local")
+            self.assertEqual(
+                (self.project_root / "__record__.json").read_bytes(), record_before
+            )
+
+            receipt = blob_transport.switch_mode(
+                self.project_root, "lfs-dedup", allow_unsupported=True
+            )
+        self.assertEqual(receipt["mode"], "lfs-dedup")
+        self.assertIn("无空间收益", receipt["warning"])
+        self.assertEqual(receipt["dedup_probe"]["status"], "unsupported")
+        leftovers = [
+            item.name
+            for item in self.project_root.iterdir()
+            if item.name.startswith(blob_transport.DEDUP_PROBE_PREFIX)
+        ]
+        self.assertEqual(leftovers, [])
+
+    def test_probe_dedup_support_reports_platform_and_cleans_up(self):
+        """机制探测在本机的实测输出：status 明确、耗时给出、项目根无残留。"""
+
+        receipt = blob_transport.probe_dedup_support(self.project_root)
+        self.assertIn(receipt["status"], ("ok", "unsupported", "error", "unavailable"))
+        self.assertGreaterEqual(receipt["elapsed_ms"], 0)
+        leftovers = [
+            item.name
+            for item in self.project_root.iterdir()
+            if item.name.startswith(blob_transport.DEDUP_PROBE_PREFIX)
+        ]
+        self.assertEqual(leftovers, [])
+        if sys.platform.startswith("win"):
+            self.assertEqual(receipt["status"], "unsupported")
+            self.assertIn("de-duplication", " ".join(receipt["output"]).lower())
+
+    @unittest.skipUnless(sys.platform.startswith("win"), "平台口径回归只在 Windows 断言")
+    @REQUIRES_LFS
+    def test_windows_dedup_switch_rejected_and_named(self):
+        """Windows：`switch lfs-dedup` 默认拒绝，文案点名 Windows 与 lfs-swap；覆盖时带 warning。"""
+
+        self._attach("x.pdf", b"%PDF-1.7 windows")
+        code, out, err = self._switch("lfs-dedup", "--json")
+        self.assertEqual(code, 2)
+        self.assertIn("Windows", err)
+        self.assertIn("lfs-swap", err)
+        self.assertEqual(blob_transport.read_mode(self.project_root), "local")
+
+        code, receipt, err = self._switch_dedup_json()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(receipt["mode"], "lfs-dedup")
+        self.assertIn("本平台 dedup 机制不可用", receipt["warning"])
+
+    def test_dedup_to_swap_warns_shared_bytes(self):
+        """P2-6：dedup→swap 只改 record，不拆共享字节；回执必须 warning 给拆开指引。"""
+
+        self._attach("x.pdf", b"%PDF-1.7 back")
+        blob_transport.write_mode(self.project_root, "lfs-dedup")
+        receipt = blob_transport.switch_mode(self.project_root, "lfs-swap")
+        self.assertEqual(receipt["mode"], "lfs-swap")
+        self.assertIn("共享字节", receipt.get("warning", ""))
+        self.assertIn("git lfs pull --force", receipt.get("warning", ""))
+        self.assertIn("git checkout -- <paths>", receipt.get("warning", ""))
+
+    # -- P1-1 混布 Space：按页/按项目收敛 ------------------------------------
+
+    def _new_project(self, slug: str, title: str) -> tuple[Path, str]:
+        payload = arca_ops.new_project(
+            self.space_root, title=title, slug=slug, date=FIXED_DATE
+        )
+        return self.space_root / payload["project_id"], payload["root_page_id"]
+
+    def _attach_and_hardlink(self, project_root: Path, page_id: str, name: str) -> Path:
+        proj = refs.resolve_project(str(project_root))
+        result = _substrate.put_file(
+            proj.space_ref,
+            page_id=page_id,
+            filename=name,
+            payload=b"%PDF-1.7 " + name.encode("ascii"),
+            media_type="application/pdf",
+        )
+        sha = result["sha256"]
+        obj = project_root / "__files__" / "objects" / sha[:2] / sha[2:4] / sha
+        alias = self.root / f"{name}.alias"
+        os.link(obj, alias)
+        self.assertGreater(obj.stat().st_nlink, 1)
+        self.addCleanup(lambda: alias.unlink(missing_ok=True))
+        return obj
+
+    def _verify_project(self, root: Path):
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(["verify", str(root), "--json"])
+        payload = json.loads(out.getvalue()) if out.getvalue().strip() else None
+        return code, payload, err.getvalue()
+
+    def test_mixed_space_verify_converges_per_project(self):
+        """P1(dedup) + P2(local) 各有硬链接：verify P1 退 0，verify P2 退 1 且只含 P2。"""
+
+        if not self._can_hardlink(self.project_root):
+            self.skipTest("文件系统不支持硬链接")
+        p1_root = self.project_root
+        p1_page = self._record()["root_page_id"]
+        p1_obj = self._attach_and_hardlink(p1_root, p1_page, "p1.pdf")
+        self.assertTrue(p1_obj.is_file())
+        blob_transport.write_mode(p1_root, "lfs-dedup")
+
+        p2_root, p2_page = self._new_project("second", "Second")
+        p2_obj = self._attach_and_hardlink(p2_root, p2_page, "p2.pdf")
+        self.assertTrue(p2_obj.is_file())
+        self.assertEqual(blob_transport.read_mode(p2_root), "local")
+
+        code, payload, err = self._verify_project(p1_root)
+        self.assertEqual(code, 0, err + json.dumps(payload, ensure_ascii=False)[:800])
+        chain = payload["version_chain"]
+        self.assertEqual(chain["status"], "ok", chain["errors"])
+        self.assertTrue(chain["objects"]["hardlinks_allowed"])
+
+        code, payload, err = self._verify_project(p2_root)
+        self.assertEqual(code, 1, err)
+        chain = payload["version_chain"]
+        self.assertEqual(chain["status"], "error")
+        combined = "\n".join(chain["errors"])
+        self.assertIn("file_hardlink_target", combined)
+        # 只含 P2 自己的问题：不得出现 P1 的项目 id / 对象路径
+        self.assertNotIn("p1.pdf", combined)
+        p1_id = p1_root.name
+        self.assertNotIn(p1_id, combined)
+
+        # sa project check P2 必须报出 P2 的硬链接（不因其它项目收敛而静默）
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(["project", "check", str(p2_root)])
+        self.assertEqual(code, 1)
+        last = out.getvalue().strip().splitlines()[-1]
+        report = json.loads(last)
+        self.assertEqual(report["status"], "fail")
+        self.assertIn("file_hardlink_target", report["space"]["detail"])
+
+    # -- P1-2 dedup 项目所在 Space 的核心命令不被 brick ----------------------
+
+    def test_core_commands_work_in_dedup_project_space(self):
+        if not self._can_hardlink(self.project_root):
+            self.skipTest("文件系统不支持硬链接")
+        self._attach_and_hardlink(
+            self.project_root, self._record()["root_page_id"], "core.pdf"
+        )
+        blob_transport.write_mode(self.project_root, "lfs-dedup")
+
+        # sa project new：同 Space 再建一个项目
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(
+                ["project", "new", str(self.space_root), "--title", "Second", "--slug", "second"]
+            )
+        self.assertEqual(code, 0, err.getvalue())
+
+        # sa network：init（写）+ show（读）
+        self.register()
+        session_payload = self.instantiate(
+            template_id="stl-demo", title="Net Demo", slug="netdemo"
+        )
+        session = self.session_ref(session_payload)
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(["network", "init", str(session.root)])
+        self.assertEqual(code, 0, err.getvalue())
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(["network", "show", str(session.root)])
+        self.assertEqual(code, 0, err.getvalue())
+
+        # aw 读命令：显式 --allow-hardlinks
+        from arca_wiki.cli import main as aw_main
+
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = aw_main(["--allow-hardlinks", "verify", str(self.space_root)])
+        self.assertEqual(code, 0, err.getvalue() + out.getvalue()[:800])
+
+    def test_blob_dedup_rejected_outside_dedup_mode(self):
+        self._attach("x.pdf", b"%PDF-1.7 nope")
+        code, out, err = self._blob("dedup", "--json")
+        self.assertEqual(code, 2)
+        self.assertIn("lfs-dedup", err)
+        with pytest.raises(blob_transport.BlobTransportError):
+            blob_transport.run_dedup(self.project_root)
+
+    def test_blob_prune_rejects_local_mode(self):
+        self._attach("x.pdf", b"%PDF-1.7 nope")
+        code, out, err = self._blob("prune", "--json")
+        self.assertEqual(code, 2)
+        self.assertIn("LFS 模式", err)
+        with pytest.raises(blob_transport.BlobTransportError):
+            blob_transport.run_prune(self.project_root)
+
+    @REQUIRES_LFS
+    def test_blob_prune_invokes_git_lfs_prune_in_lfs_modes(self):
+        blob_transport.write_mode(self.project_root, "lfs-swap")
+        calls: list[tuple] = []
+
+        def fake(root, *args):
+            calls.append(args)
+            return subprocess.CompletedProcess(["git", "lfs", *args], 0, "", "")
+
+        with patch.object(blob_transport, "_run_lfs", fake):
+            code, out, err = self._blob("prune", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(calls, [("prune",)])
+        self.assertEqual(json.loads(out)["status"], "ok")
+        # dedup 模式同样放行
+        blob_transport.write_mode(self.project_root, "lfs-dedup")
+        with patch.object(blob_transport, "_run_lfs", fake):
+            code, out, _ = self._blob("prune", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, [("prune",), ("prune",)])
+
+    @REQUIRES_LFS
+    def test_blob_dedup_invokes_git_lfs_dedup_and_reports(self):
+        """`sa blob dedup`：仅 dedup 模式；调用 `git lfs dedup` 并回执（含系统不支持时）。"""
+
+        sha = self._attach("x.pdf", b"%PDF-1.7 dedup real")
+        object_path = self._object_path(sha)
+        self._switch_json("lfs-swap")
+        self._switch_dedup_json()
+        self.assertEqual(
+            object_path.stat().st_nlink, 1, "切模式不应自动 dedup（显式动作）"
+        )
+
+        # 打桩成功路径：断言真实调用了 `git lfs dedup`、不自动 commit
+        calls: list[tuple] = []
+
+        def fake(root, *args):
+            calls.append(args)
+            return subprocess.CompletedProcess(["git", "lfs", *args], 0, "deduped", "")
+
+        with patch.object(blob_transport, "_run_lfs", fake):
+            code, out, err = self._blob("dedup", "--json")
+        self.assertEqual(code, 0, out + err)
+        receipt = json.loads(out)
+        self.assertEqual(receipt["status"], "ok")
+        self.assertEqual(calls, [("dedup",)])
+        self.assertEqual(blob_transport.read_mode(self.project_root), "lfs-dedup")
+
+    @REQUIRES_LFS
+    def test_blob_dedup_real_git_lfs_or_reports_unsupported(self):
+        """真调 `git lfs dedup`：成功即字节共享（CoW `nlink==1` 或硬链接 `nlink>1`）且按 sha 在位。"""
+
+        if not self._can_hardlink(self.project_root):
+            self.skipTest("文件系统不支持硬链接")
+        sha = self._attach("x.pdf", b"%PDF-1.7 dedup real2")
+        object_path = self._object_path(sha)
+        self._switch_json("lfs-swap")
+        self._switch_dedup_json()
+
+        code, out, err = self._blob("dedup", "--json")
+        receipt = json.loads(out) if out.strip() else {}
+        if receipt.get("status") == "ok":
+            self.assertEqual(code, 0)
+            # 双形态：现代 git-lfs 是 CoW（nlink 仍为 1）；旧式/手工才是硬链接
+            self.assertIn(object_path.stat().st_nlink, (1, 2))
+            self.assertEqual(object_path.read_bytes(), b"%PDF-1.7 dedup real2")
+            verify_code, payload, verify_err = self._verify()
+            self.assertEqual(
+                verify_code, 0, verify_err + json.dumps(payload, ensure_ascii=False)
+            )
+            self.assertEqual(payload["version_chain"]["objects"]["state"], "complete")
+        else:
+            # Windows 上 git-lfs 明确不支持 dedup：命令本身仍要如实回执（非静默）
+            self.assertEqual(code, 1)
+            self.assertEqual(receipt["status"], "failed")
+            self.assertIn("不支持", receipt["hint"])
+            self.assertIn("Windows", receipt["hint"])
+            self.assertEqual(object_path.stat().st_nlink, 1)
+
+    @REQUIRES_LFS
+    def test_verify_swap_rejects_hardlink_dedup_allows_it(self):
+        """同一 nlink=2 对象：swap 模式 verify 报错；dedup 模式 verify 通过。"""
+
+        if not self._can_hardlink(self.project_root):
+            self.skipTest("文件系统不支持硬链接")
+        sha = self._attach("x.pdf", b"%PDF-1.7 shared-inode")
+        object_path = self._object_path(sha)
+        alias = self.root / "alias.bin"
+        os.link(object_path, alias)
+        self.assertGreater(object_path.stat().st_nlink, 1)
+        try:
+            blob_transport.write_mode(self.project_root, "lfs-swap")
+            code, payload, err = self._verify()
+            self.assertEqual(code, 1, err)
+            chain = payload["version_chain"]
+            self.assertEqual(chain["status"], "error")
+            self.assertFalse(chain["objects"]["hardlinks_allowed"])
+            self.assertTrue(
+                any("硬链接" in item for item in chain["errors"]), chain["errors"]
+            )
+
+            blob_transport.write_mode(self.project_root, "lfs-dedup")
+            code, payload, err = self._verify()
+            self.assertEqual(code, 0, err + json.dumps(payload, ensure_ascii=False))
+            chain = payload["version_chain"]
+            self.assertEqual(chain["status"], "ok", chain["errors"])
+            self.assertTrue(chain["objects"]["hardlinks_allowed"])
+            self.assertEqual(chain["objects"]["state"], "complete")
+
+            # blob status 同样按模式区分
+            code, out, _ = self._status(self.project_root, "--json")
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out)["allow_hardlinks"], True)
+        finally:
+            alias.unlink(missing_ok=True)
+
+    @REQUIRES_LFS
+    def test_save_allows_existing_hardlink_only_in_dedup_mode(self):
+        """lfs-dedup 下对象已是硬链接时，双写（save）仍可探测为在位（不报 nlink 违约）。"""
+
+        if not self._can_hardlink(self.project_root):
+            self.skipTest("文件系统不支持硬链接")
+        sha = self._attach("a.pdf", b"%PDF-1.7 first")
+        object_path = self._object_path(sha)
+        alias = self.root / "a-alias.bin"
+        os.link(object_path, alias)
+        try:
+            blob_transport.write_mode(self.project_root, "lfs-dedup")
+            # 再写一个新文件：save 会探测既有（硬链接）对象，dedup 模式须放行
+            result = _substrate.put_file(
+                refs.resolve_project(str(self.project_root)).space_ref,
+                page_id=self._record()["root_page_id"],
+                filename="b.pdf",
+                payload=b"%PDF-1.7 second",
+                media_type="application/pdf",
+            )
+            self.assertEqual(
+                result["sha256"], hashlib.sha256(b"%PDF-1.7 second").hexdigest()
+            )
+            self.assertGreater(object_path.stat().st_nlink, 1, "既有对象仍应是硬链接")
+        finally:
+            alias.unlink(missing_ok=True)

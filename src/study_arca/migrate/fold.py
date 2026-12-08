@@ -380,7 +380,12 @@ def _read_physical(
     entry = _preserved_entry(space, page_rel, filename)
     if entry is not None and entry.uses_objects:
         try:
-            return wiki_objects.get(str(space.root), page_rel, entry.sha256)
+            return wiki_objects.get(
+                str(space.root),
+                page_rel,
+                entry.sha256,
+                allow_hardlinks=_substrate.page_allows_hardlinks(space, page_rel),
+            )
         except Exception as exc:  # noqa: BLE001
             raise FoldError(f"读取对象失败（{entry.sha256[:12]}…）：{exc}") from exc
     try:
@@ -403,7 +408,12 @@ def _unlink_physical(
         entry = _preserved_entry(space, page_rel, filename)
         if entry is not None and entry.uses_objects:
             try:
-                wiki_objects.remove(str(space.root), page_rel, entry.sha256)
+                wiki_objects.remove(
+                    str(space.root),
+                    page_rel,
+                    entry.sha256,
+                    allow_hardlinks=_substrate.page_allows_hardlinks(space, page_rel),
+                )
             except Exception as exc:  # noqa: BLE001
                 return f"unlink-failed:{exc}"
             return None
@@ -729,7 +739,12 @@ def fold_preserved(
                 unlink_errors.append(f"{filename}:{problem}")
         for page_rel, sha256 in objects_to_remove:
             try:
-                wiki_objects.remove(str(space.root), page_rel, sha256)
+                wiki_objects.remove(
+                    str(space.root),
+                    page_rel,
+                    sha256,
+                    allow_hardlinks=_substrate.page_allows_hardlinks(space, page_rel),
+                )
             except Exception as exc:  # noqa: BLE001
                 unlink_errors.append(f"objects/{sha256[:12]}:{exc}")
         if unlink_errors:

@@ -21,7 +21,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .. import refs
+from .. import blob_transport, refs
 from arca_wiki.adapters.filesystem import objects as wiki_objects
 from arca_wiki.adapters.filesystem.layout import FILES_DIR, PROJECT_RECORD_NAME
 from .alias import AliasError, AliasTable
@@ -129,7 +129,12 @@ def _entry_bytes(project_root: Path, page_dir: Path, entry: dict) -> bytes:
     if entry.get("storage") == "objects":
         space_root = project_root.parent
         page_rel = page_dir.relative_to(space_root).as_posix()
-        return wiki_objects.get(str(space_root), page_rel, str(entry.get("sha256") or ""))
+        return wiki_objects.get(
+            str(space_root),
+            page_rel,
+            str(entry.get("sha256") or ""),
+            allow_hardlinks=blob_transport.project_allows_hardlinks(project_root),
+        )
     return (page_dir / FILES_DIR / str(entry.get("path") or "")).read_bytes()
 
 
@@ -187,8 +192,9 @@ def _verify_preserved_bytes(
     page_dir, zip_entry = located
     try:
         zip_bytes = _entry_bytes(project_root, page_dir, zip_entry)
-    except Exception:  # noqa: BLE001 - 对象/物化不可读
-        bad.append(f"{label}:zip-path-missing")
+    except Exception as exc:  # noqa: BLE001 - 对象/物化不可读（与「路径缺失」区分）
+        code = getattr(exc, "code", type(exc).__name__)
+        bad.append(f"{label}:object_unreadable:{code}")
         return bad, checked, skipped
     digest = _sha256_bytes(zip_bytes)
     if check_report_sha and digest != row.get("sha256"):

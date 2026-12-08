@@ -8,6 +8,9 @@
 3. 未注册的超阈值文本（`large_text` 注册表）；
 4. 每个 objects 条目的对象是否存在且 sha 匹配——**复用 wiki 的 integrity 结果**，
    不在 arca 侧重复实现判定；未拉取的 LFS 指针（`not_fetched`）单列，不算 error。
+   `lfs-dedup` 模式下对象与缓存共享字节（CoW 克隆或硬链接，正常形态）：以
+   `allow_hardlinks=True` 校验（仍按 sha）；`lfs-swap` / `local` 保持关闭（`st_nlink>1` 判
+   `file_hardlink_target` 违约）。
 
 退出码：`status == "error"`（任一 error）即非 0。
 """
@@ -21,7 +24,12 @@ from pathlib import Path
 from typing import Any
 
 from . import blob_policy, large_text, refs, tempdirs
-from .blob_transport import LFS_MODES, BlobTransportError, read_mode
+from .blob_transport import (
+    LFS_MODES,
+    TRANSPORT_LFS_DEDUP,
+    BlobTransportError,
+    read_mode,
+)
 from .entity import _substrate
 from .version_control import (
     GITATTRIBUTES_NAME,
@@ -132,49 +140,56 @@ def _project_prefixes(project_id: str) -> tuple[str, str]:
     return project_id, project_id + "/"
 
 
-def _inspect_objects(project_root: Path, *, deep: bool) -> tuple[dict, list[str]]:
-    """复用 wiki integrity：按 Page 过滤到本项目，汇总对象缺失/损坏。"""
+def _inspect_objects(
+    project_root: Path, *, deep: bool, allow_hardlinks: bool = False
+) -> tuple[dict, list[Any], list[Any]]:
+    """复用 wiki integrity：按 Page 过滤到本项目，汇总对象缺失/损坏。
 
+    `allow_hardlinks`：`lfs-dedup` 项目传 True（CoW/硬链接字节共享是正常工作形态，不判违约）；
+    `local` / `lfs-swap` 保持 False（`st_nlink>1` 判 `file_hardlink_target`）。
+
+    返回 `(objects_section, project_errors, space_errors)`：结构错误按**目标项目**收敛，
+    其它项目/不可归属的错误进 `space_errors`，不参与本项目退出码。
+    """
+
+    empty = {
+        "state": "skipped",
+        "reason": "not_v1_project",
+        "pages": 0,
+        "entries": 0,
+        "missing": [],
+        "mismatch": [],
+        "history_only": [],
+        "not_fetched": [],
+    }
     if not (project_root / refs.PROJECT_RECORD_NAME).is_file():
-        return {
-            "state": "skipped",
-            "reason": "not_v1_project",
-            "pages": 0,
-            "entries": 0,
-            "missing": [],
-            "mismatch": [],
-            "history_only": [],
-            "not_fetched": [],
-        }, []
+        return empty, [], []
     try:
         project = refs.resolve_project(str(project_root))
     except refs.RefError as exc:
-        return {
-            "state": "skipped",
-            "reason": f"project_unresolved: {exc}",
-            "pages": 0,
-            "entries": 0,
-            "missing": [],
-            "mismatch": [],
-            "history_only": [],
-            "not_fetched": [],
-        }, [f"无法解析项目：{exc}"]
+        return (
+            {**empty, "reason": f"project_unresolved: {exc}"},
+            [],
+            [f"无法解析项目：{exc}"],
+        )
     try:
         result = _substrate.load_space_result(
-            project.space_ref, deep=deep, integrity=True
+            project.space_ref,
+            deep=deep,
+            integrity=True,
+            allow_hardlinks=allow_hardlinks,
         )
     except Exception as exc:  # noqa: BLE001 - 体检要如实报告不可用
-        return {
-            "state": "skipped",
-            "reason": f"space_unavailable: {exc}",
-            "pages": 0,
-            "entries": 0,
-            "missing": [],
-            "mismatch": [],
-            "history_only": [],
-            "not_fetched": [],
-        }, [f"Space 模型不可用：{exc}"]
-    errors = [f"{item.code}: {item.message}" for item in result.errors]
+        return (
+            {**empty, "reason": f"space_unavailable: {exc}"},
+            [],
+            [f"Space 模型不可用：{exc}"],
+        )
+    page_paths = dict(result.page_paths)
+    file_paths = _substrate.file_paths_for_model(result.model, page_paths)
+    project_errors, space_errors = _substrate.split_project_errors(
+        list(result.errors), project.project_id, page_paths, file_paths
+    )
     payload = result.integrity or {}
     exact, prefix = _project_prefixes(project.project_id)
     pages = [
@@ -222,13 +237,18 @@ def _inspect_objects(project_root: Path, *, deep: bool) -> tuple[dict, list[str]
         "history_only": history_only,
         "not_fetched": not_fetched,
         "reference_only": int(payload.get("reference_only") or 0),
+        "hardlinks_allowed": bool(allow_hardlinks),
     }
+    if space_errors:
+        section["space_errors"] = [
+            f"{item.code}: {item.message}" for item in space_errors
+        ]
     if not_fetched:
         section["hint"] = (
             f"检测到 {len(not_fetched)} 个未拉取的 LFS 指针对象：在工作区执行 `git lfs pull` "
             "拉取真实字节后重试（这不是损坏）"
         )
-    return section, errors
+    return section, project_errors, space_errors
 
 
 def _text_normalization(root: Path) -> dict[str, Any]:
@@ -356,16 +376,38 @@ def inspect_version_chain(
             f"未注册超阈值文本：{item['path']}（{item['size']} bytes > 阈值 {threshold}）"
         )
 
-    objects, object_errors = _inspect_objects(root, deep=deep)
+    objects, project_object_errors, _space_object_errors = _inspect_objects(
+        root,
+        deep=deep,
+        allow_hardlinks=payload.get("blob_transport") == TRANSPORT_LFS_DEDUP,
+    )
     payload["objects"] = objects
-    errors.extend(object_errors)
+    errors.extend(
+        f"{item.code}: {item.message}" for item in project_object_errors
+    )
     for item in objects.get("missing") or []:
         errors.append(
             f"对象缺失：{item.get('path')}（page {item.get('page')}, file {item.get('file_id')}）"
         )
     for item in objects.get("mismatch") or []:
-        errors.append(
-            f"对象字节与 manifest 不符：{item.get('path')}（{item.get('reason')}）"
+        if item.get("reason") == "hardlink_target":
+            errors.append(
+                f"对象与其它文件共享字节（nlink>1），当前模式要求每页一份独立字节：{item.get('path')}"
+            )
+        else:
+            errors.append(
+                f"对象字节与 manifest 不符：{item.get('path')}（{item.get('reason')}）"
+            )
+    if payload.get("blob_transport") == TRANSPORT_LFS_DEDUP and (
+        objects.get("missing") or objects.get("mismatch")
+    ):
+        # 双写风险提示（blob-transport B3）：dedup 下字节与 sha 不符 = 缓存或共享 inode
+        # 被原位改坏。先强制重拉缓存，再重建字节共享；工具不自动执行。
+        objects["hint"] = (
+            f"检测到 {len(objects.get('missing') or [])} 个缺失 / "
+            f"{len(objects.get('mismatch') or [])} 个字节不符（lfs-dedup）：可能是 CoW/硬链接"
+            "共享的缓存被原位改写。先 `git lfs pull --force` 重拉真实字节，再重跑 "
+            "`git lfs dedup` 重建字节共享（工具不自动执行）"
         )
 
     payload["status"] = "error" if errors else "ok"
@@ -386,7 +428,8 @@ def report_lines(payload: dict[str, Any]) -> list[str]:
         f"（LFS 指针 {len(tracked.get('objects_tracked_pointers') or [])}）；"
         f"cache/temp 被跟踪 {len(derived['tracked'])}；"
         f"未注册 large-text {len(large['unregistered'])}",
-        f"  blob_transport {payload.get('blob_transport') or '—'}；"
+        f"  blob_transport {payload.get('blob_transport') or '—'}"
+        f"{'（字节共享放行）' if objects.get('hardlinks_allowed') else ''}；"
         f"对象完整性 {objects.get('state')}（pages {objects.get('pages')} / "
         f"entries {objects.get('entries')}）",
     ]
@@ -415,7 +458,12 @@ def report_lines(payload: dict[str, Any]) -> list[str]:
     for item in objects.get("missing") or []:
         lines.append(f"  ✗ 对象缺失 {item.get('path')}")
     for item in objects.get("mismatch") or []:
-        lines.append(f"  ✗ 对象不符 {item.get('path')} [{item.get('reason')}]")
+        if item.get("reason") == "hardlink_target":
+            lines.append(
+                f"  ✗ 对象与其它文件共享字节（当前模式要求唯一份）{item.get('path')}"
+            )
+        else:
+            lines.append(f"  ✗ 对象不符 {item.get('path')} [{item.get('reason')}]")
     for item in objects.get("not_fetched") or []:
         lines.append(
             f"  ~ 对象未拉取（LFS 指针）{item.get('path')} "
@@ -423,6 +471,8 @@ def report_lines(payload: dict[str, Any]) -> list[str]:
         )
     if objects.get("hint"):
         lines.append(f"  WARN {objects['hint']}")
+    for error in objects.get("space_errors") or []:
+        lines.append(f"  · Space 级（未计入本项目）：{error}")
     normalization = payload.get("text_normalization") or {}
     for warning in normalization.get("warnings") or []:
         lines.append(f"  WARN {warning}")

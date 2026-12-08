@@ -22,7 +22,7 @@ from arca_wiki.adapters.filesystem import backend as wiki_backend
 from arca_wiki.adapters.filesystem.errors import AdapterRejected
 
 from ..refs import SpaceRef
-from .. import managed_write
+from .. import blob_transport, managed_write
 from ..large_text import LargeTextError
 from .errors import NetworkError
 
@@ -42,7 +42,11 @@ def rel_posix(base: Path, target: Path) -> str:
 def load_model(space: SpaceRef) -> tuple[Any, dict[str, str]]:
     """加载 Space 模型 + 物理页目录映射；不可用即拒（不拿半套模型做业务写入）。"""
 
-    result = wiki_backend.load_space(str(space.root), catalog_write=True)
+    result = wiki_backend.load_space(
+        str(space.root),
+        catalog_write=True,
+        allow_hardlinks=blob_transport.hardlinks_criterion(space),
+    )
     if result.model is None or result.errors:
         detail = "; ".join(f"{item.code}: {item.message}" for item in result.errors[:5])
         raise NetworkError(f"Space 物理树不可用（{space.root}）：{detail}")
@@ -55,7 +59,10 @@ def load_model_lenient(
     """只读视图：不因其它页字节问题阻断（M3-B fork 默认路径用）。"""
 
     result = wiki_backend.load_space(
-        str(space.root), verify_files=verify_files, catalog_write=True
+        str(space.root),
+        verify_files=verify_files,
+        catalog_write=True,
+        allow_hardlinks=blob_transport.hardlinks_criterion(space),
     )
     return (
         result.model,
@@ -80,6 +87,7 @@ def save_model(
             str(space.root),
             page_paths=dict(page_paths),
             blobs=dict(blobs or {}),
+            allow_hardlinks=blob_transport.hardlinks_criterion(space),
         )
     except AdapterRejected as exc:
         hints = "；".join(exc.hints) if getattr(exc, "hints", ()) else ""

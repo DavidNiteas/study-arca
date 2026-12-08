@@ -344,16 +344,20 @@ def cmd_verify(args) -> int:
 
 
 def cmd_blob(args) -> int:
-    """`sa blob status|switch`：blob 分发诊断与 `local ⇄ lfs-swap` 迁移。
+    """`sa blob status|switch|dedup|prune`：blob 分发诊断、模式迁移与 LFS 运维动作。
 
         `status`：按 manifest 统计四态（present/not_fetched/folded/missing），回执带
-        项目 `blob_transport` 模式；结构错误只按**本项目**收敛（同 Space 其它项目的坏页
-        不降级本项目），无法归属的错误进 `space_errors`。退出码：有 missing → 1；
-        仅 not_fetched → 0（可恢复，提示 `git lfs pull`）。`state=="missing"` 表示有缺失
-        且无结构错误/坏页；损坏（sha 不符）通常同时是坏页，落 `state=="error"`。
+        项目 `blob_transport` 模式与 `allow_hardlinks`（lfs-dedup）；结构错误只按**本项目**
+        收敛（同 Space 其它项目的坏页不降级本项目），无法归属的错误进 `space_errors`。
+        退出码：有 missing → 1；仅 not_fetched → 0（可恢复，提示 `git lfs pull`）。
 
-        `switch`：切 `local` / `lfs-swap`（`lfs-dedup` 行为留 B3）。只改工作树/索引与
-        `.gitattributes`/`.gitignore`/record，**不 commit**；回执提示用户自行提交。
+        `switch`：切 `local` / `lfs-swap` / `lfs-dedup`（后者先实测 dedup 机制；**仅 macOS /
+        Linux 生效，Windows 不支持**，默认拒绝，可 `--allow-unsupported` 覆盖）。
+        只改工作树/索引与 `.gitattributes`/`.gitignore`/record，**不 commit**。
+
+        `dedup`：仅 `lfs-dedup` 模式；在项目根执行 `git lfs dedup` 并回执（不 commit）。
+        **仅 macOS / Linux 生效，Windows 不支持**。
+        `prune`：两种 LFS 模式；执行 `git lfs prune` 回收缓存（`local` 明确拒绝）。
     """
 
     from . import blob_transport
@@ -372,10 +376,12 @@ def cmd_blob(args) -> int:
         mode = args.mode
         if not mode:
             raise ProjectError(
-                "blob switch 需要 <mode>：local / lfs-swap（lfs-dedup 行为留 B3）"
+                "blob switch 需要 <mode>：local / lfs-swap / lfs-dedup"
             )
         try:
-            receipt = blob_transport.switch_mode(target, mode)
+            receipt = blob_transport.switch_mode(
+                target, mode, allow_unsupported=bool(getattr(args, "allow_unsupported", False))
+            )
         except blob_transport.BlobTransportError as exc:
             raise ProjectError(str(exc)) from exc
         if args.json:
@@ -384,6 +390,22 @@ def cmd_blob(args) -> int:
             for line in blob_transport.report_lines(receipt):
                 print(line, file=sys.stderr)
         return 0
+
+    if args.action in ("dedup", "prune"):
+        try:
+            receipt = (
+                blob_transport.run_dedup(target)
+                if args.action == "dedup"
+                else blob_transport.run_prune(target)
+            )
+        except blob_transport.BlobTransportError as exc:
+            raise ProjectError(str(exc)) from exc
+        if args.json:
+            _emit(receipt)
+        else:
+            for line in blob_transport.action_report_lines(receipt):
+                print(line, file=sys.stderr)
+        return 0 if receipt.get("status") == "ok" else 1
 
     try:
         report = inspect_blob_status(str(target))
@@ -3415,10 +3437,11 @@ def build_parser() -> argparse.ArgumentParser:
         "blob",
         help=(
             "blob 分发：status 按 manifest 统计 present/not_fetched/folded/missing；"
-            "switch 切 local ⇄ lfs-swap（不自动 commit）"
+            "switch 切 local/lfs-swap/lfs-dedup（lfs-dedup 仅 macOS/Linux 生效）；"
+            "dedup/prune 跑 git lfs 运维（不自动 commit）"
         ),
     )
-    blob.add_argument("action", choices=["status", "switch"])
+    blob.add_argument("action", choices=["status", "switch", "dedup", "prune"])
     blob.add_argument(
         "project",
         nargs="?",
@@ -3429,7 +3452,17 @@ def build_parser() -> argparse.ArgumentParser:
         "mode",
         nargs="?",
         default=None,
-        help="switch 的目标模式：local / lfs-swap（lfs-dedup 行为留 B3）",
+        help="switch 的目标模式：local / lfs-swap / lfs-dedup（dedup 仅 macOS/Linux 生效）",
+    )
+    blob.add_argument(
+        "--allow-unsupported",
+        dest="allow_unsupported",
+        action="store_true",
+        default=False,
+        help=(
+            "switch lfs-dedup 时覆盖机制探测（仅 macOS/Linux 有 dedup；Windows 覆盖后只放行"
+            "字节共享校验、无空间收益，回执会带 warning）"
+        ),
     )
     blob.add_argument("--json", action="store_true", help="输出单行机器可读 JSON")
     blob.set_defaults(func=cmd_blob)

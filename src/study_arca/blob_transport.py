@@ -6,7 +6,11 @@
 `local`       现状：对象区 gitignored；分发靠带外拷贝（robocopy/rsync/S3）
 `lfs-swap`    只把 git-lfs 当兼容 GitHub 的**传输**工具：对象路径在 git 里是 LFS 指针，
               工作树仍是每页一份**真实字节**（零去重语义不变、`st_nlink` 守卫继续生效）
-`lfs-dedup`   LFS 接管 link（工作树对象为硬链接）——**行为在 B3 实现**，本版仅校验接受
+`lfs-dedup`   LFS 去重（**仅 macOS / Linux 生效；Windows 不支持**）：工作树对象与 `.git/lfs`
+              **共享字节**（现代 git-lfs 为 CoW 克隆，成功时 `st_nlink==1`；旧式/手工形态是
+              硬链接 `st_nlink>1`）。**nlink 守卫显式关闭**由上层（arca）按页传
+              `allow_hardlinks`；机制不可用的平台（含 Windows）默认拒绝切换
+              （`--allow-unsupported` 可覆盖，仅用于放行既有字节共享数据）
 ============= ==========================================================================
 
 读取/写入只碰项目侧车 `__record__.json`（不进 Space 语义投影）：
@@ -16,9 +20,13 @@
 
 迁移（:func:`switch_mode`）只改工作树/索引/两个受管 dotfile 与 record，**不 commit**：
 
-- `local → lfs-swap`：`.gitattributes` 加 LFS 规则 → `.gitignore` 移除对象区忽略 →
+- `local → lfs-*`：`.gitattributes` 加 LFS 规则 → `.gitignore` 移除对象区忽略 →
   `git add` 对象路径（生成指针，真实字节同时进 `.git/lfs` 缓存）→ 写 record；
-- `lfs-swap → local`：`git rm --cached` 对象路径（工作树文件保留）→ `.gitattributes`
+  切 `lfs-dedup` 前额外做 **dedup 机制实测**（同卷临时仓库 `git lfs dedup`；仅 macOS/Linux
+  可用，Windows 直接拒并提示 `lfs-swap`，`--allow-unsupported` 可覆盖）；
+- `lfs-swap ⇄ lfs-dedup`：属性/忽略/指针已就位，切换只改 record（`git lfs dedup` 需用户显式执行，
+  回执给出提示）；
+- `lfs-* → local`：`git rm --cached` 对象路径（工作树文件保留）→ `.gitattributes`
   移除 LFS 规则 → `.gitignore` 恢复对象区忽略 → 写 record。
 
 两个方向都**幂等**：重复执行不再改动任何字节，回执 `changed=false`。指针生成后配
@@ -37,9 +45,14 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import stat
 import subprocess
+import sys
+import time
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import refs, version_control
 
@@ -55,6 +68,20 @@ DEFAULT_MODE = TRANSPORT_LOCAL
 FIELD = "blob_transport"
 
 SWITCH_SCHEMA = "sa.blob-switch/1"
+DEDUP_SCHEMA = "sa.blob-dedup/1"
+PRUNE_SCHEMA = "sa.blob-prune/1"
+#: `lfs-dedup` 的平台前提（帮助/回执/错误文案统一口径）
+DEDUP_PLATFORMS = "macOS / Linux"
+
+
+def _platform_label() -> str:
+    """当前平台人读名（dedup 错误/帮助文案要点名平台）。"""
+
+    if sys.platform.startswith("win"):
+        return "Windows"
+    if sys.platform == "darwin":
+        return "macOS"
+    return "Linux"
 #: 一次 `git add` / `git rm` 批量传参的路径上限（Windows 命令行长度有限）
 _BATCH = 200
 
@@ -176,7 +203,7 @@ def _batches(items: list[str]) -> list[list[str]]:
 
 
 def _require_git_lfs() -> None:
-    """`lfs-swap` 必须能真的生成指针：缺 git-lfs 直接拒（不做「静默存真实字节」）。"""
+    """LFS 模式必须能真的生成指针：缺 git-lfs 直接拒（不做「静默存真实字节」）。"""
 
     result = subprocess.run(
         ["git", "lfs", "version"], capture_output=True, text=True, encoding="utf-8", errors="replace"
@@ -184,9 +211,242 @@ def _require_git_lfs() -> None:
     combined = (result.stdout or "") + (result.stderr or "")
     if result.returncode != 0 or "git-lfs" not in combined:
         raise BlobTransportError(
-            "lfs-swap 需要 git-lfs：未找到可用的 `git lfs`（"
+            "lfs-swap / lfs-dedup 需要 git-lfs：未找到可用的 `git lfs`（"
             f"{combined.strip() or result.returncode}）。先安装 git-lfs 并执行 `git lfs install`"
         )
+
+
+def _git_lfs_available() -> bool:
+    """`git lfs version` 是否可用（`sa blob dedup|prune` 的「不可用」回执用）。"""
+
+    try:
+        result = subprocess.run(
+            ["git", "lfs", "version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError:
+        return False
+    combined = (result.stdout or "") + (result.stderr or "")
+    return result.returncode == 0 and "git-lfs" in combined
+
+
+#: dedup 机制探测的临时目录前缀（探测后必须清干净）
+DEDUP_PROBE_PREFIX = ".sa-dedup-probe"
+#: 机制探测的整体超时（秒）：init/add/commit/dedup 每一步各自受此上限
+DEDUP_PROBE_TIMEOUT = 120
+
+
+def _probe_run(
+    args: list[str], cwd: Path, timeout: int
+) -> subprocess.CompletedProcess | None:
+    try:
+        return subprocess.run(
+            args,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _remove_tree_force(path: Path) -> None:
+    """删目录树；Windows 上 git 对象是只读 → 清只读位后重试，失败也尽力再试一次。"""
+
+    def _onerror(func, target, _exc):  # type: ignore[no-untyped-def]
+        try:
+            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+        except OSError:
+            pass
+        try:
+            func(target)
+        except OSError:
+            pass
+
+    for _attempt in range(2):
+        shutil.rmtree(path, onerror=_onerror)
+        if not path.exists():
+            return
+
+
+def probe_dedup_support(
+    root: Path | str, *, timeout: int = DEDUP_PROBE_TIMEOUT
+) -> dict[str, Any]:
+    """同卷临时仓库实测 `git lfs dedup` 机制是否可用（不猜平台/文件系统名）。
+
+    现代 git-lfs 的 dedup 是 **copy-on-write 克隆（reflink）**（成功时 `st_nlink == 1`），
+    部分平台直接不支持（本机 Windows + NTFS：`This system does not support de-duplication.`）。
+    旧式实现可能是硬链接，两种形态都算「字节共享」。唯一可靠判据是真跑一次：
+
+    1. 在项目根下建临时目录（同卷）；`git init` + `git lfs install --local`；
+    2. 放一个 `*.bin` 对象、`.gitattributes` 打 LFS 规则，`git add` + commit；
+    3. 运行 `git lfs dedup`，看退出码/输出。
+
+    返回 `{"status": "ok"|"unsupported"|"unavailable"|"error", "returncode", "output", "elapsed_ms"}`。
+    `finally` 删除整个临时目录（与硬链接探测同一「清干净」口径）。
+    """
+
+    started = time.monotonic()
+    receipt: dict[str, Any] = {
+        "status": "unavailable",
+        "returncode": None,
+        "output": [],
+        "elapsed_ms": 0,
+    }
+    if not _git_lfs_available():
+        receipt["output"] = ["未找到可用的 git / git-lfs"]
+        receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+        return receipt
+    import tempfile
+
+    try:
+        probe_dir = Path(tempfile.mkdtemp(prefix=DEDUP_PROBE_PREFIX + "-", dir=str(root)))
+    except OSError as exc:
+        receipt.update(status="error", output=[f"无法创建探测目录：{exc}"])
+        receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+        return receipt
+    steps: list[str] = []
+    try:
+        (probe_dir / "probe.bin").write_bytes(b"sa dedup probe\n")
+        (probe_dir / ".gitattributes").write_text(
+            "*.bin filter=lfs diff=lfs merge=lfs -text\n", encoding="utf-8"
+        )
+        plan = [
+            ("init", ["git", "init", "-q"]),
+            ("lfs-install", ["git", "lfs", "install", "--local"]),
+            ("add", ["git", "add", "-A"]),
+            (
+                "commit",
+                [
+                    "git",
+                    "-c",
+                    "user.name=sa-dedup-probe",
+                    "-c",
+                    "user.email=sa-dedup-probe@localhost",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "probe",
+                ],
+            ),
+            ("dedup", ["git", "lfs", "dedup"]),
+        ]
+        for name, args in plan:
+            result = _probe_run(args, probe_dir, timeout)
+            if result is None:
+                receipt.update(status="error", output=[f"{name}: 超时或无法执行"])
+                return receipt
+            combined = "\n".join(
+                part for part in (result.stdout, result.stderr) if part
+            ).strip()
+            if result.returncode != 0:
+                lowered = combined.lower()
+                if name == "dedup" and (
+                    "support de-duplication" in lowered
+                    or "not supported" in lowered
+                    or "not support" in lowered
+                ):
+                    status = "unsupported"
+                else:
+                    status = "error"
+                receipt.update(
+                    status=status,
+                    returncode=result.returncode,
+                    output=(steps + [f"{name}: {combined}"])[-12:],
+                )
+                return receipt
+            steps.append(f"{name}: ok")
+        receipt.update(status="ok", returncode=0, output=steps[-12:])
+        return receipt
+    except OSError as exc:
+        receipt.update(status="error", output=[f"探测失败：{exc}"])
+        return receipt
+    finally:
+        _remove_tree_force(probe_dir)
+        receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+
+
+# ---------------------------------------------------------------------------
+# 按项目/按页的「允许字节共享（nlink>1）」判据（arca 侧唯一事实源 = record.json）
+# ---------------------------------------------------------------------------
+
+#: `__record__.json` 模式缓存：`{record 路径: (mtime_ns, size, mode)}`（P3-1：大 Space save 少读 JSON）
+_RECORD_MODE_CACHE: dict[str, tuple[int, int, str]] = {}
+
+
+def _cached_mode(project_root: Path) -> str:
+    """读项目模式（带 stat 失效缓存）；记录缺失/不可读 → `local`（保守）。"""
+
+    path = project_root / refs.PROJECT_RECORD_NAME
+    try:
+        info = path.stat()
+    except OSError:
+        return DEFAULT_MODE
+    key = str(path.resolve())
+    stamp = (int(getattr(info, "st_mtime_ns", 0)), int(info.st_size))
+    cached = _RECORD_MODE_CACHE.get(key)
+    if cached is not None and (cached[0], cached[1]) == stamp:
+        return cached[2]
+    try:
+        mode = read_mode(project_root)
+    except BlobTransportError:
+        mode = DEFAULT_MODE
+    _RECORD_MODE_CACHE[key] = (stamp[0], stamp[1], mode)
+    return mode
+
+
+def project_allows_hardlinks(project: Any) -> bool:
+    """项目是否处于 `lfs-dedup`（工作树对象允许与缓存共享字节）。"""
+
+    return _cached_mode(_root(project)) == TRANSPORT_LFS_DEDUP
+
+
+def _project_root_for_page(space_root: Path, page_rel: str) -> Path | None:
+    """某页所在的项目根（向上找最近的有 `__record__.json` 的目录；找不到 → None）。"""
+
+    try:
+        root_resolved = space_root.resolve()
+    except OSError:
+        root_resolved = space_root
+    current = root_resolved / page_rel
+    try:
+        current = current.resolve()
+    except OSError:
+        pass
+    while True:
+        if current != root_resolved and (current / refs.PROJECT_RECORD_NAME).is_file():
+            return current
+        if current == root_resolved or current.parent == current:
+            break
+        current = current.parent
+    if (root_resolved / refs.PROJECT_RECORD_NAME).is_file():
+        return root_resolved
+    return None
+
+
+def page_allows_hardlinks(space: Any, page_rel: str) -> bool:
+    """某页所属项目是否处于 `lfs-dedup`（读不到 → False，保守）。"""
+
+    project_root = _project_root_for_page(_root(space), page_rel)
+    return project_root is not None and project_allows_hardlinks(project_root)
+
+
+def hardlinks_criterion(space: Any) -> Callable[[str], bool]:
+    """按页判据回调（传给 wiki 的 `allow_hardlinks`）：`page_rel -> bool`。"""
+
+    space_root = _root(space)
+
+    def _criterion(page_rel: str) -> bool:
+        project_root = _project_root_for_page(space_root, page_rel)
+        return project_root is not None and project_allows_hardlinks(project_root)
+
+    return _criterion
 
 
 def _index_state(root: Path) -> dict[str, tuple[str, str]]:
@@ -405,25 +665,27 @@ def _rollback(root: Path, snapshot: dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def switch_mode(project: Any, mode: str) -> dict[str, Any]:
-    """把项目切到 `mode`（`local` / `lfs-swap`）；返回 `sa.blob-switch/1` 回执。
+def switch_mode(project: Any, mode: str, *, allow_unsupported: bool = False) -> dict[str, Any]:
+    """把项目切到 `mode`（`local` / `lfs-swap` / `lfs-dedup`）；返回 `sa.blob-switch/1` 回执。
 
-    `lfs-dedup` 的目标态迁移（`git lfs dedup`、关闭 nlink 守卫）留 B3：这里明确拒绝，
-    不落一个「记录说 dedup、文件却没 dedup」的假状态。回执不自动 commit。
+    平台前提：`lfs-dedup` **仅 macOS / Linux 生效**（依赖 CoW/reflink 字节共享）；Windows 上
+    git-lfs 不支持 dedup。
+
+    `lfs-dedup` 的目标态：与 `lfs-swap` 共用「对象指针进 git、工作树真实字节」的落地；
+    切过去前**实测 dedup 机制**（同卷临时仓库跑 `git lfs dedup`）。机制不可用（含 Windows）
+    时**默认拒绝**（dedup 只会关闭 nlink 守卫而拿不到空间收益），仅 `allow_unsupported=True`
+    （CLI `--allow-unsupported`）可覆盖——那是「确有既有字节共享数据、只想放行校验」的例外，
+    回执会带 warning。`git lfs dedup` 执行本身是**显式动作**：切换只写 record 与配置，不自动去重。
 
     **事务性**：迁移前快照三个 dotfile、索引里的对象区/dotfile 条目与本机排除文件；
     任一步失败 → 全部还原后抛错（避免「record=local 但对象已按 LFS 属性入库」的静默
-    不一致，B2 初审 P2-1）。
+    不一致，B2 初审 P2-1）。机制探测在事务启动前完成，失败时不触碰任何文件。
     """
 
     root = _root(project)
     if not isinstance(mode, str) or mode not in MODES:
         raise BlobTransportError(
             f"未知 blob_transport 模式：{mode!r}（允许：{' / '.join(MODES)}）"
-        )
-    if mode == TRANSPORT_LFS_DEDUP:
-        raise BlobTransportError(
-            "lfs-dedup 的迁移/去重行为在 B3 实现；本版本支持 local ⇄ lfs-swap"
         )
     record = _record(root)
     current = _mode_of(record, root)
@@ -434,8 +696,26 @@ def switch_mode(project: Any, mode: str) -> dict[str, Any]:
     if not version_control.is_git_repository(root):
         raise BlobTransportError(f"项目不是 git 仓库（git rev-parse --git-dir 失败）：{root}")
 
-    if mode == TRANSPORT_LFS_SWAP:
+    if mode in LFS_MODES:
         _require_git_lfs()
+    dedup_probe: dict[str, Any] | None = None
+    if mode == TRANSPORT_LFS_DEDUP and current != TRANSPORT_LFS_DEDUP:
+        # 切到 dedup 前实测机制（CoW/reflink；硬链接是手工/遗留形态）。不可用即拒。
+        dedup_probe = probe_dedup_support(root)
+        if dedup_probe["status"] != "ok" and not allow_unsupported:
+            detail = "；".join(dedup_probe.get("output") or []) or "无输出"
+            platform = _platform_label()
+            reason = (
+                "Windows 上 git-lfs 不支持 dedup（无 CoW/reflink）"
+                if platform == "Windows"
+                else f"{platform} 上 git-lfs dedup 机制不可用（文件系统不支持 CoW/reflink）"
+            )
+            raise BlobTransportError(
+                f"lfs-dedup 仅支持 {DEDUP_PLATFORMS}（依赖 CoW/reflink 字节共享）；"
+                f"{reason}（实测 {dedup_probe['status']}：{detail}）。"
+                "请改用 `sa blob switch <project> lfs-swap`（双缓存，零去重语义不变）；"
+                "如确有既有字节共享数据、只想放行校验，可加 `--allow-unsupported`"
+            )
 
     snapshot = _snapshot(root)
     attributes_changed = False
@@ -447,7 +727,7 @@ def switch_mode(project: Any, mode: str) -> dict[str, Any]:
     record_changed = False
     staged_config: list[str] = []
     try:
-        if mode == TRANSPORT_LFS_SWAP:
+        if mode in LFS_MODES:
             attributes_changed = version_control.ensure_gitattributes_rule(
                 root, version_control.GITATTRIBUTES_LFS_RULE
             )
@@ -514,7 +794,7 @@ def switch_mode(project: Any, mode: str) -> dict[str, Any]:
         "gitattributes": {
             "rule": (
                 version_control.GITATTRIBUTES_LFS_RULE
-                if mode == TRANSPORT_LFS_SWAP
+                if mode in LFS_MODES
                 else None
             ),
             "changed": attributes_changed,
@@ -535,26 +815,60 @@ def switch_mode(project: Any, mode: str) -> dict[str, Any]:
             "config_staged": staged_config,
         },
         "record": str(root / refs.PROJECT_RECORD_NAME),
-        "next": (
-            "对象已生成 LFS 指针，配置/记录已一并 staged；确认后自行 `git commit`"
-            "（工具不自动提交）。宿主必须支持 LFS；缓存可用 `git lfs prune` 回收"
-            if mode == TRANSPORT_LFS_SWAP
-            else (
-                "指针已从索引移除，对象区恢复忽略；工作树字节未动。"
-                "如需清理 LFS 缓存：`git lfs prune`"
-            )
-        ),
+        "next": _next_step(mode, current),
     }
-    if mode == TRANSPORT_LFS_SWAP and on_disk > tracked_total:
-        receipt["warning"] = (
+    if dedup_probe is not None:
+        receipt["dedup_probe"] = dedup_probe
+    warnings: list[str] = []
+    if dedup_probe is not None and dedup_probe["status"] != "ok":
+        warnings.append(
+            f"本平台 dedup 机制不可用（实测 {dedup_probe['status']}）：本模式只放行字节共享校验，"
+            "无空间收益；建议 `lfs-swap`"
+        )
+    if mode in LFS_MODES and on_disk > tracked_total:
+        warnings.append(
             f"工作树有 {on_disk} 个对象文件、索引里只有 {tracked_total} 个："
             "部分路径可能被其它 .gitignore 规则挡掉（未被 LFS 接管），请检查忽略规则"
         )
+    if current == TRANSPORT_LFS_DEDUP and mode == TRANSPORT_LFS_SWAP:
+        warnings.append(
+            "对象仍与 `.git/lfs` 缓存共享字节（CoW 克隆或硬链接），而 lfs-swap 要求工作树"
+            "为独立副本：如需拆开，执行 `git lfs pull --force` 或 `git checkout -- <paths>`"
+        )
+    if warnings:
+        receipt["warning"] = "；".join(warnings)
     return receipt
 
 
+def _next_step(mode: str, previous: str = TRANSPORT_LOCAL) -> str:
+    """迁移回执的下一步提示（按目标模式；swap 的拆链说明只在从 dedup 切回时给）。"""
+
+    if mode == TRANSPORT_LFS_DEDUP:
+        return (
+            "对象已生成 LFS 指针，配置/记录已一并 staged；`git lfs dedup` 是显式动作，"
+            "本工具不自动执行——确认后自行运行 `git lfs dedup` 再 `git commit`"
+            "（工具不自动提交）。工作树对象将与 `.git/lfs` 共享字节（CoW 克隆或硬链接）；"
+            "宿主必须支持 LFS，缓存可用 `git lfs prune` 回收"
+        )
+    if mode == TRANSPORT_LFS_SWAP:
+        message = (
+            "对象已生成 LFS 指针，配置/记录已一并 staged；确认后自行 `git commit`"
+            "（工具不自动提交）。宿主必须支持 LFS；缓存可用 `git lfs prune` 回收"
+        )
+        if previous == TRANSPORT_LFS_DEDUP:
+            message += (
+                "。对象仍与缓存共享字节：如需独立副本，执行 `git lfs pull --force` 或 "
+                "`git checkout -- <paths>`"
+            )
+        return message
+    return (
+        "指针已从索引移除，对象区恢复忽略；工作树字节未动。"
+        "如需清理 LFS 缓存：`git lfs prune`"
+    )
+
+
 def report_lines(receipt: dict[str, Any]) -> list[str]:
-    """人读摘要。"""
+    """人读摘要（`sa.blob-switch/1`）。"""
 
     index = receipt.get("index") or {}
     lines = [
@@ -575,18 +889,188 @@ def report_lines(receipt: dict[str, Any]) -> list[str]:
     return lines
 
 
+# ---------------------------------------------------------------------------
+# 显式 LFS 运维动作（`git lfs dedup` / `git lfs prune`；工具不自动 commit）
+# ---------------------------------------------------------------------------
+
+
+def _run_lfs(
+    root: Path, *args: str, timeout: int = 600
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(root), "lfs", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+
+
+def _action_output(result: subprocess.CompletedProcess, limit: int = 12) -> list[str]:
+    text = "\n".join(part for part in (result.stdout, result.stderr) if part).strip()
+    if not text:
+        return []
+    return text.splitlines()[-limit:]
+
+
+def run_dedup(project: Any) -> dict[str, Any]:
+    """在项目根执行 `git lfs dedup`（**仅** `lfs-dedup` 模式；仅 macOS / Linux 机制可用）。
+
+    `status`：`ok`（命令成功）/ `failed`（命令非 0；Windows 上必然如此）/ `unavailable`
+    （缺 `git lfs`）。仅 `lfs-dedup` 可用——`lfs-swap` 有意保持零去重、`local` 没有 LFS；
+    其它模式直接抛错并给指引，不静默降级。
+    """
+
+    root = _root(project)
+    record = _record(root)
+    mode = _mode_of(record, root)
+    if mode != TRANSPORT_LFS_DEDUP:
+        raise BlobTransportError(
+            f"`sa blob dedup` 只在 lfs-dedup 模式可用：当前 mode={mode}。"
+            "先 `sa blob switch <project> lfs-dedup`（lfs-swap 有意保持零去重，不运行 dedup）"
+        )
+    receipt: dict[str, Any] = {
+        "schema": DEDUP_SCHEMA,
+        "command": "blob dedup",
+        "project_id": record.get("project_id"),
+        "project_root": str(root),
+        "mode": mode,
+    }
+    if not _git_lfs_available():
+        receipt.update(
+            status="unavailable",
+            status_detail="未找到可用的 `git lfs`",
+            hint="先安装 git-lfs 并执行 `git lfs install`，再重跑本命令",
+        )
+        return receipt
+    try:
+        result = _run_lfs(root, "dedup")
+    except subprocess.TimeoutExpired:
+        receipt.update(
+            status="failed",
+            status_detail="超时",
+            output=["`git lfs dedup` 超时（>600s）"],
+            hint="dedup 超时；可在工作区手动执行 `git lfs dedup` 排查后重试",
+        )
+        return receipt
+    ok = result.returncode == 0
+    output = _action_output(result)
+    combined = "\n".join(output).lower()
+    receipt.update(
+        status="ok" if ok else "failed",
+        returncode=result.returncode,
+        output=output,
+    )
+    if ok:
+        receipt["hint"] = (
+            "工作树对象现与 `.git/lfs` 共享字节（现代 git-lfs 为 CoW 克隆，`st_nlink` 仍为 1；"
+            "旧式/手工形态是硬链接，`st_nlink>1`）。工具不自动 commit"
+        )
+    elif _platform_label() == "Windows":
+        receipt["hint"] = (
+            f"lfs-dedup 仅支持 {DEDUP_PLATFORMS}（依赖 CoW/reflink）；"
+            "Windows 上 git-lfs 不支持 dedup，请改用 `sa blob switch <project> lfs-swap`"
+        )
+    elif "support de-duplication" in combined or "not supported" in combined:
+        receipt["hint"] = (
+            f"lfs-dedup 仅支持 {DEDUP_PLATFORMS}（依赖 CoW/reflink）；"
+            "当前文件系统/平台不支持 dedup，请改用 `sa blob switch <project> lfs-swap`"
+        )
+    else:
+        receipt["hint"] = (
+            "`git lfs dedup` 失败：若工作树字节曾被原位改写（与 manifest sha 不符），"
+            "先 `git lfs pull --force` 重拉真实字节，再重跑 `git lfs dedup`"
+        )
+    return receipt
+
+
+def run_prune(project: Any) -> dict[str, Any]:
+    """在项目根执行 `git lfs prune`（两种 LFS 模式均可）；`local` 模式明确拒绝。"""
+
+    root = _root(project)
+    record = _record(root)
+    mode = _mode_of(record, root)
+    if mode not in LFS_MODES:
+        raise BlobTransportError(
+            f"`sa blob prune` 需要 LFS 模式：当前 mode={mode}（local 没有 LFS 缓存可回收）。"
+            "先 `sa blob switch <project> lfs-swap` 或 `lfs-dedup`"
+        )
+    receipt: dict[str, Any] = {
+        "schema": PRUNE_SCHEMA,
+        "command": "blob prune",
+        "project_id": record.get("project_id"),
+        "project_root": str(root),
+        "mode": mode,
+    }
+    if not _git_lfs_available():
+        receipt.update(
+            status="unavailable",
+            status_detail="未找到可用的 `git lfs`",
+            hint="先安装 git-lfs 并执行 `git lfs install`，再重跑本命令",
+        )
+        return receipt
+    try:
+        result = _run_lfs(root, "prune")
+    except subprocess.TimeoutExpired:
+        receipt.update(
+            status="failed",
+            status_detail="超时",
+            output=["`git lfs prune` 超时（>600s）"],
+            hint="prune 超时；可在工作区手动执行 `git lfs prune` 排查后重试",
+        )
+        return receipt
+    ok = result.returncode == 0
+    receipt.update(
+        status="ok" if ok else "failed",
+        returncode=result.returncode,
+        output=_action_output(result),
+    )
+    if mode == TRANSPORT_LFS_DEDUP:
+        receipt["hint"] = (
+            "dedup 模式下 prune 会回收缓存副本：CoW 形态工作树是独立副本、不受影响；"
+            "硬链接形态会解除缓存链接但工作树仍持有数据（nlink 降低），下次拉取重建"
+        )
+    return receipt
+
+
+def action_report_lines(receipt: dict[str, Any]) -> list[str]:
+    """`sa blob dedup|prune` 的人读摘要。"""
+
+    lines = [
+        f"== blob {receipt['command'].split()[-1]} · {receipt['status']} · "
+        f"{receipt.get('project_id')}（mode {receipt.get('mode')}） ==",
+    ]
+    for line in receipt.get("output") or []:
+        lines.append(f"  {line}")
+    if receipt.get("hint"):
+        lines.append(f"  {receipt['hint']}")
+    return lines
+
+
 __all__ = [
     "DEFAULT_MODE",
+    "DEDUP_PROBE_PREFIX",
+    "DEDUP_PROBE_TIMEOUT",
+    "DEDUP_SCHEMA",
     "FIELD",
     "LFS_MODES",
     "MODES",
+    "PRUNE_SCHEMA",
     "SWITCH_SCHEMA",
     "TRANSPORT_LFS_DEDUP",
     "TRANSPORT_LFS_SWAP",
     "TRANSPORT_LOCAL",
     "BlobTransportError",
+    "action_report_lines",
+    "hardlinks_criterion",
+    "page_allows_hardlinks",
+    "probe_dedup_support",
+    "project_allows_hardlinks",
     "read_mode",
     "report_lines",
+    "run_dedup",
+    "run_prune",
     "switch_mode",
     "write_mode",
 ]

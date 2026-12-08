@@ -499,6 +499,7 @@ def check_project(project: ProjectRef, *, deep: bool = False) -> dict[str, Any]:
     page_paths: dict[str, str] = {}
     space_item: dict[str, Any]
     errors: list[Any]
+    space_errors: list[Any] = []
     notices: list[Any]
     verify_summary: dict[str, Any] | None = None
     page_summary: dict[str, Any] | None = None
@@ -508,7 +509,10 @@ def check_project(project: ProjectRef, *, deep: bool = False) -> dict[str, Any]:
         page_summary = result.page_verify
         model = result.model
         page_paths = dict(result.page_paths)
-        errors = list(result.errors)
+        file_paths = _substrate.file_paths_for_model(model, page_paths)
+        errors, space_errors = _substrate.split_project_errors(
+            list(result.errors), project.project_id, page_paths, file_paths
+        )
         notices = list(result.notices)
     except SessionError as exc:
         errors, notices = [], []
@@ -519,16 +523,20 @@ def check_project(project: ProjectRef, *, deep: bool = False) -> dict[str, Any]:
                 "space_model",
                 "space",
                 "fail",
-                f"Space 物理树有 {len(errors)} 条结构错误："
+                f"本项目有 {len(errors)} 条结构错误："
                 + "；".join(f"{item.code}: {item.message}" for item in errors[:3]),
                 errors=len(errors),
+                space_errors=len(space_errors),
             )
         else:
             space_item = _item(
                 "space_model",
                 "space",
                 "ok",
-                f"Space 模型可用（notices {len(notices)}）",
+                f"Space 模型可用（notices {len(notices)}）"
+                f"；其它项目/不可归属的结构错误 {len(space_errors)} 条（不降级本项目）",
+                errors=0,
+                space_errors=len(space_errors),
             )
 
     rows: list[dict[str, Any]] = []
@@ -575,6 +583,9 @@ def check_project(project: ProjectRef, *, deep: bool = False) -> dict[str, Any]:
         "counts": counts,
         "by_kind": by_kind,
         "space": space_item,
+        "space_errors": [
+            f"{item.code}: {item.message}" for item in space_errors[:20]
+        ],
         "space_checks": space_checks,
         "file_verify": verify_summary,
         "page_verify": page_summary,

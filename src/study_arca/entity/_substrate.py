@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from arca_wiki.adapters.filesystem import backend as wiki_backend
 from arca_wiki.adapters.filesystem.errors import AdapterRejected
@@ -19,7 +19,7 @@ from arca_wiki.core.space import commands as wiki_commands
 
 from ..refs import SpaceRef
 from .errors import SessionError
-from .. import large_text, managed_write
+from .. import blob_transport, large_text, managed_write
 
 
 def rel_posix(base: Path, target: Path) -> str:
@@ -73,7 +73,12 @@ def deep_verify_requested() -> bool:
 
 
 def load_space_result(
-    space: SpaceRef, *, verify_files: bool = True, deep: bool = False, integrity: bool = False
+    space: SpaceRef,
+    *,
+    verify_files: bool = True,
+    deep: bool = False,
+    integrity: bool = False,
+    allow_hardlinks: bool | Callable[[str], bool] | None = None,
 ) -> Any:
     """承载层 `load_space` 的薄入口，返回原始 `LoadResult`。
 
@@ -83,16 +88,98 @@ def load_space_result(
 
         `integrity=True`：额外产出完整性判定（`complete/history-only/not_fetched/broken` 按页
         汇总 + 不完整明细），供 `sa verify` 复用 wiki 的判定，不在 arca 侧重复实现。
+
+        `allow_hardlinks`：`None`（默认）→ 传**按页判据** `page_rel -> 是否 lfs-dedup`
+        （混布 Space 的每个项目各自判定，承载层自身不读业务配置）。已知目标项目的调用方
+        可显式传 `bool`（全树统一）或自己的 `Callable[[page_rel], bool]`。
     """
 
     space = require_space(space)
+    if allow_hardlinks is None:
+        allow_hardlinks = hardlinks_criterion(space)
     return wiki_backend.load_space(
         str(space.root),
         verify_files=verify_files,
         deep=bool(deep) or deep_verify_requested(),
         catalog_write=True,
         integrity=integrity,
+        allow_hardlinks=allow_hardlinks,
     )
+
+
+def page_allows_hardlinks(space: SpaceRef, page_rel: str) -> bool:
+    """某页所属项目是否处于 `lfs-dedup`（CoW 克隆或硬链接字节共享）。读不到 → False。"""
+
+    return blob_transport.page_allows_hardlinks(space, page_rel)
+
+
+def hardlinks_criterion(space: SpaceRef) -> Callable[[str], bool]:
+    """Space 级的按页判据（传给承载层 `allow_hardlinks`）。"""
+
+    return blob_transport.hardlinks_criterion(require_space(space))
+
+
+def belongs_to_project(
+    object_id: Any,
+    project_id: str,
+    page_paths: Mapping[str, str],
+    file_paths: Mapping[str, str] | None = None,
+) -> bool:
+    """结构错误的 `object_id` 是否归属某项目（路径前缀 / page_id / file_id）。
+
+    - `object_id` 是项目相对路径：直接比 `project_id` 前缀；
+    - 是 `page_id`（`page_paths` 键）：取其物理路径再比前缀；
+    - 是 `file_id`（`file_paths` 值 → 页路径）：取其所在页路径再比前缀。
+    """
+
+    value = str(object_id or "").replace("\\", "/").strip("/")
+    if not value:
+        return False
+    if value == project_id or value.startswith(project_id + "/"):
+        return True
+    for mapping in (page_paths, file_paths or {}):
+        path_value = mapping.get(value)
+        if path_value is None:
+            continue
+        path = str(path_value).replace("\\", "/")
+        if path == project_id or path.startswith(project_id + "/"):
+            return True
+    return False
+
+
+def file_paths_for_model(model: Any, page_paths: Mapping[str, str]) -> dict[str, str]:
+    """`file_id -> 所在页物理路径`（用于把文件级错误归属到项目）。"""
+
+    if model is None:
+        return {}
+    result: dict[str, str] = {}
+    for file_id, record in getattr(model, "files", {}).items():
+        page_path = page_paths.get(getattr(record, "owner_page_id", ""))
+        if page_path is not None:
+            result[file_id] = page_path
+    return result
+
+
+def split_project_errors(
+    violations: Any,
+    project_id: str,
+    page_paths: Mapping[str, str],
+    file_paths: Mapping[str, str] | None = None,
+) -> tuple[list[Any], list[Any]]:
+    """把结构错误拆成（本项目 / 不可归属），供按项目收敛的退出码与诊断。"""
+
+    project_errors: list[Any] = []
+    space_errors: list[Any] = []
+    for item in violations:
+        bucket = (
+            project_errors
+            if belongs_to_project(
+                getattr(item, "object_id", ""), project_id, page_paths, file_paths
+            )
+            else space_errors
+        )
+        bucket.append(item)
+    return project_errors, space_errors
 
 
 def load_model_lenient(
@@ -125,15 +212,21 @@ def save_model(
     page_paths: Mapping[str, str],
     blobs: Mapping[str, bytes] | None = None,
     force: bool = False,
+    allow_hardlinks: bool | Callable[[str], bool] | None = None,
 ) -> dict[str, Any] | None:
     """增量物化。
 
         返回本轮写入口径摘要（`SaveResult.file_verify`），调用方可如实标注。
         1.0.1：摘要里附 `page_baseline`（`SaveResult.page_verify`）——本次受管写把哪些
         页面正文背书为新基线、其中有多少是「与上次背书不一致」（手改被显式接受）的页数。
+
+        `allow_hardlinks`：`None`（默认）→ 传按页判据（每个对象条目按所属页所在项目判定），
+        使混布 Space 里 `lfs-dedup` 项目的对象可双写/自愈，local 项目仍按零去重规则判。
     """
 
     space = require_space(space)
+    if allow_hardlinks is None:
+        allow_hardlinks = hardlinks_criterion(space)
     try:
         result = wiki_backend.save_space(
             model,
@@ -141,6 +234,7 @@ def save_model(
             page_paths=dict(page_paths),
             blobs=dict(blobs or {}),
             force=force,
+            allow_hardlinks=allow_hardlinks,
         )
     except AdapterRejected as exc:
         hints = "；".join(exc.hints) if getattr(exc, "hints", ()) else ""
@@ -386,7 +480,12 @@ def restore_object(
         )
     try:
         wiki_objects.put(
-            str(space.root), page_rel, payload, sha256=record.sha256, overwrite=True
+            str(space.root),
+            page_rel,
+            payload,
+            sha256=record.sha256,
+            overwrite=True,
+            allow_hardlinks=page_allows_hardlinks(space, page_rel),
         )
     except Exception as exc:  # PathGuardError / 其它写路径拒绝
         raise SessionError(f"对象写回失败：{exc}") from exc

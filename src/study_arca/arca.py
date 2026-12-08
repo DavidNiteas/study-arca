@@ -152,7 +152,11 @@ def _init_space_dir(root: Path, short_name: str, *, force: bool = False) -> Spac
 
 def _usable_model(space: SpaceRef) -> Any:
 
-    result = wiki_backend.load_space(str(space.root), catalog_write=True)
+    result = wiki_backend.load_space(
+        str(space.root),
+        catalog_write=True,
+        allow_hardlinks=blob_transport.hardlinks_criterion(space),
+    )
     if result.model is None or result.errors:
         detail = "; ".join(f"{item.code}: {item.message}" for item in result.errors[:5])
         raise ArcaError(f"Space 物理树不可用（{space.root}）：{detail}")
@@ -459,7 +463,12 @@ def new_project(
         )
         page_paths = dict(loaded.page_paths)
         page_paths[page_id] = project_id
-        wiki_backend.save_space(model, str(space.root), page_paths=page_paths)
+        wiki_backend.save_space(
+            model,
+            str(space.root),
+            page_paths=page_paths,
+            allow_hardlinks=blob_transport.hardlinks_criterion(space),
+        )
     except AdapterRejected as exc:
         raise ArcaError(f"项目根页创建被拒绝：{exc.message}") from exc
 
@@ -532,7 +541,13 @@ def _rollback_page(space: SpaceRef, page_id: str) -> str:
         page_paths = {
             key: value for key, value in loaded.page_paths.items() if key != page_id
         }
-        wiki_backend.save_space(model, str(space.root), page_paths=page_paths, prune=True)
+        wiki_backend.save_space(
+            model,
+            str(space.root),
+            page_paths=page_paths,
+            prune=True,
+            allow_hardlinks=blob_transport.hardlinks_criterion(space),
+        )
     except Exception as exc:  # noqa: BLE001
         return f"失败（{type(exc).__name__}: {exc}），page_id={page_id} 可能残留"
     return "成功"
@@ -585,6 +600,7 @@ def list_projects(
             verify_files=verify_files,
             deep=deep,
             catalog_write=True,
+            allow_hardlinks=blob_transport.hardlinks_criterion(space),
         )
         model = loaded.model
         verify_summary = loaded.file_verify

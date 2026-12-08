@@ -120,7 +120,14 @@ def _managed_bytes(project_ref: refs.ProjectRef, filename: str, physical: Path) 
             space_root = project_ref.space_ref.root
             page_rel = project_ref.root.relative_to(space_root).as_posix()
             try:
-                return wiki_objects.get(str(space_root), page_rel, str(entry.get("sha256") or ""))
+                return wiki_objects.get(
+                    str(space_root),
+                    page_rel,
+                    str(entry.get("sha256") or ""),
+                    allow_hardlinks=_substrate.page_allows_hardlinks(
+                        project_ref.space_ref, page_rel
+                    ),
+                )
             except Exception:  # noqa: BLE001
                 return None
         break
