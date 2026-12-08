@@ -481,6 +481,21 @@ def cmd_project(args) -> int:
                 _print_temp_clean(temp_clean)
             _emit({"status": report["status"], "command": "project check", **report})
             return 1 if report["status"] == "fail" else 0
+        elif args.action == "ensure":
+            from . import blob_transport, project_ensure, version_control
+
+            try:
+                receipt = project_ensure.ensure(args.space_ref)
+            except version_control.VersionControlError as exc:
+                raise ProjectError(str(exc)) from exc
+            except blob_transport.BlobTransportError as exc:
+                raise ProjectError(str(exc)) from exc
+            if getattr(args, "json_out", False):
+                _emit(receipt)
+            else:
+                for line in project_ensure.report_lines(receipt):
+                    print(line, file=sys.stderr)
+            return 0 if receipt["status"] in ("ok", "changed") else 1
         elif args.action == "reconcile":
             from .entity import reconcile as reconcile_mod
 
@@ -3322,18 +3337,19 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "项目：new 建最小根页 + __record__.json，list 列出，index 刷新 Space 根页登记索引，"
             "view 刷新项目根页实体清单（--space 输出 Space 级业务汇总，只读），check 项目级体检，"
+            "ensure 幂等对齐受管 dotfile/record/hooks（不 commit），"
             "coverage 收编覆盖矩阵（只读），large-text 登记超阈值文本"
         ),
     )
     project.add_argument(
         "action",
-        choices=["new", "list", "index", "view", "check", "coverage", "reconcile", "large-text"],
+        choices=["new", "list", "index", "view", "check", "ensure", "coverage", "reconcile", "large-text"],
     )
     project.add_argument(
         "space_ref",
         nargs="?",
         default=None,
-        help="Space 目录/短名（new/list/index）或项目目录/ID（view/check/coverage）；省略则自祖先发现",
+        help="Space 目录/短名（new/list/index）或项目目录/ID（view/check/ensure/coverage）；省略则自祖先发现",
     )
     project.add_argument(
         "--space",
@@ -3403,7 +3419,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="json_out",
         action="store_true",
         default=False,
-        help="`project reconcile --json`：只输出机器可读 JSON（不打印人读清单）",
+        help="`project reconcile/ensure --json`：只输出机器可读 JSON（不含人读摘要）",
     )
     project.set_defaults(func=cmd_project)
 

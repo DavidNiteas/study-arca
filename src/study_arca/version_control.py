@@ -82,6 +82,22 @@ GITIGNORE_RULES: tuple[str, ...] = (
     "report/*/previews/",
     "report/*/artifacts/",
 )
+#: layout-v2 之前（`files/` 时代）的受管规则：`sa project ensure` 迁移时移除，
+#: 避免存量项目长期保留已失效的忽略口径。`report/*/plans/` 等仍是**现行**受管
+#: 规则（在 `GITIGNORE_RULES` 里），不能当旧规则删掉。
+LEGACY_GITIGNORE_RULES: tuple[str, ...] = (
+    "**/files/objects/",
+    ".arca/tmp/",
+    "**/files/report/*/plans/",
+    "**/files/report/*/previews/",
+    "**/files/report/*/artifacts/",
+)
+#: 旧模板里紧跟旧规则上方的说明行（只回收精确匹配的这几条；用户注释一律不动）。
+_LEGACY_GITIGNORE_COMMENTS: dict[str, str] = {
+    "**/files/objects/": "# blob 域不进 git：每个 Page 的 files/objects/ 任意深度",
+    ".arca/tmp/": "# 临时/派生目录",
+    "**/files/report/*/plans/": "# 报告派生件（预览 / 中间物 / plan·layout 缓存）；交付物走对象区",
+}
 _MANAGED_MARKER = "# --- study-arca 受管（版本链）---"
 _FALLBACK_IDENTITY = ("-c", "user.name=study-arca", "-c", "user.email=study-arca@localhost")
 
@@ -533,6 +549,96 @@ def ensure_gitattributes(project_root: Path | str) -> tuple[str, ...]:
     return ()
 
 
+def _ensure_managed_comment(
+    root: Path,
+    relative: str,
+    comment: str,
+    *,
+    before_rule: str | None = None,
+) -> bool:
+    """确保文件含某条受管说明行（精确文本；已有则不写盘）。返回是否写盘。
+
+    只用于**存量文件**：`_append_rules` 的 `comments` 仅在新文件创建时写说明，
+    而旧项目可能已有规则但缺说明（说明行是后加的），需要单独补。
+
+    优先**并入既有位置**，避免每次 `blob switch` 往返后都多出一个受管段头：
+    给了 `before_rule` 时插在首条该规则行正上方；否则插在第一个受管段头之后；
+    两者都不存在才在文件尾新开一个受管段。不拨动任何用户行。
+    """
+
+    text = _read_optional_text(root, relative)
+    if text is None:
+        _write_text(root, relative, f"{_MANAGED_MARKER}\n{comment}\n")
+        return True
+    if comment in {line.strip() for line in text.splitlines()}:
+        return False
+    lines = text.splitlines(keepends=True)
+    eol = "\r\n" if "\r" in text else "\n"
+    note = comment + eol
+    if before_rule:
+        for index, line in enumerate(lines):
+            if line.strip() == before_rule and not line.lstrip().startswith("#"):
+                lines.insert(index, note)
+                _write_text(root, relative, "".join(lines))
+                return True
+    heads = _section_heads(lines)
+    if heads:
+        lines.insert(heads[0] + 1, note)
+        _write_text(root, relative, "".join(lines))
+        return True
+    newline = "\r\n" if "\r" in text else "\n"
+    addition = newline.join([_MANAGED_MARKER, comment]) + newline
+    if text and not text.endswith("\n"):
+        addition = newline + addition
+    _write_text(root, relative, text + addition)
+    return True
+
+
+def ensure_gitattributes_managed(
+    project_root: Path | str,
+    *,
+    lfs_rule: str | None = None,
+) -> bool:
+    """把 `.gitattributes` 对齐到当前受管集：`* -text` + 受管说明行（+ 可选 LFS 规则）。
+
+    幂等：三者齐备时返回 False 且不写盘。`lfs_rule` 由调用方按传输模式给出
+    （`lfs-*` 模式传 :data:`GITATTRIBUTES_LFS_RULE`；`local` 传 `None`）。
+    """
+
+    root = Path(project_root)
+    changed = bool(ensure_gitattributes(root))
+    changed = _ensure_managed_comment(
+        root,
+        GITATTRIBUTES_NAME,
+        _GITATTRIBUTES_COMMENTS[GITATTRIBUTES_RULE],
+        before_rule=GITATTRIBUTES_RULE,
+    ) or changed
+    if lfs_rule:
+        changed = ensure_gitattributes_rule(root, lfs_rule) or changed
+    return changed
+
+
+def migrate_gitignore(project_root: Path | str) -> tuple[list[str], tuple[str, ...]]:
+    """把 `.gitignore` 迁移到当前受管规则集。
+
+    先移除 layout-v2 之前的旧受管规则（连同其受管说明），再补齐当前缺的规则；
+    用户行/用户注释一律保留（只删精确匹配的旧规则行）。返回 `(removed, added)`。
+    """
+
+    root = Path(project_root)
+    removed: list[str] = []
+    for rule in LEGACY_GITIGNORE_RULES:
+        if _remove_rule(
+            root,
+            GITIGNORE_NAME,
+            rule,
+            comment=_LEGACY_GITIGNORE_COMMENTS.get(rule) or None,
+        ):
+            removed.append(rule)
+    added = ensure_gitignore(root)
+    return removed, added
+
+
 def _hook_script() -> str:
     """生成的 pre-commit sh 脚本（git-for-windows 用 sh 执行）。
 
@@ -763,11 +869,13 @@ __all__ = [
     "HOOKS_PATH_CONFIG",
     "HOOKS_REL",
     "HOOK_NAME",
+    "LEGACY_GITIGNORE_RULES",
     "LFS_HOOK_EXCLUDES",
     "RUNNER_NAME",
     "TEST_NO_HOOKS_ENV",
     "VersionControlError",
     "ensure_gitattributes",
+    "ensure_gitattributes_managed",
     "ensure_gitattributes_rule",
     "ensure_gitignore",
     "ensure_gitignore_rule",
@@ -778,6 +886,7 @@ __all__ = [
     "is_git_repository",
     "is_objects_path",
     "local_exclude_path",
+    "migrate_gitignore",
     "remove_gitattributes_rule",
     "remove_gitignore_rule",
     "require_git",

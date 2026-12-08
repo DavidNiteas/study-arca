@@ -155,6 +155,107 @@ def write_mode(project: Any, mode: str) -> bool:
     return True
 
 
+def _detect_indent(text: str) -> str:
+    """从现有多行 JSON 的一级键行反推缩进单位（tab / N 空格；无则两空格）。"""
+
+    best: str | None = None
+    for line in text.splitlines():
+        stripped = line.lstrip(" \t")
+        if stripped == line or not stripped.startswith('"'):
+            continue
+        indent = line[: len(line) - len(stripped)]
+        if best is None or len(indent) < len(best):
+            best = indent
+    return best if best is not None else "  "
+
+
+def _eol_for(text: str) -> str:
+    """按原文判定行尾：含 `\\r` 即 CRLF，否则 LF（混合行尾按 CRLF，见 docstring）。"""
+
+    return "\r\n" if "\r" in text else "\n"
+
+
+def _insert_record_field(text: str, field: str, value: str) -> str | None:
+    """在 JSON 对象文本的根 `}` 前插入一个字段（**文本级插入**，不动既有字节）。
+
+    只改「新增字段」这一处：已有键值/转义（`\\uXXXX`）、单行紧凑格式、嵌套内容
+    全部原样保留。返回新文本；找不到根 `}` 时返回 `None`（由调用方回退到重序列化）。
+    """
+
+    close = text.rfind("}")
+    if close < 0:
+        return None
+    prefix, suffix = text[:close], text[close:]
+    eol = _eol_for(text)
+    newline_at = prefix.rfind("\n")
+    tail = prefix[newline_at + 1 :] if newline_at >= 0 else prefix
+    closing_indent = tail if not tail.strip() else ""
+    body = prefix.rstrip(" \t\r\n")
+    gap = prefix[len(body) :]
+    unit = _detect_indent(text)
+    key = f'{json.dumps(field, ensure_ascii=False)}: {json.dumps(value, ensure_ascii=False)}'
+    separator = "" if body.endswith("{") else ","
+    return body + separator + eol + closing_indent + unit + key + gap + suffix
+
+
+def _atomic_write_text(path: Path, payload: str) -> None:
+    """同目录 tmp + `os.replace` 原子写；`newline=""` 禁止文本层把 LF 翻成 CRLF。"""
+
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        with tmp.open("w", encoding="utf-8", newline="") as handle:
+            handle.write(payload)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def ensure_mode_field(project: Any, *, mode: str = DEFAULT_MODE) -> bool:
+    """确保 `__record__.json` 含 `blob_transport` 字段。
+
+    **只补缺**：已有该字段则完全不动（包括 `lfs-*` 等非默认值）；缺失时把
+    `mode`（缺省 `local`）插到根对象末尾。
+
+    格式保真口径（文本级插入，不整份重序列化）：
+
+    - 既有键值、转义（含 `\\uXXXX`）与键序原样保留；单行紧凑 JSON 只在插入的
+      新字段处换行，其余字节不动；
+    - 缩进：一级键行的 tab 或 2/4 空格单位保持；
+    - 行尾：原文含 `\\r` 即按 CRLF、否则按 LF（混合行尾统一按 CRLF）；
+    - 结尾换行：原样保留；
+    - 原子写（同目录 tmp + `os.replace`，`newline=""` 不做换行翻译）。
+
+    返回是否真的改写（幂等）。
+    """
+
+    if not isinstance(mode, str) or mode not in MODES:
+        raise BlobTransportError(
+            f"未知 blob_transport 模式：{mode!r}（允许：{' / '.join(MODES)}）"
+        )
+    root = _root(project)
+    record = _record(root)
+    if FIELD in record:
+        return False
+    path = root / refs.PROJECT_RECORD_NAME
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        original = handle.read()
+    payload = _insert_record_field(original, FIELD, mode)
+    if payload is None:  # 极端形态兜底：重新序列化（缩进/行尾仍按原文）
+        record[FIELD] = mode
+        eol = _eol_for(original)
+        payload = json.dumps(record, ensure_ascii=False, indent=_detect_indent(original))
+        if eol != "\n":
+            payload = payload.replace("\n", eol)
+        if original.endswith("\n"):
+            payload += eol
+    _atomic_write_text(path, payload)
+    return True
+
+
 # ---------------------------------------------------------------------------
 # git 侧（只在项目仓库内做 add / rm --cached，不 commit）
 # ---------------------------------------------------------------------------
@@ -1085,6 +1186,7 @@ __all__ = [
     "TRANSPORT_LOCAL",
     "BlobTransportError",
     "action_report_lines",
+    "ensure_mode_field",
     "hardlinks_criterion",
     "page_allows_hardlinks",
     "probe_dedup_support",
