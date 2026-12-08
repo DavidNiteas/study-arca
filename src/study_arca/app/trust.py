@@ -20,6 +20,9 @@ trust 记录落 `__cache__/<app_id>/trust.json`（派生文件，可重建）：
 ```json
 {"schema": "sa.app-trust/1", "digest": "<64 hex>", "confirmed_at": "<UTC ISO8601>"}
 ```
+
+子进程（`git ls-files`）统一走 :func:`study_arca.app.runner.capture`：本包不直接
+import `subprocess`（架构约束：app 包只有 `runner.py` 可启动进程）。
 """
 
 from __future__ import annotations
@@ -29,9 +32,10 @@ import hashlib
 import json
 import os
 import stat
-import subprocess
 from pathlib import Path
 from typing import Any
+
+from . import runner as _runner
 
 TRUST_SCHEMA = "sa.app-trust/1"
 TRUST_NAME = "trust.json"
@@ -93,7 +97,7 @@ def _git_visible_files(project: Path, session_rel: str) -> list[str] | None:
 
     pathspec = f"{session_rel}/{SRC_DIR}" if session_rel else SRC_DIR
     try:
-        completed = subprocess.run(
+        completed = _runner.capture(
             [
                 "git",
                 "-C",
@@ -105,8 +109,7 @@ def _git_visible_files(project: Path, session_rel: str) -> list[str] | None:
                 "--exclude-standard",
                 "--",
                 pathspec,
-            ],
-            capture_output=True,
+            ]
         )
     except (OSError, FileNotFoundError):
         return None

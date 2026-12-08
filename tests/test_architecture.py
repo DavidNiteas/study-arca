@@ -145,6 +145,30 @@ class PackageBoundaryTests(unittest.TestCase):
         self.assertEqual(offenders, [], "network 包不得使用子进程")
 
 
+class AppPackageBoundaryTests(unittest.TestCase):
+    """A2b：app 包只有 runner.py 可启动子进程（app 代码执行 + 只读查询的单一出口）。"""
+
+    def test_only_runner_imports_subprocess(self):
+        package = PACKAGE / "app"
+        self.assertTrue(package.is_dir(), "A2a 起 app 包应存在")
+        offenders = []
+        for path in _python_files(package):
+            if path.name == "runner.py":
+                continue
+            for module in _imported_modules(path):
+                if _touched_module(module) == "subprocess":
+                    offenders.append(path.name)
+        self.assertEqual(
+            offenders, [], "app 包只有 runner.py 可 import subprocess"
+        )
+        # 反向守卫：runner.py 确实接上了 subprocess（防止空断言）
+        runner_modules = {
+            _touched_module(module)
+            for module in _imported_modules(package / "runner.py")
+        }
+        self.assertIn("subprocess", runner_modules, "runner.py 应是 app 执行的唯一出口")
+
+
 class TemplateLayerBoundaryTests(unittest.TestCase):
     """P3.0：模板层独立成包后的依赖方向护栏。"""
 

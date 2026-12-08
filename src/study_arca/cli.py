@@ -1829,6 +1829,666 @@ def cmd_view(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# sa app（A2b：运行态 + CLI；build / publish 属 A3）
+# ---------------------------------------------------------------------------
+
+#: 退出码：0 成功 / 1 执行失败（含安全拒绝）/ 2 契约非法或非 app session / 3 信任门或单实例
+APP_EXIT_EXEC = 1
+APP_EXIT_REFUSED = 2
+APP_EXIT_TRUST = 3
+
+
+def _app_load_contract(root: Path):
+    """读契约：返回 `(contract | None, errors)`（错误聚合，不抛）。"""
+
+    from .app import contract as app_contract
+
+    try:
+        return app_contract.load_contract(root), []
+    except app_contract.AppContractError as exc:
+        return None, list(exc.errors)
+
+
+def _app_project_root(session) -> Path:
+    """摘要用的项目根：有 project_ref 用它，否则退化为 session 根本身。"""
+
+    project_ref = getattr(session, "project_ref", None)
+    if project_ref is not None:
+        return Path(project_ref.root)
+    return Path(session.root)
+
+
+def _app_trust_info(session, contract):
+    """`(trust 摘要信息, digest)`——不写盘、不执行。"""
+
+    from .app import trust as app_trust
+
+    digest, files = app_trust.src_digest(session, _app_project_root(session))
+    record = app_trust.read_trust(session, contract.app_id)
+    confirmed = bool(record) and record.get("digest") == digest
+    info = {
+        "digest": digest,
+        "confirmed": confirmed,
+        "stale": bool(record) and not confirmed,
+        "confirmed_at": record.get("confirmed_at") if record else None,
+        "files": len(files),
+    }
+    return info, digest
+
+
+def _app_trust_check(session, contract):
+    """信任门判定（**不写盘**）：返回 `(reason | None, info)`。
+
+    reason 取值：`None`（已确认）/ `trust_missing`（从未确认）/ `trust_changed`
+    （摘要已变化）。`--allow-exec` 的 `confirm()` 由调用方在**所有拒绝分支之后**
+    执行——拒绝路径不得写 trust（A2b 初审 P2-1）。
+    """
+
+    info, _digest = _app_trust_info(session, contract)
+    if info["confirmed"]:
+        return None, info
+    return ("trust_changed" if info["stale"] else "trust_missing"), info
+
+
+def _app_confirm(session, contract, info: dict) -> dict:
+    """记录当前摘要（仅在信任门放行后调用）。"""
+
+    from .app import trust as app_trust
+
+    record = app_trust.confirm(session, contract.app_id, info["digest"])
+    return {
+        **info,
+        "confirmed": True,
+        "stale": False,
+        "confirmed_at": record["confirmed_at"],
+    }
+
+
+def _app_trust_message(command: str, contract, reason: str, info: dict) -> str:
+    state = "代码摘要已变化" if reason == "trust_changed" else "首次运行未确认"
+    return (
+        f"[REFUSED] {command}：{reason}，{contract.app_id} {state}"
+        f"（digest={str(info.get('digest'))[:12]}…）；执行 __src__ 代码需显式 --allow-exec"
+    )
+
+
+def _app_refuse(report: dict, *, human: str, json_mode: bool, stdout_json: bool) -> None:
+    """拒绝回执：`--json` 时也保证单行 JSON（`run` 走 stderr，其余走 stdout）。"""
+
+    if stdout_json:
+        _emit(report)
+        print(human, file=sys.stderr)
+        return
+    if json_mode:
+        print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
+    else:
+        print(human, file=sys.stderr)
+
+
+def _app_instance_check(
+    session,
+    app_id: str,
+    *,
+    force: bool,
+    command: str,
+    json_mode: bool,
+    stdout_json: bool,
+):
+    """单实例**只读**检查（`run` / `start` 同口径）。
+
+    活实例 → 拒绝（`instance_running`）；陈旧 runtime（pid 不存活）→ 需 `--force`
+    接管（`stale_runtime`）。**不放行时零写盘**：`--force` 的清记录动作由调用方在
+    信任门也通过之后执行（复审 P3-4）。返回 `(退出码 | None, state)`。
+    """
+
+    from .app import runtime as app_runtime
+
+    state = app_runtime.instance_state(session, app_id)
+    base = {
+        "status": "refused",
+        "command": command,
+        "session_id": getattr(session, "session_id", None),
+        "app_id": app_id,
+    }
+    instance = {
+        key: state[key] for key in ("running", "pid", "alive", "port", "stale_runtime")
+    }
+    if state["running"]:
+        _app_refuse(
+            {**base, "reason": "instance_running", "instance": instance},
+            human=(
+                f"[REFUSED] {command}：已有活实例 pid={state['pid']} port={state['port']}"
+                "（单实例；先 `sa app stop`）"
+            ),
+            json_mode=json_mode,
+            stdout_json=stdout_json,
+        )
+        return APP_EXIT_TRUST, state
+    if state["stale_runtime"] and not force:
+        _app_refuse(
+            {**base, "reason": "stale_runtime", "instance": instance},
+            human=(
+                f"[REFUSED] {command}：runtime.json 陈旧（pid={state['pid']} 不存活）；"
+                "接管需 --force"
+            ),
+            json_mode=json_mode,
+            stdout_json=stdout_json,
+        )
+        return APP_EXIT_TRUST, state
+    return None, state
+
+
+def _app_report_errors(command: str, errors: list) -> None:
+    print(f"[ERROR] {command}：app 契约非法（{len(errors)} 条）", file=sys.stderr)
+    for error in errors:
+        print(f"  - {error}", file=sys.stderr)
+
+
+def _app_stat_tree(root: Path) -> tuple[int, int]:
+    count = 0
+    total = 0
+    for path in root.rglob("*"):
+        try:
+            if path.is_symlink():
+                continue
+            if path.is_file():
+                count += 1
+                total += path.stat().st_size
+        except OSError:
+            continue
+    return count, total
+
+
+def _app_print_report(report: dict) -> None:
+    """人读摘要（stderr；stdout 只留单行 JSON）。"""
+
+    tag = f"[sa {report.get('command', 'app')}]"
+    status = report.get("status", "")
+    if report.get("command") == "app status":
+        contract = report["contract"]
+        instance = report["instance"]
+        trust = report["trust"]
+        build = report["build"]
+        cache = report["cache"]
+        contract_text = "ok" if contract["ok"] else f"invalid（{len(contract['errors'])} 条错误）"
+        if instance["running"]:
+            instance_text = (
+                f"running pid={instance['pid']} port={instance['port']} "
+                f"host={instance['host']}"
+            )
+        elif instance["stale_runtime"]:
+            instance_text = f"stopped（陈旧 runtime.json pid={instance['pid']}）"
+        else:
+            instance_text = "stopped"
+        trust_text = (
+            "confirmed" if trust["confirmed"] else ("stale" if trust["stale"] else "未确认")
+        )
+        artifact_ok = sum(1 for item in build["artifacts"] if item["exists"])
+        print(
+            f"{tag} {report['app_id']}：契约 {contract_text}；实例 {instance_text}；"
+            f"信任 {trust_text}；构建产物 {artifact_ok}/{len(build['artifacts'])}；"
+            f"缓存 {cache['files']} 文件 {cache['bytes']} B",
+            file=sys.stderr,
+        )
+        return
+    if report.get("command") == "app run":
+        print(f"{tag} {report['app_id']} 退出码 {report['exit_code']}", file=sys.stderr)
+        return
+    if report.get("command") == "app start":
+        print(
+            f"{tag} {report['app_id']} 已后台启动 pid={report.get('pid')} "
+            f"port={report.get('port')}；运行态 {report.get('runtime')}",
+            file=sys.stderr,
+        )
+        return
+    if report.get("command") == "app stop":
+        if report.get("stopped"):
+            print(f"{tag} {report['app_id']} 已停止（{report.get('reason')}）", file=sys.stderr)
+        elif report.get("reason") == "not_running":
+            if report.get("stale_runtime_cleared"):
+                print(
+                    f"{tag} {report['app_id']} 无运行实例（已清理陈旧记录）", file=sys.stderr
+                )
+            else:
+                print(f"{tag} {report['app_id']} 无运行实例", file=sys.stderr)
+        else:
+            print(
+                f"{tag} {report['app_id']} 停止失败（{report.get('reason')}）", file=sys.stderr
+            )
+        return
+    if report.get("command") == "app launcher":
+        print(
+            f"{tag} {report['app_id']} 启动器已生成：{report.get('cmd')} / {report.get('sh')}",
+            file=sys.stderr,
+        )
+        return
+    if report.get("command") == "app clean-cache":
+        if report.get("removed"):
+            print(
+                f"{tag} 已删除 {report.get('cache')}（{report.get('files')} 文件 "
+                f"{report.get('bytes')} B）",
+                file=sys.stderr,
+            )
+        else:
+            print(f"{tag} 缓存不存在：{report.get('cache')}", file=sys.stderr)
+        return
+    print(f"{tag} {report.get('status', status)}", file=sys.stderr)
+
+
+def cmd_app(args) -> int:
+    """`sa app run|start|stop|status|launcher|clean-cache <session>`。
+
+    信任门（用户裁定 6.1）：`run` / `start` 执行 `__src__` 代码，首次或摘要变化时
+    **必须显式** `--allow-exec`（不自动加）；`status` / `launcher` / `clean-cache`
+    不执行代码，不过信任门。所有动作只写 `__cache__/<app_id>/`。
+    """
+
+    import shutil
+
+    from . import refs as refs_mod
+    from .app import launcher as app_launcher
+    from .app import runner as app_runner
+    from .app import runtime as app_runtime
+
+    action = getattr(args, "app_action", None)
+    json_mode = bool(getattr(args, "json", False))
+    target = getattr(args, "session", None)
+    if not target:
+        print("[ERROR] app 需要 <session>（目录或 session_id）", file=sys.stderr)
+        return APP_EXIT_REFUSED
+    try:
+        session = refs_mod.resolve_session(target, start=Path.cwd())
+        card = refs_mod.read_session_card(Path(session.root))
+    except RefError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return APP_EXIT_REFUSED
+    if "app" not in (card.get("features") or []):
+        print(
+            f"[ERROR] 非 app session（卡 features 不含 'app'）：{session.root}",
+            file=sys.stderr,
+        )
+        return APP_EXIT_REFUSED
+    session_id = card["session_id"]
+    root = Path(session.root)
+
+    if action == "run":
+        contract, errors = _app_load_contract(root)
+        if contract is None:
+            if not json_mode:
+                _app_report_errors("app run", errors)
+            _app_refuse(
+                {
+                    "status": "refused",
+                    "command": "app run",
+                    "session_id": session_id,
+                    "app_id": session_id,
+                    "reason": "contract_invalid",
+                    "errors": list(errors),
+                },
+                human=f"[REFUSED] app run：contract_invalid，app 契约非法（{len(errors)} 条）",
+                json_mode=json_mode,
+                stdout_json=False,
+            )
+            return APP_EXIT_REFUSED
+        # 实例检查（只读）先于信任门：两种拒绝都不得写盘（复审 P3-4）。
+        gate_code, state = _app_instance_check(
+            session,
+            contract.app_id,
+            force=bool(getattr(args, "force", False)),
+            command="app run",
+            json_mode=json_mode,
+            stdout_json=False,
+        )
+        if gate_code is not None:
+            return gate_code
+        trust_reason, trust_info = _app_trust_check(session, contract)
+        if trust_reason is not None:
+            allow_exec = bool(getattr(args, "allow_exec", False))
+            if not allow_exec:
+                _app_refuse(
+                    {
+                        "status": "refused",
+                        "command": "app run",
+                        "session_id": session_id,
+                        "app_id": contract.app_id,
+                        "reason": trust_reason,
+                        "trust": trust_info,
+                    },
+                    human=_app_trust_message("app run", contract, trust_reason, trust_info),
+                    json_mode=json_mode,
+                    stdout_json=False,
+                )
+                return APP_EXIT_TRUST
+            trust_info = _app_confirm(session, contract, trust_info)
+        if state["stale_runtime"]:
+            # 检查全过才清陈旧记录（`--force` 不可提前落盘）。
+            app_runtime.clear_runtime(session, contract.app_id)
+        try:
+            exit_code = app_runner.run_foreground(
+                contract,
+                session,
+                token=app_runtime.new_token(),
+                port=getattr(args, "port", None),
+            )
+        except app_runner.AppRunError as exc:
+            print(f"[ERROR] app run：{exc}", file=sys.stderr)
+            return APP_EXIT_EXEC
+        report = {
+            "status": "ok" if exit_code == 0 else "fail",
+            "command": "app run",
+            "session_id": session_id,
+            "app_id": contract.app_id,
+            "exit_code": exit_code,
+            "port": getattr(args, "port", None),
+            "trust": trust_info,
+        }
+        # run 的 stdout 属于 app，回执只走 stderr（--json 时也是单行 JSON）。
+        if json_mode:
+            print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
+        else:
+            _app_print_report(report)
+        return exit_code
+
+    if action == "start":
+        contract, errors = _app_load_contract(root)
+        if contract is None:
+            if not json_mode:
+                _app_report_errors("app start", errors)
+            _app_refuse(
+                {
+                    "status": "refused",
+                    "command": "app start",
+                    "session_id": session_id,
+                    "app_id": session_id,
+                    "reason": "contract_invalid",
+                    "errors": list(errors),
+                },
+                human=f"[REFUSED] app start：contract_invalid，app 契约非法（{len(errors)} 条）",
+                json_mode=json_mode,
+                stdout_json=True,
+            )
+            return APP_EXIT_REFUSED
+        gate_code, state = _app_instance_check(
+            session,
+            contract.app_id,
+            force=bool(getattr(args, "force", False)),
+            command="app start",
+            json_mode=json_mode,
+            stdout_json=True,
+        )
+        if gate_code is not None:
+            return gate_code
+        trust_reason, trust_info = _app_trust_check(session, contract)
+        if trust_reason is not None:
+            allow_exec = bool(getattr(args, "allow_exec", False))
+            if not allow_exec:
+                _app_refuse(
+                    {
+                        "status": "refused",
+                        "command": "app start",
+                        "session_id": session_id,
+                        "app_id": contract.app_id,
+                        "reason": trust_reason,
+                        "trust": trust_info,
+                    },
+                    human=_app_trust_message("app start", contract, trust_reason, trust_info),
+                    json_mode=json_mode,
+                    stdout_json=True,
+                )
+                return APP_EXIT_TRUST
+            trust_info = _app_confirm(session, contract, trust_info)
+        if state["stale_runtime"]:
+            app_runtime.clear_runtime(session, contract.app_id)
+        try:
+            record = app_runner.spawn_background(
+                contract,
+                session,
+                token=app_runtime.new_token(),
+                port=getattr(args, "port", None),
+            )
+        except app_runner.AppRunError as exc:
+            print(f"[ERROR] app start：{exc}", file=sys.stderr)
+            return APP_EXIT_EXEC
+        cache = app_runtime.cache_dir(session, contract.app_id)
+        report = {
+            "status": "started",
+            "command": "app start",
+            "session_id": session_id,
+            "app_id": contract.app_id,
+            "pid": record.pid,
+            "port": record.port,
+            "host": record.host,
+            "token": record.token,
+            "started_at": record.started_at,
+            "runtime": str(app_runtime.runtime_path(session, contract.app_id)),
+            "log": str(cache / app_runtime.RUN_LOG_NAME),
+            "trust": trust_info,
+        }
+        _emit(report)
+        if not json_mode:
+            _app_print_report(report)
+        return 0
+
+    if action == "stop":
+        record = app_runtime.read_runtime(session, session_id)
+        if record is None:
+            report = {
+                "status": "ok",
+                "command": "app stop",
+                "session_id": session_id,
+                "app_id": session_id,
+                "stopped": False,
+                "reason": "not_running",
+                "stale_runtime_cleared": False,
+            }
+            _emit(report)
+            if not json_mode:
+                _app_print_report(report)
+            return 0
+        timeout = float(getattr(args, "timeout", 5.0))
+        method = app_runner.terminate(record.pid, timeout=timeout)
+        alive = app_runtime.pid_alive(record.pid)
+        if not alive:
+            app_runtime.clear_runtime(session, session_id)
+        # CLI 边界词表统一 snake_case（runner 返回 `not-running`）。
+        reason = "not_running" if method == "not-running" else method
+        # `not_running`：进入时进程已不在（陈旧记录）——不算「本次停止」，只清记录。
+        stale_cleared = method == "not-running"
+        stopped = (not alive) and not stale_cleared
+        report = {
+            "status": "ok" if (not alive) else "fail",
+            "command": "app stop",
+            "session_id": session_id,
+            "app_id": session_id,
+            "stopped": stopped,
+            "reason": reason,
+            "stale_runtime_cleared": stale_cleared,
+            "pid": record.pid,
+            "port": record.port,
+            "instance": {
+                "running": alive,
+                "pid": record.pid,
+                "alive": alive,
+                "port": record.port,
+                "stale_runtime": False,
+            },
+        }
+        _emit(report)
+        if not json_mode:
+            _app_print_report(report)
+        return 0 if not alive else APP_EXIT_EXEC
+
+    if action == "launcher":
+        contract, errors = _app_load_contract(root)
+        if contract is None:
+            _app_report_errors("app launcher", errors)
+            return APP_EXIT_REFUSED
+        try:
+            report = app_launcher.write_launcher(contract, session)
+        except app_launcher.AppLauncherError as exc:
+            print(f"[ERROR] app launcher：{exc}", file=sys.stderr)
+            return APP_EXIT_EXEC
+        _emit(report)
+        if not json_mode:
+            _app_print_report(report)
+        return 0
+
+    if action == "clean-cache":
+        state = app_runtime.instance_state(session, session_id)
+        if state["running"]:
+            report = {
+                "status": "refused",
+                "command": "app clean-cache",
+                "session_id": session_id,
+                "app_id": session_id,
+                "reason": "instance_running",
+                "instance": {
+                    key: state[key]
+                    for key in ("running", "pid", "alive", "port", "stale_runtime")
+                },
+            }
+            _emit(report)
+            print(
+                f"[REFUSED] app clean-cache：实例仍在运行（pid={state['pid']}）；先 `sa app stop`",
+                file=sys.stderr,
+            )
+            return APP_EXIT_TRUST
+        cache = app_runtime.cache_dir(session, session_id)
+        if app_launcher.is_reparse_link(cache.parent) or app_launcher.is_reparse_link(cache):
+            report = {
+                "status": "refused",
+                "command": "app clean-cache",
+                "session_id": session_id,
+                "app_id": session_id,
+                "reason": "reparse_point",
+                "cache": str(cache),
+            }
+            _emit(report)
+            print(
+                f"[REFUSED] app clean-cache：缓存路径是重解析点（symlink/junction）：{cache}",
+                file=sys.stderr,
+            )
+            return APP_EXIT_EXEC
+        if not cache.exists():
+            report = {
+                "status": "ok",
+                "command": "app clean-cache",
+                "session_id": session_id,
+                "app_id": session_id,
+                "removed": False,
+                "reason": "not_found",
+                "cache": str(cache),
+                "files": 0,
+                "bytes": 0,
+            }
+            _emit(report)
+            if not json_mode:
+                _app_print_report(report)
+            return 0
+        files, total = _app_stat_tree(cache)
+        try:
+            shutil.rmtree(cache)
+        except OSError as exc:
+            print(f"[ERROR] app clean-cache：删除失败 {cache}（{exc}）", file=sys.stderr)
+            return APP_EXIT_EXEC
+        report = {
+            "status": "ok",
+            "command": "app clean-cache",
+            "session_id": session_id,
+            "app_id": session_id,
+            "removed": True,
+            "reason": "removed",
+            "cache": str(cache),
+            "files": files,
+            "bytes": total,
+        }
+        _emit(report)
+        if not json_mode:
+            _app_print_report(report)
+        return 0
+
+    if action == "status":
+        contract, errors = _app_load_contract(root)
+        app_id = contract.app_id if contract is not None else session_id
+        if contract is not None:
+            trust_info, _digest = _app_trust_info(session, contract)
+        else:
+            trust_info = {
+                "digest": None,
+                "confirmed": False,
+                "stale": False,
+                "confirmed_at": None,
+                "files": None,
+            }
+        state = app_runtime.instance_state(session, app_id)
+        cache = app_runtime.cache_dir(session, app_id)
+        files, total = _app_stat_tree(cache)
+        artifacts = []
+        if contract is not None:
+            for artifact in contract.artifacts:
+                target_path = cache / artifact.path
+                try:
+                    exists = target_path.is_file()
+                    size = target_path.stat().st_size if exists else 0
+                except OSError:
+                    exists, size = False, 0
+                artifacts.append(
+                    {
+                        "path": artifact.path,
+                        "publish": artifact.publish,
+                        "exists": exists,
+                        "bytes": size,
+                    }
+                )
+        report = {
+            "status": "ok" if contract is not None else "invalid",
+            "command": "app status",
+            "session_id": session_id,
+            "app_id": app_id,
+            "contract": {
+                "ok": contract is not None,
+                "errors": errors,
+                "capabilities": list(contract.capabilities) if contract else [],
+                "entry": (
+                    {
+                        "kind": contract.entry.kind,
+                        "command": list(contract.entry.command),
+                        "cwd": contract.entry.cwd,
+                    }
+                    if contract
+                    else None
+                ),
+            },
+            "trust": trust_info,
+            "instance": {
+                key: state[key]
+                for key in (
+                    "running",
+                    "pid",
+                    "alive",
+                    "port",
+                    "stale_runtime",
+                    "started_at",
+                    "host",
+                )
+            },
+            "build": {
+                "exists": cache.is_dir(),
+                "dir": str(cache),
+                "artifacts": artifacts,
+            },
+            "cache": {"dir": str(cache), "files": files, "bytes": total},
+        }
+        _emit(report)
+        if not json_mode:
+            _app_print_report(report)
+        return 0 if contract is not None else APP_EXIT_REFUSED
+
+    print(f"[ERROR] 未知 app 操作：{action!r}", file=sys.stderr)
+    return APP_EXIT_REFUSED
+
+
 def _check(results: list, name: str, condition: bool, detail="") -> None:
     results.append((name, condition))
     mark = "PASS" if condition else "FAIL"
@@ -2971,6 +3631,42 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export.add_argument("--json", action="store_true", help="输出单行 JSON")
     export.set_defaults(func=cmd_view)
+
+    app = sub.add_parser(
+        "app",
+        help="app session：运行入口、后台启停、运行态、启动器与专属缓存清理",
+    )
+    app_sub = app.add_subparsers(dest="app_action", required=True)
+    for _action, _help in (
+        ("run", "前台运行 __src__ 入口（执行代码：首次/摘要变化需 --allow-exec）"),
+        ("start", "后台启动（单实例；runtime.json 落 __cache__/<app_id>/）"),
+        ("stop", "停止后台实例（优雅终止，超时后强杀）"),
+        ("status", "运行态 + 契约/信任/构建/缓存摘要（不执行代码）"),
+        ("launcher", "生成 launch.cmd / launch.sh（正文一行 sa app run <session>）"),
+        ("clean-cache", "删除 __cache__/<app_id>/（有活实例或重解析点时拒绝）"),
+    ):
+        _leaf = app_sub.add_parser(_action, help=_help)
+        _leaf.add_argument("session", help="session 目录或 session_id")
+        _leaf.add_argument("--json", action="store_true", help="回执为单行 JSON")
+        if _action in ("run", "start"):
+            _leaf.add_argument(
+                "--allow-exec",
+                action="store_true",
+                help="确认执行 __src__ 代码并记录代码摘要（不自动加；摘要变化需重新确认）",
+            )
+            _leaf.add_argument(
+                "--port", type=int, default=None, help="绑定端口（仅 127.0.0.1）"
+            )
+            _leaf.add_argument(
+                "--force",
+                action="store_true",
+                help="接管陈旧 runtime.json（仅当 pid 不存活；活实例不可强杀）",
+            )
+        if _action == "stop":
+            _leaf.add_argument(
+                "--timeout", type=float, default=5.0, help="优雅终止等待秒数（超时后强杀）"
+            )
+        _leaf.set_defaults(func=cmd_app)
 
     cycle = sub.add_parser("cycle", help="专业研究循环：约定、问题、讨论反馈与呈现记录")
     cycle.add_argument("action", choices=["init", "capture", "apply", "status", "lint"])
