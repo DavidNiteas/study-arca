@@ -94,6 +94,36 @@ ses-20261130-demo-topic/
 - Components (material libraries) are session directories with `card.component = true`.
 - Identify entity directories by the level's card filename, not by the directory name.
 
+### Extra for app sessions: `__src__` and the dedicated cache
+
+An app session (`app-` prefix) uses `__src__/` as its **source area** and nests a per-app
+cache below it:
+
+```text
+app-20261208-demo/
+├── __index__.md                  # body (human documentation)
+├── __page__.json
+├── __src__/                      # source area (in git; not in manifest)
+│   ├── app.json                  # entry contract sa.app/1 (entry/build/artifacts/write_scope)
+│   ├── .gitignore                # authored: excludes node_modules/, dist/, target/
+│   └── main.py / src/ …          # the rest of the code
+├── __files__/                    # materials and published artifacts (managed)
+├── __cache__/
+│   └── app-20261208-demo/        # the only writable area (gitignored, rebuildable)
+│       ├── trust.json            # sa.app-trust/1: confirmed code digest
+│       ├── runtime.json          # sa.app-runtime/1: pid/port/token/host=127.0.0.1
+│       ├── run.log               # background instance stdout/stderr
+│       ├── launch.cmd / .sh      # launchers (body: one `sa app run …` line)
+│       └── dist/app.svg          # build artifact (relative root of artifacts[].path)
+└── __temp__/
+```
+
+- `__cache__/<app_id>/` is the app's **only writable area**; `sa app clean-cache` removes it
+  wholesale, while `sa app build --clean` only removes declared artifacts, `run.log` and
+  `pycache/` (trust/runtime are kept).
+- Everything in `__src__` feeds `text_tree_hash`, so editing code makes citations of that
+  commit report drift—that is by design (code is part of the semantics).
+
 ### Zero special cases: `__*__` under a page root is inherent structure
 
 The fixed structure of a page root and child sessions are no longer told apart by a
@@ -207,6 +237,9 @@ Built-in templates only provide skeleton pages, part placeholders and skill hook
 | `__files__/folds.json` | `arca-wiki/folds/v1` | fold anchors |
 | `.arca/large-text.json` | `sa.large-text/1` | large-text registry |
 | `__files__/citations.json` | `sa.citations/1` | commit citation records |
+| `__src__/app.json` | `sa.app/1` | app entry contract (entry/capabilities/artifacts/write scope) |
+| `__cache__/<app_id>/runtime.json` | `sa.app-runtime/1` | app runtime (pid/port/token) |
+| `__cache__/<app_id>/trust.json` | `sa.app-trust/1` | confirmed code digest |
 | `.templates/<id>.<ver>.json` | `arca.session-template/1` | registered template |
 | `__files__/legacy-aliases.json` | `sa.legacy-alias/1` | legacy ID → new reference |
 
@@ -217,7 +250,7 @@ Built-in templates only provide skeleton pages, part placeholders and skill hook
 | arca | directory + `arca_<slug>` | `demo-arca` / `arca_demo-arca` |
 | Space | lowercase short name, unique in arca | `research` |
 | Project | `p-<YYYYMMDD>-<slug>` | `p-20261130-demo-project` |
-| topic/task/view | `ses-` / `task-` / `view-` + date + slug | `ses-20261130-demo-topic` |
+| topic/task/view/app | `ses-` / `task-` / `view-` / `app-` + date + slug | `ses-20261130-demo-topic` |
 | narrative | `sec-` / `ch-` / `bk-` + date + slug | `sec-20261130-demo-section` |
 | Page/File/network/node | `page_` / `file_` / `net-` / `n-` | `net-20261130-demo-topic` |
 
@@ -230,5 +263,7 @@ Slugs are `^[a-z][a-z0-9-]{0,63}$`; use `--date YYYY-MM-DD` to pin the date for 
   `__files__/folds.json`: managed structures; one changed byte breaks hashes and aliases.
 - `__files__/objects/**`: written by the product; use `sa file restore` if damaged.
 - `__record__.json`: project identity; create via CLI.
+- `__src__/app.json`: the app entry contract; change capabilities/artifacts in the contract
+  file itself (a change requires a fresh `--allow-exec` confirmation).
 - Correct via commands (`write-body`, `network retract`, `file restore`,
   `project reconcile --apply`), which refresh the baseline after a managed write.

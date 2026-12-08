@@ -11,7 +11,8 @@
 - `--clean`：先清**声明的构建产物**、`run.log` 与 `pycache/`，其余一律不动
   （`trust.json` / `runtime.json` / 启动器 / app 自留缓存都保留）；产物路径先做
   **包含性校验**（`resolve()` 必须在缓存内，库层直调传 `..` 也拒绝），路径含重解析点
-  同样拒绝（不穿透链接删外部内容）；
+  同样拒绝（不穿透链接删外部内容）；`resolve()` 后恰为缓存根（如 `dist/..`）整体拒绝，
+  绝不清空整个缓存；
 - 回执：`{status, app_id, exit_code, duration_ms, cache_dir, artifacts, cleaned, errors}`；
   `status` 为 `ok` / `fail`；失败（命令非零、产物缺失或逃逸）→ 调用方退 1。
 
@@ -92,7 +93,8 @@ def clean_cache(contract: AppContract, cache: Path) -> list[str]:
     """清**声明的构建产物**、`run.log` 与 `pycache/`；其余（trust/runtime/启动器/其它）不动。
 
     返回被删除的相对路径（POSIX，相对缓存根）。产物路径若含重解析点则整体拒绝
-    （宁可不清理也不穿透链接删外部内容）。
+    （宁可不清理也不穿透链接删外部内容）；目标 **`resolve()` 后等于缓存根**
+    （如 `dist/..`）同样整体拒绝——绝不清空缓存（含 `trust.json`）。
     """
 
     _guard_cache(cache)
@@ -104,11 +106,19 @@ def clean_cache(contract: AppContract, cache: Path) -> list[str]:
     pycache = cache / PYCACHE_DIR_NAME
     targets.extend([run_log, pycache])
 
+    # 缓存根按 **resolve() 后** 比较：`dist/..`、`./.` 之类字符串上不等于 `cache`，
+    # 解析后却正是缓存根（P3-1′）；命中即整体拒绝，绝不清空缓存（含 trust.json）。
+    cache_resolved = cache.resolve()
+
     removed: list[str] = []
     for target in targets:
-        if target == cache:
+        try:
+            resolved_target = target.resolve()
+        except (OSError, RuntimeError) as exc:
+            raise AppBuildError(f"清理目标不可解析：{target}（{exc}）") from exc
+        if resolved_target == cache_resolved:
             raise AppBuildError(
-                f"产物路径不得指向缓存根本身（拒绝清空整个缓存）：{target}"
+                f"产物路径解析后指向缓存根本身（拒绝清空整个缓存）：{target}"
             )
         # 即使目标此刻不存在，也要检查路径链：父目录是 junction 时清理会写穿/删穿。
         _guard_product_path(cache, target)
@@ -121,7 +131,6 @@ def clean_cache(contract: AppContract, cache: Path) -> list[str]:
         removed.append(target.relative_to(cache).as_posix())
 
     # 产物删空后的父目录（仅限缓存内、且确实为空）一并收掉，让下次构建从干净状态开始。
-    cache_resolved = cache.resolve()
     for artifact in contract.artifacts:
         parent = (cache / artifact.path).parent
         while True:

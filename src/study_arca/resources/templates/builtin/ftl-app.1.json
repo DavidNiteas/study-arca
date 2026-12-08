@@ -13,7 +13,7 @@
       "required": true,
       "page_policy": "inline",
       "title": "启动入口",
-      "description": "启动入口：入口形态（python / node / compiled / cli）、启动命令、工作目录与本地端口约定；启动契约以 `__src__/app.json`（sa.app/1）为准，`sa app launcher` 生成的脚本只是壳（内容只有一行 `sa app run <session>`）。"
+      "description": "启动入口：入口形态（python / node / compiled / cli）、启动命令、工作目录与本地端口约定；启动契约以 `__src__/app.json`（sa.app/1）为准，`sa app launcher` 生成的脚本只是壳（内容只有一行 `sa app run <session> --force`；`--force` 只接管死 pid，活实例仍拒绝）。"
     },
     {
       "part": "app-contract",

@@ -8,7 +8,7 @@
 
 | 目录 | 内容 |
 |---|---|
-| [builtin/](builtin/) | 新范式首批 10 件：`stp-*` 组合入口、`vtl-*` 视图入口、`tst-*` / `ftl-*` 特征、`cmp-materials` 组件 |
+| [builtin/](builtin/) | 新范式首批 12 件：`stp-*` 组合入口、`vtl-*` 视图入口、`tst-*` / `ftl-*` 特征（含 `ftl-app` / `stp-app`）、`cmp-materials` 组件 |
 | [archive/](archive/) | 7 个旧模板存证（堆砌反例，不参与注册） |
 | [project/](project/) | 存量项目骨架（旧格式兼容）；新项目由 `sa project new` 建最小根页 + __record__.json |
 | [report/](report/) | Markdown 报告初稿与 `sa.report-plan/1` 起始结构 |

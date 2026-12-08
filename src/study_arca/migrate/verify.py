@@ -30,7 +30,7 @@ from .report import validate_report
 
 VERIFY_SCHEMA = "study_arca.migration-verify/1"
 LAYERS = ("L0", "L1", "L2", "L3")
-_ENTITY_PREFIXES = ("ses-", "task-", "sec-", "ch-", "bk-")
+_ENTITY_PREFIXES = ("ses-", "task-", "view-", "app-", "sec-", "ch-", "bk-")
 _STATUS_ORDER = ("fail", "warn", "skipped", "ok")
 
 

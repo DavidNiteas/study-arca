@@ -133,6 +133,45 @@ All commands are `sa <group> <action>`; `sa --version` prints the version,
 **single session**—the portal writes `__cache__/portal/` (derived, rebuildable) and `export`
 writes the Page object area. Different command groups, different write surfaces.
 
+### app sessions (`sa app`)
+
+An app session treats a session as a program: code and a contract live in `__src__/`
+(`app.json`, `sa.app/1`), and `__cache__/<app_id>/` is the only writable area. Prefix
+`app-`; entry template `stp-app` (composing feature `ftl-app`).
+
+| Command | Purpose |
+|---|---|
+| `sa app run <session> [--allow-exec] [--port N] [--force] [--json]` | run `entry.command` in the foreground (exit code passes through) |
+| `sa app start <session> [--allow-exec] [--port N] [--force] [--json]` | start in the background (single instance); `runtime.json` in the cache |
+| `sa app stop <session> [--timeout 5] [--json]` | graceful terminate, force-kill on timeout |
+| `sa app status <session> [--json]` | contract / trust / instance / build / cache summary (no code execution) |
+| `sa app launcher <session> [--json]` | write `launch.cmd` / `launch.sh` |
+| `sa app build <session> [--allow-exec] [--clean] [--json]` | run `build.command`, land artifacts in the cache and validate |
+| `sa app publish <session> [--allow-exec] [--dry-run] [--json]` | promote `publish=true` artifacts to managed Files on the root page |
+| `sa app clean-cache <session> [--json]` | delete `__cache__/<app_id>/` (refused while running / on reparse points) |
+
+- **Trust gate**: `run` / `start` / `build` execute `__src__` code, so the first run or any
+  code-digest change requires an explicit `--allow-exec` (change code, confirm again);
+  `publish` runs no command (it only promotes cached artifacts) but is gated too;
+  `status` / `launcher` / `clean-cache` skip the gate; `publish --dry-run` executes
+  nothing and writes nothing, so it is exempt.
+- **Exit codes**: `0` success; `1` execution failure (app non-zero / missing artifacts /
+  build or clean failure; `run` is the exception—it passes the app's exit code through);
+  `2` semantic refusal (not an app session, invalid contract, missing capability);
+  `3` trust gate failed, or a live instance / stale runtime needing `--force`.
+- **`--json` convention**: for `run` the **receipt goes to stderr** (stdout belongs to the
+  app; with `--json` it is one JSON line on stderr); `start` / `stop` / `status` /
+  `launcher` / `build` / `publish` / `clean-cache` print one JSON line on **stdout** with
+  the human summary on stderr. **Error and pre-flight failure paths** (session resolution,
+  invalid contract, launcher reparse point) report on stderr plus the exit code; stdout
+  JSON is not guaranteed there.
+- **Single instance**: `run` and `start` share one single-instance check; `--force` only
+  takes over a stale `runtime.json` left by a dead pid and **never kills a live instance**.
+- **Launcher prerequisites**: a v2 project (with `__record__.json`), the session inside a
+  Space, and `sa` on PATH. The body is a single line `sa app run <session> --force`.
+- **publish semantics**: binary / `.svg` goes to the object area (bytes out of git); text
+  goes to `__files__/` as a pending change; **`sa` never commits**.
+
 ### Templates, skills and assets
 
 | Command | Purpose |
@@ -198,7 +237,8 @@ sa lint <project>             # legacy projects only: evidence and citations
 ```
 
 Exit codes: `0` pass; `1` failure or deprecated entry; `2` semantic refusal (valid
-arguments but not allowed in this state, e.g. unregistered template, missing network).
+arguments but not allowed in this state, e.g. unregistered template, missing network);
+`sa app` adds `3` for a failed trust gate or single-instance refusal.
 
 ## 5. Boundaries
 

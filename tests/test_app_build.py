@@ -360,6 +360,21 @@ class CleanContainmentTests(BuildTestCase):
             build_mod.clean_cache(self._contract("../../../outer.txt"), self.app.cache)
         self.assertTrue(outside.is_file())
 
+    def test_cache_root_via_dotdot_is_refused_and_cache_kept(self):
+        """P3-1′：`dist/..` 字符串上 ≠ 缓存根，resolve() 后恰是缓存根 → 整体拒绝。"""
+
+        cache = self.app.cache
+        (cache / "dist").mkdir(parents=True)
+        (cache / "dist" / "app.svg").write_text("<svg/>\n", encoding="utf-8")
+        trust_mod.write_trust(self.app.root, self.app.session_id, "0" * 64)
+        with self.assertRaises(build_mod.AppBuildError) as ctx:
+            build_mod.clean_cache(self._contract("dist/.."), cache)
+        self.assertIn("拒绝清空整个缓存", str(ctx.exception))
+        # 缓存内容分毫未动：trust.json、产物、目录全在
+        self.assertTrue((cache / "trust.json").is_file(), "trust.json 不得被清掉")
+        self.assertTrue((cache / "dist" / "app.svg").is_file())
+        self.assertTrue((cache / "dist").is_dir())
+
     def test_normal_path_still_cleaned_within_cache(self):
         cache = self.app.cache
         (cache / "dist").mkdir(parents=True)
