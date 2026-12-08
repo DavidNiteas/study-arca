@@ -32,6 +32,7 @@ All commands are `sa <group> <action>`; `sa --version` prints the version,
 | `sa project list <space>` | list projects (with structure errors/orphans) |
 | `sa project view <project>` / `--space <space>` | project entity list (managed write) / read-only Space summary |
 | `sa project check <project>` | project health check |
+| `sa project ensure <project> [--json]` | align an existing project's managed files (adds `blob_transport`, migrates `.gitignore`/`.gitattributes` rules, ensures hooks; never commits) |
 | `sa project coverage <project>` | coverage matrix: sessions claimed by narrative layers |
 | `sa project reconcile <project> [--apply]` | page body reconciliation |
 | `sa project large-text <path> --reason "…"` | register text above the threshold |
