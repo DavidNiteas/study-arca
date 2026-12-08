@@ -11,9 +11,12 @@
 
 from __future__ import annotations
 
+import ctypes
 import dataclasses
 import os
+import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -160,6 +163,138 @@ class BackgroundTests(unittest.TestCase):
         process = subprocess.Popen([sys.executable, "-c", "pass"])
         process.wait(timeout=30)
         self.assertEqual(runner_mod.terminate(process.pid), "not-running")
+
+
+# ---------------------------------------------------------------------------
+# SF-6：后台派生不得弹出可见控制台窗口
+# ---------------------------------------------------------------------------
+
+#: 控制台窗口类名：经典 conhost = `ConsoleWindowClass`，Windows Terminal 宿主 =
+#: `CASCADIA_HOSTING_WINDOW_CLASS`（Win11 默认终端把控制台窗口交给它）。
+_CONSOLE_CLASSES = ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS")
+
+#: 探针入口：把子进程自己的 `GetConsoleWindow()` 写进 `__cache__/console.json`，然后长驻。
+CONSOLE_PROBE_MAIN = """\
+import ctypes
+import os
+import time
+from pathlib import Path
+
+cache = Path(os.environ["SA_APP_CACHE"])
+cache.mkdir(parents=True, exist_ok=True)
+(cache / "console.json").write_text(
+    str(ctypes.windll.kernel32.GetConsoleWindow()), encoding="utf-8"
+)
+time.sleep(120)
+"""
+
+
+def _console_windows() -> list[dict]:
+    """枚举当前桌面的控制台类窗口（hwnd / pid / class / visible / title）。"""
+
+    user32 = ctypes.windll.user32
+    windows: list[dict] = []
+    callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def _visit(hwnd, _lparam):
+        name = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, name, 256)
+        if name.value in _CONSOLE_CLASSES:
+            pid = ctypes.c_uint32(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            title = ctypes.create_unicode_buffer(512)
+            user32.GetWindowTextW(hwnd, title, 512)
+            windows.append(
+                {
+                    "hwnd": int(hwnd or 0),
+                    "pid": pid.value,
+                    "class": name.value,
+                    "visible": bool(user32.IsWindowVisible(hwnd)),
+                    "title": title.value,
+                }
+            )
+        return True
+
+    user32.EnumWindows(callback_type(_visit), None)
+    return windows
+
+
+class BackgroundNoWindowTests(unittest.TestCase):
+    """`spawn_background` 的进程创建口径：不建控制台窗口、子进程无控制台。
+
+    口径（SF-6）：
+
+    - 传 `DETACHED_PROCESS` 在父进程没有控制台时（harness / pytest）会为该控制台
+      程序**新建一个可见窗口**；后台 app 的 stdout/stderr 本就重定向到 `run.log`，
+      不需要控制台，因此改用 `CREATE_NO_WINDOW`（同样"不继承父控制台 + 不进同一
+      Ctrl+C 组"，但不建窗口）。
+    - 窗口归属说明：`DETACHED_PROCESS` 下弹出的可见窗口由终端宿主（conhost /
+      Windows Terminal）持有，`GetWindowThreadProcessId` 拿到的是宿主 pid，**不等于**
+      子进程 pid（实测：子进程 pid 78512 / 窗口 pid 67984）。故窗口检查按
+      "派生前后可见控制台窗口的**新增**集合"判定，不按 pid 归属判定。
+    """
+
+    def setUp(self):
+        if os.name != "nt":
+            self.skipTest("仅 Windows：EnumWindows 控制台窗口检查")
+        self.app = AppSession(main_py=SLEEPER_MAIN)
+        self.addCleanup(self.app.cleanup)
+
+    def spawn(self):
+        contract = contract_mod.load_contract(self.app.root)
+        record = runner_mod.spawn_background(contract, self.app.root, token="tok-win")
+        self.addCleanup(lambda: runner_mod.terminate(record.pid, timeout=1.0))
+        return record
+
+    def test_spawn_flags_use_create_no_window(self):
+        flags = runner_mod._spawn_kwargs()["creationflags"]
+        self.assertFalse(
+            flags & getattr(subprocess, "DETACHED_PROCESS", 0x00000008),
+            "DETACHED_PROCESS 会在父进程无控制台时新建可见控制台窗口",
+        )
+        self.assertTrue(
+            flags & getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+            "需要 CREATE_NO_WINDOW：不继承父控制台且不建窗口",
+        )
+        self.assertTrue(
+            flags & getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200),
+            "需要独立进程组：不与父共享 Ctrl+C 组",
+        )
+
+    def test_spawn_leaves_no_visible_console_window(self):
+        before = {window["hwnd"] for window in _console_windows() if window["visible"]}
+        record = self.spawn()
+        deadline = time.monotonic() + 3.0
+        offending: list[dict] = []
+        while True:
+            offending = [
+                window
+                for window in _console_windows()
+                if window["visible"] and window["hwnd"] not in before
+            ]
+            if offending or time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
+        self.assertEqual(
+            offending,
+            [],
+            f"后台派生后出现可见控制台窗口（子进程 pid={record.pid}）：{offending}",
+        )
+
+    def test_child_process_has_no_console(self):
+        self.app.write_src("main.py", CONSOLE_PROBE_MAIN)
+        self.spawn()
+        target = self.app.cache / "console.json"
+        for _ in range(100):
+            if target.exists():
+                break
+            time.sleep(0.05)
+        self.assertTrue(target.exists(), "探针未写出 console.json：子进程没起来？")
+        self.assertEqual(
+            target.read_text(encoding="utf-8").strip(),
+            "0",
+            "后台子进程不应有控制台（GetConsoleWindow 应为 0）",
+        )
 
 
 if __name__ == "__main__":

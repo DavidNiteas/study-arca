@@ -23,8 +23,10 @@ SDK 环境（用户裁定 6.1 / 经理裁定 6.2）：
 - cwd = `<session>/__src__/<entry.cwd>`，且解析后必须仍在 `__src__` 内；
 - argv 直接执行（不经 shell），stdout/stderr 透传；
 - 前台**退出码透传**（POSIX 被信号杀死时为 `-signo`）；
-- 后台 `spawn_background` 派生 detached 进程，stdout/stderr 落 `__cache__/<app_id>/run.log`，
-  并写 `runtime.json`。
+- 后台 `spawn_background` 派生**无窗口、独立进程组**的后台进程（Windows：
+  `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`，**不用**会新建可见控制台窗口的
+  `DETACHED_PROCESS`；POSIX：`start_new_session=True`），stdout/stderr 落
+  `__cache__/<app_id>/run.log`，并写 `runtime.json`。
 """
 
 from __future__ import annotations
@@ -235,10 +237,27 @@ def run_command(
 
 
 def _spawn_kwargs() -> dict[str, Any]:
+    """后台进程创建口径：脱离父控制台、独立 Ctrl+C 组，且**不建窗口**。
+
+    为什么不用 `DETACHED_PROCESS`：父进程本身没有控制台时（harness / pytest 即如此：
+    `GetConsoleWindow()=0`、stdout 不是 tty），Windows 会为该控制台程序新建一个**可见**
+    控制台窗口（Win11 默认终端下窗口类 `CASCADIA_HOSTING_WINDOW_CLASS`、`visible=True`、
+    标题为命令行；经典 conhost 下为 `ConsoleWindowClass`）。测试期每派生一个后台 app
+    就多一个黑窗，且用例活着（sleeper）窗口就不消失；窗口终端里还会报
+    `0x800700e8`（虚拟内存不足）。
+
+    `CREATE_NO_WINDOW` 语义上覆盖了我们需要的两点——"不继承父控制台 / 不共用父的
+    Ctrl+C 组（配 `CREATE_NEW_PROCESS_GROUP`）"——但**不创建窗口**；后台 app 的
+    stdout/stderr 本来就重定向到 `run.log`，不需要控制台。
+
+    其余派生点保持无 flags：`run_foreground` / `run_command`（`subprocess.run`）与
+    `capture` 的 std 句柄是继承/管道，父进程无控制台时子进程也不会建窗（实测无窗口），
+    **不要**给这三处补 `DETACHED_PROCESS`，否则会复现本 SF-6 的弹窗。
+    """
+
     if os.name == "nt":
-        # DETACHED_PROCESS：无控制台；CREATE_NEW_PROCESS_GROUP：不与父共享 Ctrl+C 组。
         return {
-            "creationflags": getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
         }
     return {"start_new_session": True}
@@ -252,7 +271,7 @@ def spawn_background(
     port: int | None = None,
     env_extra: Mapping[str, str] | None = None,
 ) -> runtime.RuntimeRecord:
-    """派生 detached 后台进程 → 写 `runtime.json` → 返回运行态记录。"""
+    """派生**无窗口**后台进程 → 写 `runtime.json` → 返回运行态记录。"""
 
     cwd = entry_cwd(contract, session)
     token = token or runtime.new_token()
