@@ -9,8 +9,16 @@ A2a 只做**库**（不做 `sa app` CLI、不做 build/publish——那属 A2b /
 A2b 增加运行态与执行（build / publish 仍属 A3）：
 
 - :mod:`study_arca.app.runtime`：`runtime.json`（`sa.app-runtime/1`）读写与 pid 存活探测；
-- :mod:`study_arca.app.runner`：SDK 环境注入、前台运行、后台派生、终止（**唯一** subprocess 出口）；
+- :mod:`study_arca.app.runner`：SDK 环境注入、前台运行、命令执行、后台派生、终止
+  （**唯一** subprocess 出口）；
 - :mod:`study_arca.app.launcher`：`launch.cmd` / `launch.sh`（正文一行 `sa app run <session>`）。
+
+A3 增加构建与发布：
+
+- :mod:`study_arca.app.build`：执行 `build.command`，产物落 `__cache__/<app_id>/` 并校验
+  （存在 + 不逃逸）；`--clean` 只清声明的构建产物、`run.log` 与 `pycache/`；
+- :mod:`study_arca.app.publish`：把 `publish=true` 的产物经 `managed_write.put_managed_file`
+  提升为 session 根页的受管 File（二进制→对象区、文本→`__files__/`）。
 """
 
 from __future__ import annotations
@@ -23,6 +31,7 @@ from .blobs import (
     local_object_bytes,
     read_ref_bytes,
 )
+from .build import AppBuildError, clean_cache, run_build
 from .contract import (
     APP_CONTRACT_NAME,
     APP_ID_RE,
@@ -40,7 +49,8 @@ from .contract import (
     validate_contract,
 )
 from .launcher import AppLauncherError, write_launcher
-from .runner import AppRunError, run_foreground, spawn_background, terminate
+from .publish import AppPublishError, run_publish
+from .runner import AppRunError, run_command, run_foreground, spawn_background, terminate
 from .runtime import (
     RUNTIME_NAME,
     RUNTIME_SCHEMA,
@@ -65,9 +75,11 @@ __all__ = [
     "APP_CONTRACT_NAME",
     "APP_ID_RE",
     "APP_SCHEMA",
+    "AppBuildError",
     "AppContract",
     "AppContractError",
     "AppLauncherError",
+    "AppPublishError",
     "AppRunError",
     "ArtifactSpec",
     "BuildSpec",
@@ -86,6 +98,7 @@ __all__ = [
     "TRUST_SCHEMA",
     "WRITE_SCOPE_CACHE_ONLY",
     "blob_sha",
+    "clean_cache",
     "confirm",
     "instance_state",
     "is_trusted",
@@ -94,7 +107,10 @@ __all__ = [
     "read_ref_bytes",
     "read_runtime",
     "read_trust",
+    "run_build",
+    "run_command",
     "run_foreground",
+    "run_publish",
     "spawn_background",
     "src_digest",
     "terminate",

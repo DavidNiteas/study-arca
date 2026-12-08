@@ -61,6 +61,39 @@ time.sleep(120)
 
 HELPER_PY = "VALUE = 1\n"
 
+#: 构建脚本（A3）：生成 `dist/app.svg`（二进制域）与 `dist/report.md`（文本域）。
+BUILD_SCRIPT = """\
+import os
+from pathlib import Path
+
+cache = Path(os.environ["SA_APP_CACHE"])
+dist = cache / "dist"
+dist.mkdir(parents=True, exist_ok=True)
+(dist / "app.svg").write_text(
+    '<svg xmlns="http://www.w3.org/2000/svg"><text>demo</text></svg>\\n',
+    encoding="utf-8",
+)
+(dist / "report.md").write_text("# 构建报告\\n\\n- ok\\n", encoding="utf-8")
+print("build done")
+"""
+
+#: 非零退出：验证 build 回执的 exit_code 透传（`SA_TEST_EXIT` 复用同一变量口径）。
+BUILD_SCRIPT_FAIL = """\
+import os
+import sys
+
+print("build failed", file=sys.stderr)
+sys.exit(int(os.environ.get("SA_TEST_EXIT", "3")))
+"""
+
+#: 什么都不产出：验证产物缺失 → 失败。
+BUILD_SCRIPT_EMPTY = "print('nothing')\n"
+
+DEFAULT_ARTIFACTS = [
+    {"path": "dist/app.svg", "publish": True, "media_type": "image/svg+xml", "publish_as": "app.svg"},
+    {"path": "dist/report.md", "publish": True, "media_type": "text/markdown", "publish_as": "report.md"},
+]
+
 
 def contract_data(
     session_id: str,
@@ -68,6 +101,8 @@ def contract_data(
     command: list[str] | None = None,
     cwd: str = ".",
     capabilities: list[str] | None = None,
+    build: dict | None = None,
+    artifacts: list[dict] | None = None,
 ) -> dict:
     data = {
         "schema": "sa.app/1",
@@ -77,6 +112,10 @@ def contract_data(
     }
     if capabilities:
         data["capabilities"] = capabilities
+    if build is not None:
+        data["build"] = build
+    if artifacts is not None:
+        data["artifacts"] = artifacts
     return data
 
 

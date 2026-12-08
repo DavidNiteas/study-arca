@@ -1,9 +1,9 @@
 """执行 app 入口命令：SDK 环境注入、前台运行、后台派生与终止。
 
 **本包唯一允许 import `subprocess` 的模块**（架构约束，`:mod:`tests.test_architecture`
-守卫）：app 代码执行（`run_foreground` / `spawn_background`）、进程终止（`terminate`
-的 `taskkill` 回退）与只读子进程查询（`capture`，`trust` 的 `git ls-files` 走这里）
-都经此单一出口。
+守卫）：app 代码执行（`run_foreground` / `run_command` / `spawn_background`）、进程终止
+（`terminate` 的 `taskkill` 回退）与只读子进程查询（`capture`，`trust` 的
+`git ls-files` 走这里）都经此单一出口。
 
 SDK 环境（用户裁定 6.1 / 经理裁定 6.2）：
 
@@ -29,6 +29,7 @@ SDK 环境（用户裁定 6.1 / 经理裁定 6.2）：
 
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 from pathlib import Path
@@ -42,6 +43,7 @@ __all__ = [
     "build_env",
     "capture",
     "entry_cwd",
+    "run_command",
     "run_foreground",
     "spawn_background",
     "terminate",
@@ -171,6 +173,64 @@ def run_foreground(
         ) from exc
     except OSError as exc:
         raise AppRunError(f"入口命令执行失败：{argv[0]!r}（{exc}）") from exc
+    return completed.returncode
+
+
+def _stream_target(stream: Any) -> tuple[Any, bool]:
+    """子进程输出目标：有真实 fd 就直接写；无 fd（StringIO 等）→ PIPE 后回填。"""
+
+    if stream is None:
+        return None, False
+    try:
+        stream.fileno()
+    except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
+        return subprocess.PIPE, True
+    return stream, False
+
+
+def run_command(
+    contract: AppContract,
+    session: Any,
+    command: Sequence[str],
+    *,
+    token: str,
+    stdout: Any = None,
+    stderr: Any = None,
+    stdin: Any = None,
+) -> int:
+    """执行契约里的任意命令（当前用于 `build.command`），cwd/SDK 环境同入口。
+
+    与 :func:`run_foreground` 的差别只有 argv 来源：本函数执行调用方给定的命令数组
+    （`build.command`），工作目录仍钉在 `<session>/__src__/<entry.cwd>`。退出码透传；
+    可执行文件缺失 → :class:`AppRunError`（不静默降级、不猜工具链）。
+    """
+
+    argv = [str(item) for item in command]
+    if not argv:
+        raise AppRunError("命令为空：无法执行")
+    cwd = entry_cwd(contract, session)
+    env = build_env(contract, session, token=token)
+    out_target, out_piped = _stream_target(stdout)
+    err_target, err_piped = _stream_target(stderr)
+    try:
+        completed = subprocess.run(
+            argv,
+            cwd=str(cwd),
+            env=env,
+            stdin=stdin,
+            stdout=out_target,
+            stderr=err_target,
+        )
+    except FileNotFoundError as exc:
+        raise AppRunError(
+            f"命令不存在或不可执行：{argv[0]!r}（不管理工具链，缺什么报什么）"
+        ) from exc
+    except OSError as exc:
+        raise AppRunError(f"命令执行失败：{argv[0]!r}（{exc}）") from exc
+    if out_piped and completed.stdout:
+        stdout.write(completed.stdout.decode("utf-8", "replace"))
+    if err_piped and completed.stderr:
+        stderr.write(completed.stderr.decode("utf-8", "replace"))
     return completed.returncode
 
 

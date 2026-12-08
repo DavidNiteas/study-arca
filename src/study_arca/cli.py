@@ -1979,6 +1979,46 @@ def _app_instance_check(
     return None, state
 
 
+def _app_cache_guard(
+    session,
+    app_id: str,
+    *,
+    command: str,
+    json_mode: bool,
+    stdout_json: bool,
+):
+    """共享写面守卫：`__cache__` / `__cache__/<app_id>` 不得是重解析点。
+
+    必须在**任何写盘（含 trust.json）之前**执行（P3-1）：否则 `__cache__` 是
+    junction 时，`_app_confirm` 会把 trust.json 写穿到缓存外。返回退出码或 `None`。
+    """
+
+    from .app import runtime as app_runtime
+
+    cache = app_runtime.cache_dir(session, app_id)
+    for candidate in (cache.parent, cache):
+        link_like = candidate.exists() or candidate.is_symlink()
+        if not (link_like and app_runtime.is_reparse_link(candidate)):
+            continue
+        _app_refuse(
+            {
+                "status": "refused",
+                "command": command,
+                "session_id": getattr(session, "session_id", None),
+                "app_id": app_id,
+                "reason": "reparse_point",
+                "cache": str(candidate),
+            },
+            human=(
+                f"[REFUSED] {command}：缓存路径是重解析点（symlink/junction）：{candidate}"
+            ),
+            json_mode=json_mode,
+            stdout_json=stdout_json,
+        )
+        return APP_EXIT_EXEC
+    return None
+
+
 def _app_report_errors(command: str, errors: list) -> None:
     print(f"[ERROR] {command}：app 契约非法（{len(errors)} 条）", file=sys.stderr)
     for error in errors:
@@ -2063,6 +2103,36 @@ def _app_print_report(report: dict) -> None:
             file=sys.stderr,
         )
         return
+    if report.get("command") == "app build":
+        ok = sum(1 for item in report["artifacts"] if item["exists"])
+        print(
+            f"{tag} {report['app_id']} 构建 {report['status']}：退出码 "
+            f"{report.get('exit_code')}，用时 {report['duration_ms']} ms，"
+            f"产物 {ok}/{len(report['artifacts'])}，缓存 {report['cache_dir']}",
+            file=sys.stderr,
+        )
+        for error in report.get("errors") or []:
+            print(f"  - {error}", file=sys.stderr)
+        return
+    if report.get("command") == "app publish":
+        failed = report.get("failed") or []
+        if report.get("dry_run"):
+            print(
+                f"{tag} {report['app_id']} 预演（dry-run）：将发布 "
+                f"{len(report['published'])} 项、跳过 {len(report['skipped'])} 项、"
+                f"失败 {len(failed)} 项；未写盘",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"{tag} {report['app_id']} 发布 {report['status']}：已发布 "
+                f"{len(report['published'])} 项、跳过 {len(report['skipped'])} 项、"
+                f"失败 {len(failed)} 项；manifest {report['manifest_path']}",
+                file=sys.stderr,
+            )
+        for item in failed:
+            print(f"  - {item['artifact']}：{item['reason']}", file=sys.stderr)
+        return
     if report.get("command") == "app clean-cache":
         if report.get("removed"):
             print(
@@ -2077,11 +2147,14 @@ def _app_print_report(report: dict) -> None:
 
 
 def cmd_app(args) -> int:
-    """`sa app run|start|stop|status|launcher|clean-cache <session>`。
+    """`sa app run|start|stop|status|launcher|clean-cache|build|publish <session>`。
 
-    信任门（用户裁定 6.1）：`run` / `start` 执行 `__src__` 代码，首次或摘要变化时
-    **必须显式** `--allow-exec`（不自动加）；`status` / `launcher` / `clean-cache`
-    不执行代码，不过信任门。所有动作只写 `__cache__/<app_id>/`。
+    信任门（用户裁定 6.1）：`run` / `start` / `build` / `publish` 执行 `__src__` 代码，
+    首次或摘要变化时**必须显式** `--allow-exec`（不自动加；`publish --dry-run` 不执行
+    代码、不写盘，豁免信任门）；`status` / `launcher` / `clean-cache` 不执行代码，
+    不过信任门。缓存重解析点守卫先于 trust 写盘。`build` 只写
+    `__cache__/<app_id>/`；`publish` 是唯一会写 session `__files__/` 的入口
+    （且只经 `managed_write`）。
     """
 
     import shutil
@@ -2142,6 +2215,15 @@ def cmd_app(args) -> int:
         )
         if gate_code is not None:
             return gate_code
+        cache_code = _app_cache_guard(
+            session,
+            contract.app_id,
+            command="app run",
+            json_mode=json_mode,
+            stdout_json=False,
+        )
+        if cache_code is not None:
+            return cache_code
         trust_reason, trust_info = _app_trust_check(session, contract)
         if trust_reason is not None:
             allow_exec = bool(getattr(args, "allow_exec", False))
@@ -2219,6 +2301,15 @@ def cmd_app(args) -> int:
         )
         if gate_code is not None:
             return gate_code
+        cache_code = _app_cache_guard(
+            session,
+            contract.app_id,
+            command="app start",
+            json_mode=json_mode,
+            stdout_json=True,
+        )
+        if cache_code is not None:
+            return cache_code
         trust_reason, trust_info = _app_trust_check(session, contract)
         if trust_reason is not None:
             allow_exec = bool(getattr(args, "allow_exec", False))
@@ -2318,6 +2409,183 @@ def cmd_app(args) -> int:
         if not json_mode:
             _app_print_report(report)
         return 0 if not alive else APP_EXIT_EXEC
+
+    if action == "build":
+        from .app import build as app_build
+
+        contract, errors = _app_load_contract(root)
+        if contract is None:
+            if not json_mode:
+                _app_report_errors("app build", errors)
+            _app_refuse(
+                {
+                    "status": "refused",
+                    "command": "app build",
+                    "session_id": session_id,
+                    "app_id": session_id,
+                    "reason": "contract_invalid",
+                    "errors": list(errors),
+                },
+                human=(
+                    f"[REFUSED] app build：contract_invalid，app 契约非法（{len(errors)} 条）"
+                ),
+                json_mode=json_mode,
+                stdout_json=True,
+            )
+            return APP_EXIT_REFUSED
+        if not contract.has_build:
+            _app_refuse(
+                {
+                    "status": "refused",
+                    "command": "app build",
+                    "session_id": session_id,
+                    "app_id": contract.app_id,
+                    "reason": "capability_missing",
+                    "capabilities": list(contract.capabilities),
+                },
+                human=(
+                    f"[REFUSED] app build：{contract.app_id} 未声明 build capability"
+                    "（capabilities 不含 build）"
+                ),
+                json_mode=json_mode,
+                stdout_json=True,
+            )
+            return APP_EXIT_REFUSED
+        cache_code = _app_cache_guard(
+            session,
+            contract.app_id,
+            command="app build",
+            json_mode=json_mode,
+            stdout_json=True,
+        )
+        if cache_code is not None:
+            return cache_code
+        trust_reason, trust_info = _app_trust_check(session, contract)
+        if trust_reason is not None:
+            allow_exec = bool(getattr(args, "allow_exec", False))
+            if not allow_exec:
+                _app_refuse(
+                    {
+                        "status": "refused",
+                        "command": "app build",
+                        "session_id": session_id,
+                        "app_id": contract.app_id,
+                        "reason": trust_reason,
+                        "trust": trust_info,
+                    },
+                    human=_app_trust_message("app build", contract, trust_reason, trust_info),
+                    json_mode=json_mode,
+                    stdout_json=True,
+                )
+                return APP_EXIT_TRUST
+            trust_info = _app_confirm(session, contract, trust_info)
+        try:
+            report = app_build.run_build(
+                contract,
+                session,
+                clean=bool(getattr(args, "clean", False)),
+                stdout=sys.stderr,
+                stderr=sys.stderr,
+            )
+        except app_build.AppBuildError as exc:
+            print(f"[ERROR] app build：{exc}", file=sys.stderr)
+            return APP_EXIT_EXEC
+        report.update(
+            {"command": "app build", "session_id": session_id, "trust": trust_info}
+        )
+        _emit(report)
+        if not json_mode:
+            _app_print_report(report)
+        return 0 if report["status"] == "ok" else APP_EXIT_EXEC
+
+    if action == "publish":
+        from .app import publish as app_publish
+
+        contract, errors = _app_load_contract(root)
+        if contract is None:
+            if not json_mode:
+                _app_report_errors("app publish", errors)
+            _app_refuse(
+                {
+                    "status": "refused",
+                    "command": "app publish",
+                    "session_id": session_id,
+                    "app_id": session_id,
+                    "reason": "contract_invalid",
+                    "errors": list(errors),
+                },
+                human=(
+                    f"[REFUSED] app publish：contract_invalid，app 契约非法"
+                    f"（{len(errors)} 条）"
+                ),
+                json_mode=json_mode,
+                stdout_json=True,
+            )
+            return APP_EXIT_REFUSED
+        if not contract.has_publish:
+            _app_refuse(
+                {
+                    "status": "refused",
+                    "command": "app publish",
+                    "session_id": session_id,
+                    "app_id": contract.app_id,
+                    "reason": "capability_missing",
+                    "capabilities": list(contract.capabilities),
+                },
+                human=(
+                    f"[REFUSED] app publish：{contract.app_id} 未声明 publish capability"
+                    "（capabilities 不含 publish）"
+                ),
+                json_mode=json_mode,
+                stdout_json=True,
+            )
+            return APP_EXIT_REFUSED
+        cache_code = _app_cache_guard(
+            session,
+            contract.app_id,
+            command="app publish",
+            json_mode=json_mode,
+            stdout_json=True,
+        )
+        if cache_code is not None:
+            return cache_code
+        dry_run = bool(getattr(args, "dry_run", False))
+        trust_reason, trust_info = _app_trust_check(session, contract)
+        # P3-2：--dry-run 不执行代码、不写盘 → 豁免信任门（也不写 trust.json）。
+        if trust_reason is not None and not dry_run:
+            allow_exec = bool(getattr(args, "allow_exec", False))
+            if not allow_exec:
+                _app_refuse(
+                    {
+                        "status": "refused",
+                        "command": "app publish",
+                        "session_id": session_id,
+                        "app_id": contract.app_id,
+                        "reason": trust_reason,
+                        "trust": trust_info,
+                    },
+                    human=_app_trust_message(
+                        "app publish", contract, trust_reason, trust_info
+                    ),
+                    json_mode=json_mode,
+                    stdout_json=True,
+                )
+                return APP_EXIT_TRUST
+            trust_info = _app_confirm(session, contract, trust_info)
+        try:
+            report = app_publish.run_publish(
+                contract, session, dry_run=dry_run
+            )
+        except app_publish.AppPublishError as exc:
+            print(f"[ERROR] app publish：{exc}", file=sys.stderr)
+            return APP_EXIT_EXEC
+        report.update(
+            {"command": "app publish", "session_id": session_id, "trust": trust_info}
+        )
+        _emit(report)
+        if not json_mode:
+            _app_print_report(report)
+        return 0 if report["status"] in ("ok", "dry_run") else APP_EXIT_EXEC
 
     if action == "launcher":
         contract, errors = _app_load_contract(root)
@@ -3634,7 +3902,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     app = sub.add_parser(
         "app",
-        help="app session：运行入口、后台启停、运行态、启动器与专属缓存清理",
+        help="app session：运行入口、后台启停、构建、发布、运行态、启动器与专属缓存清理",
     )
     app_sub = app.add_subparsers(dest="app_action", required=True)
     for _action, _help in (
@@ -3644,6 +3912,11 @@ def build_parser() -> argparse.ArgumentParser:
         ("status", "运行态 + 契约/信任/构建/缓存摘要（不执行代码）"),
         ("launcher", "生成 launch.cmd / launch.sh（正文一行 sa app run <session>）"),
         ("clean-cache", "删除 __cache__/<app_id>/（有活实例或重解析点时拒绝）"),
+        ("build", "执行 build.command，产物落 __cache__/<app_id>/（需 build capability）"),
+        (
+            "publish",
+            "把 publish=true 的产物提升为 session 根页受管 File（需 publish capability）",
+        ),
     ):
         _leaf = app_sub.add_parser(_action, help=_help)
         _leaf.add_argument("session", help="session 目录或 session_id")
@@ -3665,6 +3938,28 @@ def build_parser() -> argparse.ArgumentParser:
         if _action == "stop":
             _leaf.add_argument(
                 "--timeout", type=float, default=5.0, help="优雅终止等待秒数（超时后强杀）"
+            )
+        if _action == "build":
+            _leaf.add_argument(
+                "--allow-exec",
+                action="store_true",
+                help="确认执行 __src__ 构建代码并记录代码摘要（不自动加）",
+            )
+            _leaf.add_argument(
+                "--clean",
+                action="store_true",
+                help="先清声明的构建产物、run.log 与 pycache/（trust/runtime 等保留）",
+            )
+        if _action == "publish":
+            _leaf.add_argument(
+                "--allow-exec",
+                action="store_true",
+                help="确认执行 __src__ 代码并记录代码摘要（不自动加）",
+            )
+            _leaf.add_argument(
+                "--dry-run",
+                action="store_true",
+                help="只算分类与目标名，不写盘（不执行代码，免 --allow-exec）",
             )
         _leaf.set_defaults(func=cmd_app)
 

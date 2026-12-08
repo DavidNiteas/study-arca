@@ -368,6 +368,22 @@ class LauncherCliTests(CliTestCase):
         self.assertEqual(self.single_json(err)["reason"], "instance_running")
 
 
+class CacheGuardTests(CliTestCase):
+    """P3-1：缓存重解析点守卫必须早于 trust 写盘（run/start/build/publish 共享）。"""
+
+    def test_run_refuses_when_cache_is_junction_and_writes_nothing(self):
+        outside = self.app.root.parent / "outside-cache"
+        outside.mkdir()
+        try:
+            os.symlink(outside, self.app.root / "__cache__", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("当前环境不能创建目录符号链接")
+        code, _out, err = self.run_cli(self.app_argv("run", "--allow-exec", "--json"))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.single_json(err)["reason"], "reparse_point")
+        self.assertEqual(list(outside.iterdir()), [], "trust.json 不得写穿到外部目标")
+
+
 class CleanCacheTests(CliTestCase):
     def test_clean_cache_removes_only_app_cache(self):
         self.assertEqual(self.run_cli(self.app_argv("run", "--allow-exec"))[0], 0)
