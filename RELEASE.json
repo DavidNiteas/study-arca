@@ -2,7 +2,7 @@
   "schema": "sa.release/2",
   "product": "study-arca",
   "version": "1.6.0",
-  "generated_at": "2026-12-08T12:08:01+08:00",
+  "generated_at": "2026-12-08T12:08:45+08:00",
   "development": {
     "repository": "study-arca-dev",
     "branch": "dev-niteas/main",
@@ -11,7 +11,7 @@
   "product_state": {
     "repository": "study-arca",
     "branch": "dev-niteas/main",
-    "commit": "8287b76c11b37f8950a28c5a6622c7e9a20e39c6"
+    "commit": "2561f83f6a2caa6d5dbd7164b363ec880d9e7c80"
   },
   "tree_sha256": "a29772c282e631f66fdb5b41c1de02a55b7a60ab8fcf79728f8599fc882f3845",
   "files": {
