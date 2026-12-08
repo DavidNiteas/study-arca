@@ -43,6 +43,11 @@ RUNNER_REL = f"{HOOKS_REL}/{RUNNER_NAME}"
 HOOK_NAME = "pre-commit"
 RUNNER_SCHEMA = "sa.hook-runner/1"
 RUNNER_MODULE = "study_arca.hooks.pre_commit"
+#: **测试进程专用**旁路：只由测试夹具设置（产品测试 conftest），值为 "1" 时
+#: `ensure_project_git` 的提交走 `git commit --no-verify`，省掉每次建项目都要拉起
+#: sh + Python hook 子进程（实测 new_project 1.6s → 0.8s）。生产路径不读该变量
+#: （用户环境不设置它，行为与之前完全一致）；hook 本身仍由 test_hook 等用例单独验证。
+TEST_NO_HOOKS_ENV = "SA_TEST_NO_HOOKS"
 #: 对象区受管忽略规则（`local` 模式忽略；LFS 模式下由 `remove_gitignore_rule` 移出）。
 GITIGNORE_OBJECTS_RULE = "**/__files__/objects/"
 #: git-lfs 自带的转发 hook（`lfs-swap`/`lfs-dedup` 下会被装进 core.hooksPath）：
@@ -659,15 +664,23 @@ def ensure_hooks(project_root: Path | str) -> dict[str, Any]:
 
 
 def _commit(root: Path, message: str) -> None:
-    """提交；缺省身份时用 `-c user.name/email` 兜底（保证基线一定落地）。"""
+    """提交；缺省身份时用 `-c user.name/email` 兜底（保证基线一定落地）。
 
-    result = _git(root, "commit", "-q", "-m", message, check=False)
+    测试旁路（``SA_TEST_NO_HOOKS=1``，只由测试 conftest 设置）：走 ``--no-verify``
+    跳过 pre-commit 子进程；生产环境不设该变量，行为不变（hook 照常执行）。
+    """
+
+    hooks_bypassed = (os.environ.get(TEST_NO_HOOKS_ENV) or "").strip() == "1"
+    commit_args = ["commit", "-q", "-m", message]
+    if hooks_bypassed:
+        commit_args.insert(1, "--no-verify")
+    result = _git(root, *commit_args, check=False)
     if result.returncode == 0:
         return
     import subprocess as _sp
 
     fallback = _sp.run(
-        ["git", *_FALLBACK_IDENTITY, "-C", str(root), "commit", "-q", "-m", message],
+        ["git", *_FALLBACK_IDENTITY, "-C", str(root), *commit_args],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -752,6 +765,7 @@ __all__ = [
     "HOOK_NAME",
     "LFS_HOOK_EXCLUDES",
     "RUNNER_NAME",
+    "TEST_NO_HOOKS_ENV",
     "VersionControlError",
     "ensure_gitattributes",
     "ensure_gitattributes_rule",
