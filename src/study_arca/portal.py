@@ -71,6 +71,7 @@ from typing import Any, Callable, Mapping
 from arca_wiki import fsops as wiki_fsops
 from arca_wiki.adapters.filesystem import layout as wiki_layout
 from arca_wiki.adapters.filesystem.layout import FILES_DIR, OBJECTS_DIR_NAME
+from arca_wiki.adapters.filesystem.objects import is_lfs_pointer
 from arca_wiki.core.content.file import STORAGE_OBJECTS
 
 from . import citation, commit_reader, refs, render
@@ -686,6 +687,21 @@ def _source_is_safe(source: Path, root: Path) -> bool:
     return True
 
 
+#: 判 LFS 指针只读开头这么多字节（规范指针 ≤ 1 KiB；前缀判读不需要整份）
+_POINTER_HEAD_BYTES = 1024
+
+
+def _is_lfs_pointer_file(path: Path) -> bool:
+    """工作树对象是否落在**未拉取的 LFS 指针**上（只读文件头，不读 `.git/lfs`）。"""
+
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(_POINTER_HEAD_BYTES)
+    except OSError:
+        return False
+    return is_lfs_pointer(head)
+
+
 def _match_manifest_file(records: list[Any], src: str, page_rel: str) -> Any:
     """把正文图片 `src`（相对所在页目录）解析到该页 manifest 条目。"""
 
@@ -881,6 +897,16 @@ class _PortalAssets:
                 source=raw,
             )
             return "missing", record, record.sha256, record.filename
+        if _is_lfs_pointer_file(source):
+            # 未拉取的 LFS 指针：按缺失占位处理，但 reason 与 object_missing 区分（可恢复）
+            self._record_missing(
+                sha=record.sha256,
+                filename=record.filename,
+                reason="not_fetched",
+                ref_id=f"part:{part}",
+                source=raw,
+            )
+            return "missing", record, record.sha256, record.filename
         self._register_asset(record, source, source_root, f"part:{part}")
         return "asset", record, record.sha256, record.filename
 
@@ -909,6 +935,15 @@ class _PortalAssets:
                 sha=record.sha256,
                 filename=record.filename,
                 reason="object_missing",
+                ref_id=ref_id,
+                source=sha,
+            )
+            return "missing"
+        if _is_lfs_pointer_file(source):
+            self._record_missing(
+                sha=record.sha256,
+                filename=record.filename,
+                reason="not_fetched",
                 ref_id=ref_id,
                 source=sha,
             )

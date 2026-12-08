@@ -3,10 +3,11 @@
 四段检查（不替代 hook，而是 hook 之外的兜底）：
 
 1. 已跟踪文件中的 blob（同一 `blob_policy` 分类器）；
-2. `__files__/objects/` 是否被 git 跟踪（对象区永不进 git）；
+2. `__files__/objects/` 是否被 git 跟踪——**LFS 指针允许**（计入 `objects_tracked_pointers`），
+   **真实字节被跟踪才 error**（blob-transport B1）；
 3. 未注册的超阈值文本（`large_text` 注册表）；
 4. 每个 objects 条目的对象是否存在且 sha 匹配——**复用 wiki 的 integrity 结果**，
-   不在 arca 侧重复实现判定。
+   不在 arca 侧重复实现判定；未拉取的 LFS 指针（`not_fetched`）单列，不算 error。
 
 退出码：`status == "error"`（任一 error）即非 0。
 """
@@ -69,15 +70,30 @@ def _index_bytes(root: Path, sha: str) -> bytes | None:
 
 def _inspect_tracked(
     root: Path, registry: dict[str, str], threshold: int
-) -> tuple[list[dict], list[str], list[dict], int]:
+) -> tuple[list[dict], list[str], list[str], list[dict], int]:
+    """扫已跟踪路径：blob / objects（真实字节 vs LFS 指针）/ 未注册大文本。
+
+    `objects_tracked`：受跟踪且**内容是真实字节**的对象路径 → error（对象区永不进 git）；
+    `objects_tracked_pointers`：受跟踪但内容为 LFS 指针 → 允许（blob-transport 模式下的正常形态）。
+    """
+
+    from arca_wiki.adapters.filesystem.objects import is_lfs_pointer
+
     entries = _index_entries(root)
     tracked_blobs: list[dict] = []
     objects_tracked: list[str] = []
+    objects_tracked_pointers: list[str] = []
     unregistered: list[dict] = []
     checked = 0
     for path in _tracked(root):
         if is_objects_path(path):
-            objects_tracked.append(path)
+            mode_sha = entries.get(path)
+            data = _index_bytes(root, mode_sha[1]) if mode_sha is not None else None
+            if data is not None and is_lfs_pointer(data):
+                objects_tracked_pointers.append(path)
+            else:
+                # gitlink / 取不到内容的也按「受跟踪对象」报错（无法证明是指针）
+                objects_tracked.append(path)
             continue
         mode_sha = entries.get(path)
         if mode_sha is None:
@@ -108,7 +124,7 @@ def _inspect_tracked(
                         "sha256": digest,
                     }
                 )
-    return tracked_blobs, objects_tracked, unregistered, checked
+    return tracked_blobs, objects_tracked, objects_tracked_pointers, unregistered, checked
 
 
 def _project_prefixes(project_id: str) -> tuple[str, str]:
@@ -126,6 +142,8 @@ def _inspect_objects(project_root: Path, *, deep: bool) -> tuple[dict, list[str]
             "entries": 0,
             "missing": [],
             "mismatch": [],
+            "history_only": [],
+            "not_fetched": [],
         }, []
     try:
         project = refs.resolve_project(str(project_root))
@@ -137,6 +155,8 @@ def _inspect_objects(project_root: Path, *, deep: bool) -> tuple[dict, list[str]
             "entries": 0,
             "missing": [],
             "mismatch": [],
+            "history_only": [],
+            "not_fetched": [],
         }, [f"无法解析项目：{exc}"]
     try:
         result = _substrate.load_space_result(
@@ -150,6 +170,8 @@ def _inspect_objects(project_root: Path, *, deep: bool) -> tuple[dict, list[str]
             "entries": 0,
             "missing": [],
             "mismatch": [],
+            "history_only": [],
+            "not_fetched": [],
         }, [f"Space 模型不可用：{exc}"]
     errors = [f"{item.code}: {item.message}" for item in result.errors]
     payload = result.integrity or {}
@@ -165,6 +187,7 @@ def _inspect_objects(project_root: Path, *, deep: bool) -> tuple[dict, list[str]
     mismatch: list[dict] = []
     broken_pages: list[str] = []
     history_only: list[dict] = []
+    not_fetched: list[dict] = []
     for page in pages:
         if page.get("state") == "broken":
             broken_pages.append(str(page.get("page_id") or page.get("path")))
@@ -176,10 +199,14 @@ def _inspect_objects(project_root: Path, *, deep: bool) -> tuple[dict, list[str]
                 mismatch.append(record)
         for item in page.get("history_only") or []:
             history_only.append({"page": page.get("page_id"), **item})
+        for item in page.get("not_fetched") or []:
+            not_fetched.append({"page": page.get("page_id"), **item})
     if broken_pages:
         state = "broken"
     elif history_only:
         state = "history-only"
+    elif not_fetched:
+        state = "not_fetched"
     elif pages:
         state = "complete"
     else:
@@ -192,8 +219,14 @@ def _inspect_objects(project_root: Path, *, deep: bool) -> tuple[dict, list[str]
         "missing": missing,
         "mismatch": mismatch,
         "history_only": history_only,
+        "not_fetched": not_fetched,
         "reference_only": int(payload.get("reference_only") or 0),
     }
+    if not_fetched:
+        section["hint"] = (
+            f"检测到 {len(not_fetched)} 个未拉取的 LFS 指针对象：在工作区执行 `git lfs pull` "
+            "拉取真实字节后重试（这不是损坏）"
+        )
     return section, errors
 
 
@@ -244,7 +277,12 @@ def inspect_version_chain(
         "project_root": str(root),
         "status": "ok",
         "errors": errors,
-        "tracked": {"files": 0, "blobs": [], "objects_tracked": []},
+        "tracked": {
+            "files": 0,
+            "blobs": [],
+            "objects_tracked": [],
+            "objects_tracked_pointers": [],
+        },
         "derived": {"tracked": []},
         "large_text": {"threshold": blob_policy.DEFAULT_LARGE_TEXT_THRESHOLD, "unregistered": []},
         "objects": {
@@ -253,6 +291,8 @@ def inspect_version_chain(
             "entries": 0,
             "missing": [],
             "mismatch": [],
+            "history_only": [],
+            "not_fetched": [],
         },
     }
     if not (root / ".git").exists():
@@ -268,13 +308,18 @@ def inspect_version_chain(
     except large_text.LargeTextError as exc:
         errors.append(f"large-text 注册表不可读：{exc}")
         registry = {}
-    tracked_blobs, objects_tracked, unregistered, checked = _inspect_tracked(
-        root, registry, threshold
-    )
+    (
+        tracked_blobs,
+        objects_tracked,
+        objects_tracked_pointers,
+        unregistered,
+        checked,
+    ) = _inspect_tracked(root, registry, threshold)
     payload["tracked"] = {
         "files": checked,
         "blobs": tracked_blobs,
         "objects_tracked": objects_tracked,
+        "objects_tracked_pointers": objects_tracked_pointers,
     }
     payload["large_text"]["unregistered"] = unregistered
     derived_tracked = [
@@ -287,7 +332,7 @@ def inspect_version_chain(
             f"已跟踪 blob：{item['path']}（{item['reason']}，{item['size']} bytes）"
         )
     for path in objects_tracked:
-        errors.append(f"__files__/objects/ 被 git 跟踪：{path}")
+        errors.append(f"__files__/objects/ 被 git 跟踪（真实字节）：{path}")
     for path in derived_tracked:
         errors.append(f"__cache__/__temp__ 被 git 跟踪：{path}")
     for item in unregistered:
@@ -321,7 +366,8 @@ def report_lines(payload: dict[str, Any]) -> list[str]:
     lines = [
         f"== 版本链验证 · {payload['status']} ==",
         f"  已跟踪文件 {tracked['files']}；tracked blobs {len(tracked['blobs'])}；"
-        f"objects 被跟踪 {len(tracked['objects_tracked'])}；"
+        f"objects 被跟踪 {len(tracked['objects_tracked'])}"
+        f"（LFS 指针 {len(tracked.get('objects_tracked_pointers') or [])}）；"
         f"cache/temp 被跟踪 {len(derived['tracked'])}；"
         f"未注册 large-text {len(large['unregistered'])}",
         f"  对象完整性 {objects.get('state')}（pages {objects.get('pages')} / "
@@ -330,7 +376,9 @@ def report_lines(payload: dict[str, Any]) -> list[str]:
     for item in tracked["blobs"]:
         lines.append(f"  ✗ blob {item['path']} [{item['reason']}] {item['size']}B")
     for path in tracked["objects_tracked"]:
-        lines.append(f"  ✗ objects 被 git 跟踪：{path}")
+        lines.append(f"  ✗ objects 被 git 跟踪（真实字节）：{path}")
+    for path in tracked.get("objects_tracked_pointers") or []:
+        lines.append(f"  · objects 受跟踪 LFS 指针（允许）：{path}")
     for path in derived["tracked"]:
         lines.append(f"  ✗ __cache__/__temp__ 被 git 跟踪：{path}")
     for item in large["unregistered"]:
@@ -343,6 +391,13 @@ def report_lines(payload: dict[str, Any]) -> list[str]:
         lines.append(f"  ✗ 对象缺失 {item.get('path')}")
     for item in objects.get("mismatch") or []:
         lines.append(f"  ✗ 对象不符 {item.get('path')} [{item.get('reason')}]")
+    for item in objects.get("not_fetched") or []:
+        lines.append(
+            f"  ~ 对象未拉取（LFS 指针）{item.get('path')} "
+            f"（page {item.get('page')}, file {item.get('file_id')}）"
+        )
+    if objects.get("hint"):
+        lines.append(f"  WARN {objects['hint']}")
     normalization = payload.get("text_normalization") or {}
     for warning in normalization.get("warnings") or []:
         lines.append(f"  WARN {warning}")

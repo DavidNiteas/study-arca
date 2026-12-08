@@ -33,6 +33,12 @@ from study_arca.entity.page import attach_file
 PNG_A = b"\x89PNG\r\n\x1a\n" + bytes(range(48))
 PNG_B = b"\x89PNG\r\n\x1a\n" + bytes(range(48, 96))
 
+LFS_POINTER = (
+    b"version https://git-lfs.github.com/spec/v1\n"
+    b"oid sha256:" + b"a" * 64 + b"\n"
+    b"size 123\n"
+)
+
 
 def read_portal_json(session) -> dict:
     path = portal.portal_dir(session) / "data" / "portal.json"
@@ -99,6 +105,44 @@ class BodyImageCopyTests(PortalV2Base):
         materials = {item["filename"]: item for item in data["materials"]}
         self.assertTrue(materials["pic.png"]["copied"])
         self.assertFalse(materials["other.png"]["copied"])
+
+    def test_pointer_object_degrades_not_fetched_and_strict_fails(self):
+        """blob-transport B1：对象是未拉取的 LFS 指针 → 缺失占位 reason=not_fetched。"""
+
+        blob = attach_file(self.session, self.source("pic.png", PNG_A))
+        page_mod.write_body(
+            self.session,
+            "图：\n\n![示意图](__files__/pic.png)",
+            part="body",
+        )
+        sha = blob["sha256"]
+        self.object_path(sha).write_bytes(LFS_POINTER)
+
+        report = portal.build_portal(self.session)
+        self.assertEqual(report["status"], "warn")
+        self.assertEqual(report["asset_count"], 0)
+        data = read_portal_json(self.session)
+        self.assertEqual(len(data["missing_objects"]), 1)
+        missing = data["missing_objects"][0]
+        self.assertEqual(missing["sha256"], sha)
+        self.assertEqual(missing["reason"], "not_fetched")
+        self.assertIn("part:body", missing["referenced_by"])
+        html = read_part_html(self.session, "body")
+        self.assertIn("图片缺失", html)
+
+        from study_arca import cli
+
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
+            io.StringIO()
+        ):
+            strict_rc = cli.main(
+                ["view", "portal", "build", str(self.session.root), "--strict", "--json"]
+            )
+            plain_rc = cli.main(
+                ["view", "portal", "build", str(self.session.root), "--json"]
+            )
+        self.assertEqual(strict_rc, 1)
+        self.assertEqual(plain_rc, 0)
 
     def test_parts_pages_do_not_carry_network_or_citations(self):
         self.init_network()

@@ -81,8 +81,8 @@ def load_space_result(
         路径都从这里走，所以「首次 verify 全量建目录、之后 stat 命中」对用户是自动的；
         目录内容不变时 `write_catalog` 不落盘，暖目录上的只读扫描仍然不改任何字节。
 
-        `integrity=True`：额外产出完整性判定（`complete/history-only/broken` 按页汇总 +
-        不完整明细），供 `sa verify` 复用 wiki 的判定，不在 arca 侧重复实现。
+        `integrity=True`：额外产出完整性判定（`complete/history-only/not_fetched/broken` 按页
+        汇总 + 不完整明细），供 `sa verify` 复用 wiki 的判定，不在 arca 侧重复实现。
     """
 
     space = require_space(space)

@@ -287,6 +287,41 @@ class AttachGateTests(SessionWorkspaceTest):
         reloaded, _ = entity_substrate.load_model(space)
         assert reloaded.files[record.file_id].sha256 == record.sha256
 
+    def test_restore_object_heals_lfs_pointer(self):
+        """对象是未拉取的 LFS 指针 → `file restore` 用声明字节写回（自愈）。"""
+
+        payload = b"%PDF-1.7 restore-pointer"
+        receipt = attach_file(self.session, self._source("pointer.pdf", payload))
+        space = self.session.project_ref.space_ref
+        model, _ = entity_substrate.load_model(space)
+        record = model.files[receipt["file_id"]]
+        object_path = (
+            self.session.root
+            / "__files__"
+            / "objects"
+            / record.sha256[:2]
+            / record.sha256[2:4]
+            / record.sha256
+        )
+        pointer = (
+            b"version https://git-lfs.github.com/spec/v1\n"
+            b"oid sha256:" + record.sha256.encode("ascii") + b"\n"
+            b"size " + str(record.size).encode("ascii") + b"\n"
+        )
+        object_path.write_bytes(pointer)
+
+        result = entity_substrate.restore_object(
+            space,
+            page_id=record.owner_page_id,
+            file_id=record.file_id,
+            payload=payload,
+        )
+
+        assert result["sha256"] == record.sha256
+        assert object_path.read_bytes() == payload
+        reloaded, _ = entity_substrate.load_model(space)
+        assert reloaded.files[record.file_id].sha256 == record.sha256
+
     def test_cli_file_restore_uses_manifest_declaration(self):
         from study_arca.cli import main
 

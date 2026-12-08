@@ -343,6 +343,34 @@ def cmd_verify(args) -> int:
     return 0
 
 
+def cmd_blob(args) -> int:
+    """`sa blob status`：按 manifest 统计 blob 四态（present/not_fetched/folded/missing）。
+
+    退出码：有 missing → 1；仅 not_fetched → 0（可恢复，但提示 `git lfs pull`）。
+    """
+
+    from .blob_status import BlobStatusError, inspect_blob_status, report_lines
+
+    raw = args.project
+    target = Path(raw).resolve() if raw else Path.cwd()
+    if raw and not target.exists():
+        raise ProjectError(f"项目目录不存在：{target}")
+    if not (target / PROJECT_RECORD_NAME).is_file():
+        raise ProjectError(
+            f"blob status 需要 v1 项目目录（含 {PROJECT_RECORD_NAME}）：{target}"
+        )
+    try:
+        report = inspect_blob_status(str(target))
+    except BlobStatusError as exc:
+        raise ProjectError(str(exc)) from exc
+    if args.json:
+        _emit(report)
+    else:
+        for line in report_lines(report):
+            print(line, file=sys.stderr)
+    return 1 if report["state"] == "error" or report["counts"]["missing"] else 0
+
+
 def cmd_project(args) -> int:
     """`sa project new|list|index|view|check|coverage`。
 
@@ -3356,6 +3384,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="安装/刷新受管 pre-commit hook（写 .arca/hooks/_runner.json）",
     )
     verify.set_defaults(func=cmd_verify)
+
+    blob = sub.add_parser(
+        "blob",
+        help="blob 分发诊断：status 按 manifest 统计 present/not_fetched/folded/missing",
+    )
+    blob.add_argument("action", choices=["status"])
+    blob.add_argument(
+        "project",
+        nargs="?",
+        default=None,
+        help="项目目录（含 __record__.json；省略则用当前目录）",
+    )
+    blob.add_argument("--json", action="store_true", help="输出单行机器可读 JSON")
+    blob.set_defaults(func=cmd_blob)
 
     file_parser = sub.add_parser(
         "file", help="文件对象维护：restore 从输入字节恢复 Page 自持对象"
