@@ -4,7 +4,8 @@
 
 - `__record__.json`：缺 `blob_transport` → 补 `local`（已有值一律不动，含 `lfs-*`）；
 - `.gitattributes`：确保受管说明行与 `* -text`；`lfs-*` 模式确保对象区 LFS 规则；
-- `.gitignore`：迁到当前受管规则集，移除 layout-v2 之前的旧受管规则（用户行/注释保留）；
+- `.gitignore`：迁到当前受管规则集，移除 layout-v2 之前的旧受管规则（用户行/注释保留；
+  用户注释逐字等于受管说明时会被当受管行回收）；
 - `.arca/hooks`：确保 `pre-commit` / `_runner.json` 就位与 `core.hooksPath` 正确；
   `lfs-*` 模式确保 `.git/info/exclude` 的 git-lfs 转发 hook 规则。
 
@@ -45,6 +46,9 @@ def _read_bytes(path: Path) -> bytes | None:
 
 def ensure(project: Any = None) -> dict[str, Any]:
     """执行受管文件对齐，返回回执。
+
+    边界：`.gitignore` 的用户注释若**逐字等于受管说明**，会被当作受管行回收（无法与
+    模板行区分）；其余用户行/注释保留。
 
     `project` 可以是 `ProjectRef`、项目目录/ID，或 `None`（自 cwd 向上发现）。
     失败（非 git 仓库 / 缺 git / 记录不可读）抛 :class:`version_control.VersionControlError`

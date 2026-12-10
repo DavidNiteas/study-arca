@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -927,8 +928,36 @@ class BlobTransportTests(SessionWorkspaceTest):
         self.assertEqual(report["status"], "fail")
         self.assertIn("file_hardlink_target", report["space"]["detail"])
 
-    # -- P1-2 dedup 项目所在 Space 的核心命令不被 brick ----------------------
+    def test_mixed_space_dedup_verify_lists_other_project_hardlinks(self):
+        """SF-10：verify P1(dedup) 退 0，但 `space_errors` 列出 P2(local) 的硬链接违约。"""
 
+        if not self._can_hardlink(self.project_root):
+            self.skipTest("文件系统不支持硬链接")
+        p1_root = self.project_root
+        self._attach_and_hardlink(p1_root, self._record()["root_page_id"], "p1.pdf")
+        blob_transport.write_mode(p1_root, "lfs-dedup")
+
+        p2_root, p2_page = self._new_project("second", "Second")
+        self._attach_and_hardlink(p2_root, p2_page, "p2.pdf")
+        self.assertEqual(blob_transport.read_mode(p2_root), "local")
+
+        code, payload, err = self._verify_project(p1_root)
+        self.assertEqual(code, 0, err + json.dumps(payload, ensure_ascii=False)[:800])
+        chain = payload["version_chain"]
+        self.assertEqual(chain["status"], "ok", chain["errors"])
+        self.assertTrue(chain["objects"]["hardlinks_allowed"])
+        # 本项目错误为空，P2 的违约只进 space_errors（不降级本项目退出码）
+        self.assertFalse(
+            any("file_hardlink_target" in item for item in chain["errors"]),
+            chain["errors"],
+        )
+        space_errors = chain["objects"].get("space_errors") or []
+        self.assertTrue(space_errors, chain["objects"])
+        self.assertTrue(
+            any("file_hardlink_target" in item for item in space_errors), space_errors
+        )
+
+    # -- P1-2 dedup 项目所在 Space 的核心命令不被 brick ----------------------
     def test_core_commands_work_in_dedup_project_space(self):
         if not self._can_hardlink(self.project_root):
             self.skipTest("文件系统不支持硬链接")
@@ -1168,3 +1197,84 @@ class BlobTransportTests(SessionWorkspaceTest):
         self.assertIn("git lfs pull --force", receipt["warning"])
         self.assertNotIn("共享字节", receipt["next"])
         self.assertNotIn("git lfs pull --force", receipt["next"])
+
+
+class RecordFormatFidelityTests(SessionWorkspaceTest):
+    """SF-8：`write_mode` / `ensure_mode_field` 逐字节保真（缩进/行尾/键序/结尾换行）。"""
+
+    def _record(self) -> dict:
+        return json.loads(
+            (self.project_root / "__record__.json").read_text(encoding="utf-8")
+        )
+
+    def _styles(self, record: dict) -> dict[str, bytes]:
+        compact = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+        spaced = json.dumps(record, ensure_ascii=False, indent=2)
+        tabbed = json.dumps(record, ensure_ascii=False, indent="\t")
+        return {
+            "tab-lf": (tabbed + "\n").encode("utf-8"),
+            "space-crlf": (spaced.replace("\n", "\r\n") + "\r\n").encode("utf-8"),
+            "compact-single-line": compact.encode("utf-8"),
+            "no-trailing-newline": spaced.encode("utf-8"),
+        }
+
+    def _write_raw(self, payload: bytes) -> None:
+        (self.project_root / "__record__.json").write_bytes(payload)
+
+    def _read_raw(self) -> bytes:
+        return (self.project_root / "__record__.json").read_bytes()
+
+    @staticmethod
+    def _common_prefix(before: bytes, after: bytes) -> int:
+        limit = min(len(before), len(after))
+        index = 0
+        while index < limit and before[index] == after[index]:
+            index += 1
+        return index
+
+    def test_write_mode_changes_only_value_token(self):
+        record = self._record()
+        self.assertEqual(record.get("blob_transport"), "local")
+        pattern = re.compile(rb'("blob_transport"\s*:\s*)"local"')
+        for name, payload in self._styles(record).items():
+            with self.subTest(style=name):
+                self._write_raw(payload)
+                self.assertTrue(blob_transport.write_mode(self.project_root, "lfs-swap"))
+                after = self._read_raw()
+                matches = list(pattern.finditer(payload))
+                self.assertEqual(len(matches), 1, name)
+                match = matches[0]
+                expected = (
+                    payload[: match.start()]
+                    + match.group(1)
+                    + b'"lfs-swap"'
+                    + payload[match.end() :]
+                )
+                self.assertEqual(after, expected, name)
+                self.assertEqual(blob_transport.read_mode(self.project_root), "lfs-swap")
+                # 同值再写：零改动
+                self.assertFalse(blob_transport.write_mode(self.project_root, "lfs-swap"))
+                self.assertEqual(self._read_raw(), after)
+
+    def test_ensure_mode_field_inserts_only_new_key(self):
+        record = self._record()
+        record.pop("blob_transport")
+        for name, payload in self._styles(record).items():
+            with self.subTest(style=name):
+                self._write_raw(payload)
+                self.assertTrue(blob_transport.ensure_mode_field(self.project_root))
+                after = self._read_raw()
+                prefix = self._common_prefix(payload, after)
+                # 纯插入：before 被完整保留为 after 的前缀 + 后缀，中间只多出新字段
+                self.assertTrue(after.startswith(payload[:prefix]))
+                self.assertTrue(after.endswith(payload[prefix:]))
+                inserted = after[prefix : len(after) - len(payload[prefix:])]
+                self.assertIn(b'"blob_transport"', inserted)
+                self.assertIn(b'"local"', inserted)
+                self.assertEqual(self._record().get("blob_transport"), "local")
+                # 已有字段再 ensure（即使换 mode）：零改动
+                stable = self._read_raw()
+                self.assertFalse(
+                    blob_transport.ensure_mode_field(self.project_root, mode="lfs-swap")
+                )
+                self.assertEqual(self._read_raw(), stable)

@@ -45,7 +45,7 @@ def make_junction(link: Path, target: Path) -> bool:
         completed = subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(link), str(target)],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         return completed.returncode == 0
     return False

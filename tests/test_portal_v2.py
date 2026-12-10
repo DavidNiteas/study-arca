@@ -549,7 +549,7 @@ class BuildReparseTests(PortalV2Base):
         result = subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(target), str(outside)],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         if result.returncode != 0:
             self.skipTest(f"无法创建 junction：{result.stdout} {result.stderr}")
@@ -581,7 +581,7 @@ class BuildReparseTests(PortalV2Base):
         result = subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(data), str(outside)],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         if result.returncode != 0:
             self.skipTest(f"无法创建 junction：{result.stdout} {result.stderr}")

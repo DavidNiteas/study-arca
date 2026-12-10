@@ -114,22 +114,161 @@ def _mode_of(record: dict[str, Any], root: Path) -> str:
     return value
 
 
-def _write_record(root: Path, record: dict[str, Any]) -> None:
-    """原子写回 `__record__.json`（同目录 tmp + `os.replace`）。"""
+def _read_record_text(root: Path) -> str:
+    """按原字节读 `__record__.json`（`newline=""` 不做换行翻译，保真交给调用方）。"""
 
+    with (root / refs.PROJECT_RECORD_NAME).open(
+        "r", encoding="utf-8", newline=""
+    ) as handle:
+        return handle.read()
+
+
+_JSON_WS = " \t\r\n"
+
+
+def _skip_ws(text: str, index: int) -> int:
+    while index < len(text) and text[index] in _JSON_WS:
+        index += 1
+    return index
+
+
+def _string_end(text: str, index: int) -> int:
+    """`index` 指向开引号；返回闭引号之后的位置（未闭合 → -1）。"""
+
+    index += 1
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == '"':
+            return index + 1
+        index += 1
+    return -1
+
+
+def _value_end(text: str, index: int) -> int:
+    """`index` 指向值首字符；返回该值 token 之后的位置（无法判定 → -1）。"""
+
+    char = text[index]
+    if char == '"':
+        return _string_end(text, index)
+    if char in "{[":
+        depth = 0
+        while index < len(text):
+            char = text[index]
+            if char == '"':
+                index = _string_end(text, index)
+                if index < 0:
+                    return -1
+                continue
+            if char in "{[":
+                depth += 1
+            elif char in "}]":
+                depth -= 1
+                if depth == 0:
+                    return index + 1
+            index += 1
+        return -1
+    # number / true / false / null：读到分隔符为止
+    while index < len(text) and text[index] not in ",}]" and text[index] not in _JSON_WS:
+        index += 1
+    return index
+
+
+def _top_level_field_span(text: str, field: str) -> tuple[int, int] | None:
+    """根对象里 `field` 的**值 token 区间** `(start, end)`。
+
+    重复键取最后一个（与 `json.loads` 口径一致）；不是根对象/解析不了 → `None`。
+    """
+
+    index = _skip_ws(text, 0)
+    if index >= len(text) or text[index] != "{":
+        return None
+    index += 1
+    found: tuple[int, int] | None = None
+    while True:
+        index = _skip_ws(text, index)
+        if index >= len(text) or text[index] in "},":
+            break
+        if text[index] != '"':
+            return found
+        key_end = _string_end(text, index)
+        if key_end < 0:
+            return found
+        raw_key = text[index:key_end]
+        index = _skip_ws(text, key_end)
+        if index >= len(text) or text[index] != ":":
+            return found
+        index = _skip_ws(text, index + 1)
+        if index >= len(text):
+            return found
+        value_end = _value_end(text, index)
+        if value_end < 0:
+            return found
+        try:
+            decoded_key = json.loads(raw_key)
+        except ValueError:
+            decoded_key = None
+        if decoded_key == field:
+            found = (index, value_end)
+        index = _skip_ws(text, value_end)
+        if index < len(text) and text[index] == ",":
+            index += 1
+            continue
+        break
+    return found
+
+
+def _replace_record_value(text: str, field: str, value: str) -> str | None:
+    """把根对象里 `field` 的**值文本**就地替换（其余字节不动；找不到 → `None`）。"""
+
+    span = _top_level_field_span(text, field)
+    if span is None:
+        return None
+    start, end = span
+    return text[:start] + json.dumps(value, ensure_ascii=False) + text[end:]
+
+
+def _reserialize_record(
+    record: dict[str, Any], original: str, field: str, value: str
+) -> str:
+    """极端形态兜底：重新序列化（缩进/行尾按原文，结尾换行原样）。"""
+
+    payload = dict(record)
+    payload[field] = value
+    eol = _eol_for(original)
+    text = json.dumps(payload, ensure_ascii=False, indent=_detect_indent(original))
+    if eol != "\n":
+        text = text.replace("\n", eol)
+    if original.endswith("\n") or original.endswith("\r"):
+        text += eol
+    return text
+
+
+def _write_mode_text(
+    root: Path, mode: str, record: dict[str, Any] | None = None
+) -> bool:
+    """文本级写 `blob_transport`（已有值就地替换，缺字段插入）；返回是否改写。
+
+    格式保真口径与 :func:`ensure_mode_field` 相同：只动目标字段这一个 token，
+    缩进、行尾、键序、转义与结尾换行全部按原文保留。幂等（同值 → `False`）。
+    """
+
+    if record is None:
+        record = _record(root)
+    if record.get(FIELD) == mode:
+        return False
     path = root / refs.PROJECT_RECORD_NAME
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        tmp.write_text(
-            json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+    original = _read_record_text(root)
+    if FIELD in record:
+        payload = _replace_record_value(original, FIELD, mode)
+    else:
+        payload = _insert_record_field(original, FIELD, mode)
+    if payload is None:
+        payload = _reserialize_record(record, original, FIELD, mode)
+    _atomic_write_text(path, payload)
+    return True
 
 
 def read_mode(project: Any) -> str:
@@ -147,12 +286,7 @@ def write_mode(project: Any, mode: str) -> bool:
         raise BlobTransportError(
             f"未知 blob_transport 模式：{mode!r}（允许：{' / '.join(MODES)}）"
         )
-    record = _record(root)
-    if record.get(FIELD) == mode:
-        return False
-    record[FIELD] = mode
-    _write_record(root, record)
-    return True
+    return _write_mode_text(root, mode)
 
 
 def _detect_indent(text: str) -> str:
@@ -241,17 +375,10 @@ def ensure_mode_field(project: Any, *, mode: str = DEFAULT_MODE) -> bool:
     if FIELD in record:
         return False
     path = root / refs.PROJECT_RECORD_NAME
-    with path.open("r", encoding="utf-8", newline="") as handle:
-        original = handle.read()
+    original = _read_record_text(root)
     payload = _insert_record_field(original, FIELD, mode)
     if payload is None:  # 极端形态兜底：重新序列化（缩进/行尾仍按原文）
-        record[FIELD] = mode
-        eol = _eol_for(original)
-        payload = json.dumps(record, ensure_ascii=False, indent=_detect_indent(original))
-        if eol != "\n":
-            payload = payload.replace("\n", eol)
-        if original.endswith("\n"):
-            payload += eol
+        payload = _reserialize_record(record, original, FIELD, mode)
     _atomic_write_text(path, payload)
     return True
 
@@ -881,9 +1008,8 @@ def switch_mode(project: Any, mode: str, *, allow_unsupported: bool = False) -> 
             )
 
         if record.get(FIELD) != mode:
+            record_changed = _write_mode_text(root, mode, record)
             record[FIELD] = mode
-            _write_record(root, record)
-            record_changed = True
         staged_config = _stage_config(
             root,
             {

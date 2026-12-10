@@ -8,9 +8,10 @@
 3. 未注册的超阈值文本（`large_text` 注册表）；
 4. 每个 objects 条目的对象是否存在且 sha 匹配——**复用 wiki 的 integrity 结果**，
    不在 arca 侧重复实现判定；未拉取的 LFS 指针（`not_fetched`）单列，不算 error。
-   `lfs-dedup` 模式下对象与缓存共享字节（CoW 克隆或硬链接，正常形态）：以
-   `allow_hardlinks=True` 校验（仍按 sha）；`lfs-swap` / `local` 保持关闭（`st_nlink>1` 判
-   `file_hardlink_target` 违约）。
+   硬链接放行按**页所属项目**判定（与 `_substrate` 同源的 `hardlinks_criterion`）：
+   `lfs-dedup` 项目的页允许字节共享（CoW 克隆或硬链接，正常形态），`lfs-swap` / `local`
+   仍判 `st_nlink>1` 为 `file_hardlink_target`。混布 Space 里其它项目的违约为进
+   `objects.space_errors`，只作诊断、不降级本项目退出码。
 
 退出码：`status == "error"`（任一 error）即非 0。
 """
@@ -21,13 +22,14 @@ import hashlib
 import os
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import blob_policy, large_text, refs, tempdirs
 from .blob_transport import (
     LFS_MODES,
     TRANSPORT_LFS_DEDUP,
     BlobTransportError,
+    hardlinks_criterion,
     read_mode,
 )
 from .entity import _substrate
@@ -140,13 +142,27 @@ def _project_prefixes(project_id: str) -> tuple[str, str]:
     return project_id, project_id + "/"
 
 
+def _mode_is_dedup(project_root: Path) -> bool:
+    """项目自身是否为 `lfs-dedup`（记录不可读 → False，保守）。"""
+
+    try:
+        return read_mode(project_root) == TRANSPORT_LFS_DEDUP
+    except BlobTransportError:
+        return False
+
+
 def _inspect_objects(
-    project_root: Path, *, deep: bool, allow_hardlinks: bool = False
+    project_root: Path,
+    *,
+    deep: bool,
+    allow_hardlinks: bool | Callable[[str], bool] | None = None,
 ) -> tuple[dict, list[Any], list[Any]]:
     """复用 wiki integrity：按 Page 过滤到本项目，汇总对象缺失/损坏。
 
-    `allow_hardlinks`：`lfs-dedup` 项目传 True（CoW/硬链接字节共享是正常工作形态，不判违约）；
-    `local` / `lfs-swap` 保持 False（`st_nlink>1` 判 `file_hardlink_target`）。
+    `allow_hardlinks`：**按页判据**（`page_rel -> bool`，与 `_substrate` 同源）。缺省
+    （`None`）→ 用 `blob_transport.hardlinks_criterion` 判每个页所属项目的模式：混布
+    Space 里各项目各自判定。这样本项目的 `lfs-dedup` 不会把**其它 local 项目**的
+    `st_nlink>1` 一起放行——它们只进 `space_errors`，不降级本项目退出码。
 
     返回 `(objects_section, project_errors, space_errors)`：结构错误按**目标项目**收敛，
     其它项目/不可归属的错误进 `space_errors`，不参与本项目退出码。
@@ -172,6 +188,13 @@ def _inspect_objects(
             [],
             [f"无法解析项目：{exc}"],
         )
+    if allow_hardlinks is None:
+        allow_hardlinks = hardlinks_criterion(project.space_ref)
+    own_allowed = (
+        allow_hardlinks
+        if isinstance(allow_hardlinks, bool)
+        else _mode_is_dedup(project_root)
+    )
     try:
         result = _substrate.load_space_result(
             project.space_ref,
@@ -237,7 +260,7 @@ def _inspect_objects(
         "history_only": history_only,
         "not_fetched": not_fetched,
         "reference_only": int(payload.get("reference_only") or 0),
-        "hardlinks_allowed": bool(allow_hardlinks),
+        "hardlinks_allowed": bool(own_allowed),
     }
     if space_errors:
         section["space_errors"] = [
@@ -379,7 +402,6 @@ def inspect_version_chain(
     objects, project_object_errors, _space_object_errors = _inspect_objects(
         root,
         deep=deep,
-        allow_hardlinks=payload.get("blob_transport") == TRANSPORT_LFS_DEDUP,
     )
     payload["objects"] = objects
     errors.extend(

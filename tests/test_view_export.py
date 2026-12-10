@@ -131,7 +131,7 @@ class ExportObjectAreaTests(ViewExportBase):
         ignored = subprocess.run(
             ["git", "-C", str(self.project_root), "check-ignore", "-q", receipt["object_path"]],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(ignored.returncode, 0, "对象区应被 .gitignore 忽略")
         # 对象文件本身确实存在（不是「不存在所以干净」）
@@ -204,7 +204,7 @@ class ExportOutPathTests(ViewExportBase):
         foreign = self.root / "foreign-repo"
         foreign.mkdir()
         result = subprocess.run(
-            ["git", "-C", str(foreign), "init"], capture_output=True, text=True
+            ["git", "-C", str(foreign), "init"], capture_output=True, text=True, encoding="utf-8", errors="replace"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         before = self.manifest_path().read_bytes()
@@ -222,7 +222,7 @@ class ExportOutPathTests(ViewExportBase):
         status = subprocess.run(
             ["git", "-C", str(foreign), "status", "--porcelain", "-uall"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         ).stdout
         self.assertEqual(status.strip(), "")
 
@@ -311,7 +311,7 @@ class ExportOutPathTests(ViewExportBase):
             subprocess.run(
                 ["git", "-C", str(foreign), "status", "--porcelain", "-uall"],
                 capture_output=True,
-                text=True,
+                text=True, encoding="utf-8", errors="replace",
             ).stdout.strip(),
             "",
         )
@@ -334,14 +334,14 @@ class ExportOutPathTests(ViewExportBase):
         status = subprocess.run(
             ["git", "-C", str(foreign), "status", "--porcelain", "-uall"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         ).stdout
         self.assertEqual(status.strip(), "")
         self.assertEqual(
             subprocess.run(
                 ["git", "-C", str(foreign), "ls-files"],
                 capture_output=True,
-                text=True,
+                text=True, encoding="utf-8", errors="replace",
             ).stdout.strip(),
             "tracked.svg",
         )

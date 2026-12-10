@@ -97,7 +97,7 @@ class LauncherTests(unittest.TestCase):
         completed = subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         if completed.returncode != 0:
             self.skipTest(f"当前环境不能创建 junction：{completed.stderr.strip()}")

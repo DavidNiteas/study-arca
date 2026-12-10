@@ -133,7 +133,7 @@ class ProgramTests(unittest.TestCase):
             cwd=program,
             check=True,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         ).stdout.strip()
         subprocess.run(
             ["git", "update-index", "--add", "--cacheinfo", f"160000,{commit},nodes/orphan"],

@@ -138,7 +138,7 @@ class PublishWorkspace(NarrativeWorkspaceTest):
         return subprocess.run(
             ["git", "-C", str(self.project_root), *argv],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
 
     def snapshot(self) -> dict:

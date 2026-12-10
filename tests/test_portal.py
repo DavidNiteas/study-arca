@@ -486,7 +486,7 @@ class JunctionCleanTests(PortalBaseTest):
         result = subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(target), str(outside)],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         if result.returncode != 0:
             shutil.rmtree(outside, ignore_errors=True)
