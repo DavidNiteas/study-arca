@@ -151,17 +151,22 @@ def _inspect_objects(
 ) -> tuple[dict, list[Any], list[Any]]:
     """复用 wiki integrity：按 Page 过滤到本项目，汇总对象缺失/损坏。
 
-    `allow_hardlinks`：**按页判据**（`page_rel -> bool`，与 `_substrate` 同源）。缺省
-    （`None`）→ 用 `blob_transport.hardlinks_criterion` 判每个页所属项目的模式：混布
-    Space 里各项目各自判定。这样本项目的 `lfs-dedup` 不会把**其它 local 项目**的
-    `st_nlink>1` 一起放行——它们只进 `space_errors`，不降级本项目退出码。
+    `allow_hardlinks`：**按页判据**（`page_rel -> bool`），语义与
+    `blob_transport.page_allows_hardlinks` 完全一致——对每一页读**该页所属项目**的
+    `__record__.json` 模式（`page_allows_hardlinks` 内部就是「定位页所属项目根 →
+    `project_allows_hardlinks`」）。缺省（`None`）→ 用
+    `blob_transport.hardlinks_criterion`（即 `page_allows_hardlinks` 的回调形态）：混布
+    Space 里各项目各自判定，本项目的 `lfs-dedup` 不会把**其它 local 项目**的 `st_nlink>1`
+    一起放行——它们只进 `space_errors`，不降级本项目退出码。
 
-    `hardlinks_allowed`（本项目自身是否放行字节共享）**与判据同源**：
+    `hardlinks_allowed`（**本项目自身**是否放行字节共享）与按页判据每页求值的构件同源，
+    都落到 `blob_transport.project_allows_hardlinks`：
 
-    - 显式布尔 = 调用方对**全部页**放行/拒绝，直接沿用；
+    - 显式布尔 = 调用方对**全部页**放行/拒绝，直接沿用（不再看项目记录）；
     - 否则（`None` 或 callable）→ 对本项目根求 `blob_transport.project_allows_hardlinks`
-      ——正是按页判据 `page_allows_hardlinks` 用的同一个构件（SF-14：以前这里另走
-      `_mode_is_dedup`，与判据非同一函数；现在两者只差「按页定位项目根」这一步）。
+      ——正是 `page_allows_hardlinks` 在定位到页所属项目后用的同一个函数（SF-14：以前这里
+      另走 `_mode_is_dedup`，与判据非同一函数；现在两者只差「按页定位项目根」这一步）。
+      即：**收到 callable 时按页判定；本项目自身的 `hardlinks_allowed` 始终按项目模式求值**。
 
     返回 `(objects_section, project_errors, space_errors)`：结构错误按**目标项目**收敛，
     其它项目/不可归属的错误进 `space_errors`，不参与本项目退出码。

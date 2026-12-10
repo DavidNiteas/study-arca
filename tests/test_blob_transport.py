@@ -1426,3 +1426,37 @@ class RecordFormatFidelityTests(SessionWorkspaceTest):
         self.assertTrue(
             (self.project_root / "__record__.json").read_bytes().startswith(b"\xef\xbb\xbf")
         )
+
+
+class RootObjectCloseTests(unittest.TestCase):
+    """SF-18：`_root_object_close` 严格闭合——根 `}` 之后只允许 JSON 空白。
+
+    以前对「合法对象 + 尾部垃圾」直接返回首个 `}`（调用点都在 `json.loads` 之后，属隐性
+    前提）。现在闭合后出现任何非空白即返回 `None`，文本级插入随之回退重序列化。
+    """
+
+    def test_trailing_garbage_returns_none(self):
+        for text in (
+            '{"a":1}x',
+            '{"a":1} {"b":2}',
+            '{"a":1} x ',
+            '{"a":1},{"b":2}',
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(blob_transport._root_object_close(text))
+
+    def test_trailing_whitespace_is_accepted(self):
+        # 闭合 `}` 的下标（0-based）；尾随空白/换行不影响定位
+        self.assertEqual(blob_transport._root_object_close('{"a":1}  \n'), 6)
+        self.assertEqual(blob_transport._root_object_close('{"a":1}\r\n'), 6)
+        self.assertEqual(blob_transport._root_object_close('{"a": {"b": 2}}'), 14)
+        # 字符串里的 `}` / 嵌套闭合不算根闭合
+        self.assertEqual(blob_transport._root_object_close('{"note": "}", "b": 2}'), 20)
+
+    def test_insert_field_returns_none_on_trailing_garbage(self):
+        # 明确行为：不崩、返回 None（上层回退重序列化），绝不产出坏 JSON
+        self.assertIsNone(blob_transport._insert_record_field('{"a":1}x', "f", "v"))
+        # 合法 + 尾随空白：正常文本级插入，结果仍是合法 JSON
+        inserted = blob_transport._insert_record_field('{"a":1}  \n', "f", "v")
+        self.assertEqual(inserted, '{"a":1,"f":"v"}  \n')
+        self.assertEqual(json.loads(inserted), {"a": 1, "f": "v"})

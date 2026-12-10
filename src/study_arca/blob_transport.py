@@ -226,12 +226,18 @@ def _top_level_field_span(text: str, field: str) -> tuple[int, int] | None:
 
 
 def _root_object_close(text: str) -> int | None:
-    """根对象闭合 `}` 的下标（不是单个根对象 / 扫描不出来 → `None`）。
+    """根对象闭合 `}` 的下标（不是单个根对象 / 闭合后还有非空白 / 扫描不出来 → `None`）。
 
     **与 :func:`_top_level_field_span` 同源扫描**：跳过字符串（`_string_end`）与嵌套
     （`_value_end` 对 `{`/`[` 做配平），所以字符串值里的 `}`、嵌套对象的 `}` 都不会被
     误认成根闭合。比 `text.rfind("}")` 更严：后者只在「最后一个是根闭合」这一合法 JSON
     的巧合下成立，对尾部垃圾/多对象文本会静默定位错。
+
+    **严格闭合（SF-18）**：闭合之后**只允许 JSON 空白**（空格 / tab / CR / LF）。出现
+    任何非空白字符（`{"a":1}x`、`{"a":1}{"b":2}` 等）即返回 `None`——调用方按「无法定位」
+    处理（:func:`_insert_record_field` 返回 `None`，上层回退重序列化）。此前对「合法对象 +
+    尾部垃圾」直接返回首个 `}` 是隐性前提（调用点都在 `json.loads` 之后）；现在把这条前提
+    变成显式判定，文本级改写永远不会在「整份文本不是单个根对象」时落地。
     """
 
     index = _skip_ws(text, 0)
@@ -239,6 +245,8 @@ def _root_object_close(text: str) -> int | None:
         return None
     end = _value_end(text, index)
     if end < 0:
+        return None
+    if _skip_ws(text, end) != len(text):
         return None
     return end - 1
 
@@ -337,6 +345,8 @@ def _insert_record_field(text: str, field: str, value: str) -> str | None:
 
     **前提**：`text` 是单个根 JSON 对象（`json.loads` 能解析）——根闭合由
     :func:`_root_object_close` 同源扫描定位（跳过字符串/嵌套，不靠 `rfind`）。
+    SF-18 起该定位是**严格**的：根 `}` 之后出现任何非空白（尾部垃圾/第二个值）都会让
+    :func:`_root_object_close` 返回 `None`，本函数随之返回 `None`，由上层回退重序列化。
 
     只改「新增字段」这一处：已有键值/转义（`\\uXXXX`）、键序、结尾换行与行尾全部原样
     保留，新字段插在闭合 `}` 前的空白之前。两种排版按**根闭合之前的前缀**判定：
