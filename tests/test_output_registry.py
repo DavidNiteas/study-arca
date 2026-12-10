@@ -3,6 +3,7 @@
 import json
 import tempfile
 import unittest
+from pathlib import Path
 
 from study_arca.cycle import apply_records, capture
 from study_arca.output_registry import apply_records as apply_outputs
@@ -227,6 +228,72 @@ class OutputRegistryTests(unittest.TestCase):
         bad = dict(self.output, plan="a-bad-plan")
         with self.assertRaisesRegex(ProjectError, "snapshot"):
             apply_outputs(self.p, bad)
+
+
+class BomRecordOutputRegistryTests(unittest.TestCase):
+    """SF-16 / P3-2：带 BOM 的 v1 `__record__.json` 不再让输出登记链失效。
+
+    旧口径按纯 `utf-8` 读：`json.loads` 撞到前导 `\\ufeff` 直接抛
+    `JSONDecodeError: Unexpected UTF-8 BOM`；即便被吞成 `{}`，`_workspace_kind` 也会把
+    v1 项目误判成 `research`、`_workspace_id` 退成空串。现在与 `refs._read_json` 同口径
+    （`utf-8-sig`），身份/落点/校验全部不变。
+    """
+
+    PROJECT_ID = "p-20261210-bom"
+
+    def _v1_project(self) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        project = Path(tmp.name) / self.PROJECT_ID
+        project.mkdir()
+        (project / "__record__.json").write_text(
+            json.dumps(
+                {
+                    "schema": "sa.project/1",
+                    "project_id": self.PROJECT_ID,
+                    "root_page_id": "pg-1",
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return project
+
+    def test_bom_record_keeps_workspace_identity(self):
+        from study_arca import output_registry as registry_mod
+        from study_arca.output_registry import registry_path
+
+        project = self._v1_project()
+        expected_path = registry_path(project)
+        self.assertEqual(expected_path, project / "__files__" / "outputs" / "registry.json")
+
+        record_path = project / "__record__.json"
+        record_path.write_bytes(b"\xef\xbb\xbf" + record_path.read_bytes())
+
+        # 记录本身仍可读（与 refs 同口径）；身份不再掉成 research / 空 id
+        self.assertEqual(registry_mod._record(project)["project_id"], self.PROJECT_ID)
+        self.assertEqual(registry_mod._workspace_kind(project), "v1")
+        self.assertEqual(registry_mod._workspace_id(project), self.PROJECT_ID)
+        self.assertEqual(registry_path(project), expected_path)
+
+        # 公共链路可用：init + load + validate 全绿（旧行为在这里就炸/判错）
+        init_registry(project)
+        self.assertEqual(validate_registry(project, load_registry(project)), [])
+        # 登记文件的 project 字段就是 BOM 记录里的 id
+        self.assertEqual(load_registry(project)["project"], self.PROJECT_ID)
+
+    def test_record_without_bom_behaves_identically(self):
+        """无 BOM 时行为完全不变（同一 fixture 去掉 BOM 前置断言）。"""
+
+        from study_arca import output_registry as registry_mod
+
+        project = self._v1_project()
+        self.assertEqual(registry_mod._workspace_kind(project), "v1")
+        self.assertEqual(registry_mod._workspace_id(project), self.PROJECT_ID)
+        init_registry(project)
+        self.assertEqual(validate_registry(project, load_registry(project)), [])
 
 
 if __name__ == "__main__":

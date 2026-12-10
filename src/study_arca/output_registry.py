@@ -40,7 +40,13 @@ def _now() -> str:
 
 
 def _record(project: Path) -> dict:
-    """v1 Project 记录（`__record__.json`；不存在返回空对象）。"""
+    """v1 Project 记录（`__record__.json`；不存在返回空对象）。
+
+    经 `project.load_json`（`utf-8-sig`，与 `refs._read_json` 同口径）：带 BOM 的记录不再
+    让本模块失效——否则 `_workspace_kind` 会把 v1 项目误判成 `research`、`_workspace_id`
+    退成空串（`registry_path` 也会落到旧布局）。无 BOM 时行为与旧实现完全相同。
+    """
+
     value = load_json(project / refs.PROJECT_RECORD_NAME, {}) or {}
     if value.get("schema") != PROJECT_SCHEMA:
         return {}

@@ -327,3 +327,63 @@ class VersionVerifyTests(SessionWorkspaceTest):
         check_report = json.loads(out.getvalue().strip().splitlines()[-1])
         self.assertEqual(check_report["status"], "fail")
         self.assertIn("duplicate_page_id", check_report["space"]["detail"])
+
+
+class HardlinksCriterionSourceTests(SessionWorkspaceTest):
+    """SF-14：`hardlinks_allowed` 与按页判据同源（都走 `project_allows_hardlinks`）。
+
+    混布场景：P1 = `lfs-dedup`、P2 = `local`。无论判据来自 `None`（内部构造 callable）
+    还是调用方显式传入 callable，本项目自身的 `hardlinks_allowed` 都必须按**本项目模式**
+    求值——不得因「传了 callable」就整体当作放行/拒绝。
+    """
+
+    def _new_project(self, slug: str, title: str):
+        from session_support import FIXED_DATE
+
+        from study_arca import arca as arca_ops
+
+        payload = arca_ops.new_project(
+            self.space_root, title=title, slug=slug, date=FIXED_DATE
+        )
+        return self.space_root / payload["project_id"], payload["root_page_id"]
+
+    def test_callable_criterion_evaluates_own_project_mode(self):
+        from study_arca import blob_transport
+        from study_arca.version_verify import _inspect_objects
+
+        p1_root = self.project_root
+        blob_transport.write_mode(p1_root, "lfs-dedup")
+        p2_root, _ = self._new_project("second", "Second")
+        self.assertEqual(blob_transport.read_mode(p2_root), "local")
+
+        space_ref = refs.resolve_project(str(p1_root)).space_ref
+        criterion = blob_transport.hardlinks_criterion(space_ref)
+
+        p1_called, _, _ = _inspect_objects(p1_root, deep=False, allow_hardlinks=criterion)
+        p2_called, _, _ = _inspect_objects(p2_root, deep=False, allow_hardlinks=criterion)
+        p1_default, _, _ = _inspect_objects(p1_root, deep=False)
+        p2_default, _, _ = _inspect_objects(p2_root, deep=False)
+
+        # callable 分支按本项目模式求值（混布下不得串味）
+        self.assertTrue(p1_called["hardlinks_allowed"])
+        self.assertFalse(p2_called["hardlinks_allowed"])
+        # `None` 分支（内部构造判据）与显式 callable 完全一致
+        self.assertEqual(p1_default["hardlinks_allowed"], p1_called["hardlinks_allowed"])
+        self.assertEqual(p2_default["hardlinks_allowed"], p2_called["hardlinks_allowed"])
+        # 两种分支都等于项目模式本身（唯一来源 = project_allows_hardlinks）
+        self.assertEqual(
+            p1_called["hardlinks_allowed"], blob_transport.project_allows_hardlinks(p1_root)
+        )
+        self.assertEqual(
+            p2_called["hardlinks_allowed"], blob_transport.project_allows_hardlinks(p2_root)
+        )
+
+    def test_explicit_bool_still_overrides_all_pages(self):
+        """显式布尔 = 调用方对全部页放行/拒绝（旧口径保留，与模式无关）。"""
+
+        from study_arca.version_verify import _inspect_objects
+
+        disabled, _, _ = _inspect_objects(self.project_root, deep=False, allow_hardlinks=False)
+        enabled, _, _ = _inspect_objects(self.project_root, deep=False, allow_hardlinks=True)
+        self.assertFalse(disabled["hardlinks_allowed"])
+        self.assertTrue(enabled["hardlinks_allowed"])

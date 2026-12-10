@@ -30,6 +30,7 @@ from .blob_transport import (
     TRANSPORT_LFS_DEDUP,
     BlobTransportError,
     hardlinks_criterion,
+    project_allows_hardlinks,
     read_mode,
 )
 from .entity import _substrate
@@ -142,15 +143,6 @@ def _project_prefixes(project_id: str) -> tuple[str, str]:
     return project_id, project_id + "/"
 
 
-def _mode_is_dedup(project_root: Path) -> bool:
-    """项目自身是否为 `lfs-dedup`（记录不可读 → False，保守）。"""
-
-    try:
-        return read_mode(project_root) == TRANSPORT_LFS_DEDUP
-    except BlobTransportError:
-        return False
-
-
 def _inspect_objects(
     project_root: Path,
     *,
@@ -163,6 +155,13 @@ def _inspect_objects(
     （`None`）→ 用 `blob_transport.hardlinks_criterion` 判每个页所属项目的模式：混布
     Space 里各项目各自判定。这样本项目的 `lfs-dedup` 不会把**其它 local 项目**的
     `st_nlink>1` 一起放行——它们只进 `space_errors`，不降级本项目退出码。
+
+    `hardlinks_allowed`（本项目自身是否放行字节共享）**与判据同源**：
+
+    - 显式布尔 = 调用方对**全部页**放行/拒绝，直接沿用；
+    - 否则（`None` 或 callable）→ 对本项目根求 `blob_transport.project_allows_hardlinks`
+      ——正是按页判据 `page_allows_hardlinks` 用的同一个构件（SF-14：以前这里另走
+      `_mode_is_dedup`，与判据非同一函数；现在两者只差「按页定位项目根」这一步）。
 
     返回 `(objects_section, project_errors, space_errors)`：结构错误按**目标项目**收敛，
     其它项目/不可归属的错误进 `space_errors`，不参与本项目退出码。
@@ -193,7 +192,7 @@ def _inspect_objects(
     own_allowed = (
         allow_hardlinks
         if isinstance(allow_hardlinks, bool)
-        else _mode_is_dedup(project_root)
+        else project_allows_hardlinks(project_root)
     )
     try:
         result = _substrate.load_space_result(

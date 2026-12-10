@@ -614,8 +614,10 @@ def slugify(value: str) -> str:
 
 
 def _read_json(path: Path) -> Any:
+    # `utf-8-sig`：接受（并丢弃）UTF-8 BOM——带 BOM 的 `__record__.json` 是常见的手工/
+    # 外部工具产物，不该让整条链路 fail-closed（项目不可用）。写入侧一律 `utf-8`，永不写 BOM。
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
         raise RefError(f"无法读取 JSON：{path}（{exc}）") from exc
 

@@ -208,6 +208,47 @@ class TemplateLayerBoundaryTests(unittest.TestCase):
         self.assertNotIn("from ..session.", source)
 
 
+class SubprocessEncodingTests(unittest.TestCase):
+    """SF-15：`src/` 的 `subprocess` 调用要么显式 `encoding`，要么显式二进制。
+
+    文本模式（`text=True` / `universal_newlines=True`）不给 `encoding` 会按 locale
+    （本机 cp936）解码：git 输出里的 UTF-8 路径会抛 `UnicodeDecodeError` 或产生 mojibake。
+    二进制模式（`text=False` / 不给 text）由调用方自行解码，属有意为之（如 `git cat-file`
+    读原始字节），不算违规。
+    """
+
+    _CALLS = {"run", "check_output", "Popen", "call", "check_call"}
+
+    def _violations(self) -> list[str]:
+        offenders: list[str] = []
+        for path in _python_files(SRC):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+                if name not in self._CALLS:
+                    continue
+                keywords = {item.arg: item.value for item in node.keywords if item.arg}
+                if "encoding" in keywords:
+                    continue
+                for flag in ("text", "universal_newlines"):
+                    value = keywords.get(flag)
+                    if isinstance(value, ast.Constant) and value.value:
+                        offenders.append(
+                            f"{path.relative_to(PRODUCT).as_posix()}:{node.lineno}: "
+                            f"{name}({flag}=True) 缺 encoding"
+                        )
+        return offenders
+
+    def test_text_mode_subprocess_calls_declare_encoding(self):
+        self.assertEqual(
+            self._violations(),
+            [],
+            "文本模式 subprocess 必须显式 encoding='utf-8'（要么改 text=False 走二进制）",
+        )
+
+
 class RenameResidueTests(unittest.TestCase):
     def test_no_legacy_sa_import_residue(self):
         offenders = []

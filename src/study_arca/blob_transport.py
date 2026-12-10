@@ -115,10 +115,15 @@ def _mode_of(record: dict[str, Any], root: Path) -> str:
 
 
 def _read_record_text(root: Path) -> str:
-    """按原字节读 `__record__.json`（`newline=""` 不做换行翻译，保真交给调用方）。"""
+    """按原字节读 `__record__.json`（`newline=""` 不做换行翻译，保真交给调用方）。
+
+    `utf-8-sig`：**接受** BOM（手工/外部工具写过的记录仍可读），读取时把 BOM 去掉；
+    写回侧 `_atomic_write_text` 固定 `utf-8`（**永不写 BOM**）——所以重写一次即去掉 BOM，
+    其余字节（缩进/行尾/键序）原样保留。
+    """
 
     with (root / refs.PROJECT_RECORD_NAME).open(
-        "r", encoding="utf-8", newline=""
+        "r", encoding="utf-8-sig", newline=""
     ) as handle:
         return handle.read()
 
@@ -220,6 +225,24 @@ def _top_level_field_span(text: str, field: str) -> tuple[int, int] | None:
     return found
 
 
+def _root_object_close(text: str) -> int | None:
+    """根对象闭合 `}` 的下标（不是单个根对象 / 扫描不出来 → `None`）。
+
+    **与 :func:`_top_level_field_span` 同源扫描**：跳过字符串（`_string_end`）与嵌套
+    （`_value_end` 对 `{`/`[` 做配平），所以字符串值里的 `}`、嵌套对象的 `}` 都不会被
+    误认成根闭合。比 `text.rfind("}")` 更严：后者只在「最后一个是根闭合」这一合法 JSON
+    的巧合下成立，对尾部垃圾/多对象文本会静默定位错。
+    """
+
+    index = _skip_ws(text, 0)
+    if index >= len(text) or text[index] != "{":
+        return None
+    end = _value_end(text, index)
+    if end < 0:
+        return None
+    return end - 1
+
+
 def _replace_record_value(text: str, field: str, value: str) -> str | None:
     """把根对象里 `field` 的**值文本**就地替换（其余字节不动；找不到 → `None`）。"""
 
@@ -312,23 +335,38 @@ def _eol_for(text: str) -> str:
 def _insert_record_field(text: str, field: str, value: str) -> str | None:
     """在 JSON 对象文本的根 `}` 前插入一个字段（**文本级插入**，不动既有字节）。
 
-    只改「新增字段」这一处：已有键值/转义（`\\uXXXX`）、单行紧凑格式、嵌套内容
-    全部原样保留。返回新文本；找不到根 `}` 时返回 `None`（由调用方回退到重序列化）。
+    **前提**：`text` 是单个根 JSON 对象（`json.loads` 能解析）——根闭合由
+    :func:`_root_object_close` 同源扫描定位（跳过字符串/嵌套，不靠 `rfind`）。
+
+    只改「新增字段」这一处：已有键值/转义（`\\uXXXX`）、键序、结尾换行与行尾全部原样
+    保留，新字段插在闭合 `}` 前的空白之前。两种排版按**根闭合之前的前缀**判定：
+
+    - **紧凑单行**（`prefix` 里没有换行，即正文是一行）→ 保持单行，插入 `,"k":"v"`
+      （冒号后不加空格，跟紧凑原文字面风格一致）；`{…}\\n` / `{…}  \\n` / `{…}\\r\\n`
+      这类「单行 + 尾随空白」同样走这条路：尾随字节原样留在闭合 `}` 之后；
+    - **多行**（`prefix` 含换行）→ 插入 `,\\n<闭合缩进><缩进单位>"k": "v"`（缩进单位按
+      原文反推）。
+
+    返回新文本；定位不到根对象闭合时返回 `None`（由调用方回退到重序列化）。
     """
 
-    close = text.rfind("}")
-    if close < 0:
+    close = _root_object_close(text)
+    if close is None:
         return None
     prefix, suffix = text[:close], text[close:]
+    body = prefix.rstrip(" \t\r\n")
+    gap = prefix[len(body) :]
+    separator = "" if body.endswith("{") else ","
+    if "\n" not in prefix and "\r" not in prefix:
+        # 紧凑单行（正文一行）：冒号后不留空格，插在闭合前的空白之前（纯插入，其余字节不动）
+        key = f'{json.dumps(field, ensure_ascii=False)}:{json.dumps(value, ensure_ascii=False)}'
+        return body + separator + key + gap + suffix
     eol = _eol_for(text)
     newline_at = prefix.rfind("\n")
     tail = prefix[newline_at + 1 :] if newline_at >= 0 else prefix
     closing_indent = tail if not tail.strip() else ""
-    body = prefix.rstrip(" \t\r\n")
-    gap = prefix[len(body) :]
     unit = _detect_indent(text)
     key = f'{json.dumps(field, ensure_ascii=False)}: {json.dumps(value, ensure_ascii=False)}'
-    separator = "" if body.endswith("{") else ","
     return body + separator + eol + closing_indent + unit + key + gap + suffix
 
 
@@ -356,8 +394,9 @@ def ensure_mode_field(project: Any, *, mode: str = DEFAULT_MODE) -> bool:
 
     格式保真口径（文本级插入，不整份重序列化）：
 
-    - 既有键值、转义（含 `\\uXXXX`）与键序原样保留；单行紧凑 JSON 只在插入的
-      新字段处换行，其余字节不动；
+    - 既有键值、转义（含 `\\uXXXX`）与键序原样保留；**紧凑单行 JSON 保持单行**
+      （插入 `,"k":"v"`，含「单行 + 尾随换行/空白」的形态：尾随字节原样留在 `}` 之后），
+      只有多行记录才在新字段处另起一行；
     - 缩进：一级键行的 tab 或 2/4 空格单位保持；
     - 行尾：原文含 `\\r` 即按 CRLF、否则按 LF（混合行尾统一按 CRLF）；
     - 结尾换行：原样保留；

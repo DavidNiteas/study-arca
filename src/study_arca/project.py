@@ -261,10 +261,24 @@ def _init_git(dest: Path, project_id: str, workspace_type: str = "research") -> 
         return
     subprocess.run(["git", "init", "-q"], cwd=dest, check=True)
     identity = (
-        subprocess.run(["git", "config", "user.name"], cwd=dest, capture_output=True, text=True)
+        subprocess.run(
+            ["git", "config", "user.name"],
+            cwd=dest,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         .stdout.strip()
     ) and (
-        subprocess.run(["git", "config", "user.email"], cwd=dest, capture_output=True, text=True)
+        subprocess.run(
+            ["git", "config", "user.email"],
+            cwd=dest,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         .stdout.strip()
     )
     if not identity:
@@ -285,9 +299,16 @@ def _init_git(dest: Path, project_id: str, workspace_type: str = "research") -> 
 
 
 def load_json(path: Path, default=None):
+    """读 JSON（不存在 → `default`）。
+
+    `utf-8-sig`：接受（并丢弃）UTF-8 BOM，与 `refs._read_json` 同口径——BOM 是常见的手工/
+    外部工具产物，不该让 `__record__.json` 这类侧车把整条链路（输出登记、报告宿主判定）
+    打成不可用。无 BOM 时与纯 `utf-8` 完全等价；写入侧一律 `utf-8`，**永不写 BOM**。
+    """
+
     if not path.exists():
         return default
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
 def save_json(path: Path, data) -> None:

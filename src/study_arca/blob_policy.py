@@ -129,7 +129,8 @@ def _load_mapping(path: Path) -> Mapping[str, Any] | None:
     if not path.is_file():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        # `utf-8-sig`：带 BOM 的 `__record__.json` 同样读得出（SF-16 口径；无 BOM 时等价）
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     return data if isinstance(data, Mapping) else None

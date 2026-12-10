@@ -956,6 +956,15 @@ class BlobTransportTests(SessionWorkspaceTest):
         self.assertTrue(
             any("file_hardlink_target" in item for item in space_errors), space_errors
         )
+        # SF-17：不得只断言「有」——P2 的违约是 `space_errors` 的**全部**内容，
+        # 且不得出现 P1 的任何标识（项目 id / 页 id / 对象路径）
+        self.assertEqual(len(space_errors), 1, space_errors)
+        joined = "\n".join(space_errors)
+        self.assertIn(p2_root.name, joined)
+        p1_record = self._record()
+        self.assertNotIn(p1_record["project_id"], joined)
+        self.assertNotIn(p1_record["root_page_id"], joined)
+        self.assertNotIn("p1.pdf", joined)
 
     # -- P1-2 dedup 项目所在 Space 的核心命令不被 brick ----------------------
     def test_core_commands_work_in_dedup_project_space(self):
@@ -1278,3 +1287,142 @@ class RecordFormatFidelityTests(SessionWorkspaceTest):
                     blob_transport.ensure_mode_field(self.project_root, mode="lfs-swap")
                 )
                 self.assertEqual(self._read_raw(), stable)
+
+    # -- SF-12：根闭合扫描与紧凑单行补字段 --------------------------------
+
+    def test_ensure_mode_field_keeps_compact_record_single_line(self):
+        """SF-12：紧凑单行记录补字段后**仍是单行**，插入 `,"k":"v"`（冒号后无空格）。"""
+
+        record = self._record()
+        record.pop("blob_transport")
+        compact = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.assertNotIn(b"\n", compact)
+        self._write_raw(compact)
+
+        self.assertTrue(blob_transport.ensure_mode_field(self.project_root))
+        after = self._read_raw()
+        self.assertNotIn(b"\n", after)
+        self.assertNotIn(b"\r", after)
+        # 除插入处逐字节不变：插在根闭合 `}` 之前
+        self.assertEqual(after, compact[:-1] + b',"blob_transport":"local"}')
+        self.assertEqual(self._record().get("blob_transport"), "local")
+
+    def test_ensure_mode_field_keeps_compact_record_with_trailing_whitespace_single_line(self):
+        """SF-12 / P2-1：「单行 + 尾随空白」仍是单行（判据看根闭合前的前缀，不看全份文本）。
+
+        `{…}\\n` / `{…}  \\n` / `{…}\\r\\n` 是 `jq -c`、`print(json.dumps(...))` 的常见产物；
+        尾随字节必须原样留在闭合 `}` 之后，插入点仍在闭合前。
+        """
+
+        record = self._record()
+        record.pop("blob_transport")
+        compact = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        for name, trailing in {
+            "lf": b"\n",
+            "spaces-lf": b"  \n",
+            "crlf": b"\r\n",
+            "crlf-spaces": b" \t\r\n",
+        }.items():
+            with self.subTest(trailing=name):
+                payload = compact + trailing
+                self._write_raw(payload)
+                self.assertTrue(blob_transport.ensure_mode_field(self.project_root))
+                after = self._read_raw()
+                # 单行：正文里不得新增换行（尾随空白本身可能有，但只允许在闭合 `}` 之后）
+                body = after[: after.rindex(b"}")]
+                self.assertNotIn(b"\n", body)
+                self.assertNotIn(b"\r", body)
+                # 除插入处逐字节不变：`>` 之后原样 = 输入的尾随空白
+                self.assertEqual(after, compact[:-1] + b',"blob_transport":"local"}' + trailing)
+                self.assertEqual(json.loads(after)["blob_transport"], "local")
+                self.assertEqual(
+                    {key: value for key, value in json.loads(after).items() if key != "blob_transport"},
+                    record,
+                )
+
+    def test_ensure_mode_field_not_fooled_by_braces_inside_strings(self):
+        """SF-12：值里含 `}` / 嵌套对象时，插入点仍是根闭合（同源扫描，不用 rfind）。"""
+
+        record = self._record()
+        record.pop("blob_transport")
+        record["note"] = "}"
+        record["nested"] = {"inner": "}", "deep": {"x": "}{"}}
+        for name, payload in {
+            "compact": json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+            "spaced": (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+        }.items():
+            with self.subTest(style=name):
+                self._write_raw(payload)
+                self.assertTrue(blob_transport.ensure_mode_field(self.project_root))
+                after = self._read_raw()
+                decoded = json.loads(after)
+                self.assertEqual(decoded["note"], "}")
+                self.assertEqual(decoded["nested"], {"inner": "}", "deep": {"x": "}{"}})
+                self.assertEqual(decoded["blob_transport"], "local")
+                self.assertEqual(decoded["project_id"], record["project_id"])
+                # 新字段确实落在根闭合前（最后一个字节仍是 `}`/换行前的 `}`）
+                self.assertTrue(after.rstrip().endswith(b"}"))
+
+    def test_ensure_mode_field_top_level_multiline_record(self):
+        """SF-12：顶格多行记录（键行无缩进）结果确定：新字段落 2 空格缩进行。
+
+        语义：`}` 前的空白保持不动，新字段插在它之前——`}` 顶格时最后一级键行
+        （嵌套对象闭合）直接补 `,` 再另起一行写新字段。
+        """
+
+        record = self._record()
+        record.pop("blob_transport")
+        payload = json.dumps(record, ensure_ascii=False, indent=0).encode("utf-8")
+        self.assertIn(b'\n"', payload)  # 顶格：一级键行不带缩进
+        self._write_raw(payload)
+
+        self.assertTrue(blob_transport.ensure_mode_field(self.project_root))
+        expected = payload[:-1].rstrip(b"\r\n") + b',\n  "blob_transport": "local"\n}'
+        self.assertEqual(self._read_raw(), expected)
+        self.assertEqual(self._record().get("blob_transport"), "local")
+
+    # -- SF-16：BOM 记录 ---------------------------------------------------
+
+    def test_bom_record_reads_and_ensure_drops_bom_only(self):
+        """SF-16：带 BOM 的 `__record__.json` 可读；ensure 只去 BOM + 插字段，其它字节不动。"""
+
+        record = self._record()
+        record.pop("blob_transport")
+        payload = (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        self._write_raw(b"\xef\xbb\xbf" + payload)
+
+        # 读链：refs._read_json / read_mode 都接受 BOM（字段缺失 → local）
+        self.assertEqual(blob_transport.read_mode(self.project_root), "local")
+
+        self.assertTrue(blob_transport.ensure_mode_field(self.project_root))
+        after = self._read_raw()
+        self.assertFalse(after.startswith(b"\xef\xbb\xbf"), "写入侧永不写 BOM")
+        prefix = self._common_prefix(payload, after)
+        self.assertTrue(after.startswith(payload[:prefix]))
+        self.assertTrue(after.endswith(payload[prefix:]))
+        inserted = after[prefix : len(after) - len(payload[prefix:])]
+        self.assertIn(b'"blob_transport"', inserted)
+        self.assertIn(b'"local"', inserted)
+        self.assertEqual(self._record().get("blob_transport"), "local")
+        # 非版本值字节（含中文/转义）全在
+        original_without_mode = {key: value for key, value in record.items()}
+        self.assertEqual(
+            {key: value for key, value in self._record().items() if key != "blob_transport"},
+            original_without_mode,
+        )
+
+    def test_bom_record_blob_status_works(self):
+        """SF-16：带 BOM 的记录在 `sa blob status` 全链路可用（不再 fail-closed）。"""
+
+        raw = (self.project_root / "__record__.json").read_bytes()
+        (self.project_root / "__record__.json").write_bytes(b"\xef\xbb\xbf" + raw)
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(["blob", "status", str(self.project_root), "--json"])
+        self.assertEqual(code, 0, out.getvalue() + err.getvalue())
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["mode"], "local")
+        # 读命令不改写记录（BOM 原样留在盘上，只有写路径才去 BOM）
+        self.assertTrue(
+            (self.project_root / "__record__.json").read_bytes().startswith(b"\xef\xbb\xbf")
+        )
